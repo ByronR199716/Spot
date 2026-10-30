@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Bloquea todo tráfico HTTP no cifrado -->
+    <base-config cleartextTrafficPermitted="false" />
+
+    <!-- Si algún dominio necesita HTTP (no recomendado), agrégalo aquí:
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">tu-dominio.com</domain>
+    </domain-config>
+    -->
+</network-security-config>
