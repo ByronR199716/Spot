@@ -19,3 +19,9 @@ scratch/
 archivos-check.txt
 imports-android.txt
 refactor_nuvox.py
+.kotlin/
+.backup_*/
+*.bak*
+app/release/
+*.msi
+*.exe
