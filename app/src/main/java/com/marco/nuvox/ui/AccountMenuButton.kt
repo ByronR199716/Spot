@@ -33,8 +33,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.ArtistsStore
@@ -413,13 +411,6 @@ fun AccountMenuButton(
 
     if (showDonateSheet) {
         NuvoxDonateBottomSheet(onDismiss = { showDonateSheet = false })
-    }
-
-    if (AppSettings.showOnboardingOverlay) {
-        NuvoxOnboardingCoachmarks(
-            visible = true,
-            onFinish = { AppSettings.completeOnboarding() }
-        )
     }
 
     availableUpdate?.let { info ->
@@ -819,15 +810,10 @@ fun NuvoxAboutBottomSheet(
 
             AboutCardRow(icon = Icons.Rounded.VolunteerActivism, title = "Donar", tint = accentColor, onClick = onOpenDonate)
             Spacer(modifier = Modifier.height(8.dp))
-            AboutCardRow(
-                icon = Icons.Rounded.Update,
-                title = "Buscar actualizaciones",
-                subtitle = "Estás usando la última compilación instalada (v$versionName)",
-                onClick = {
-                    Toast.makeText(context, "Tenés la última versión de Nuvox (v$versionName)", Toast.LENGTH_SHORT).show()
-                }
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+            if (UpdateChecker.isConfigured()) {
+                CheckForUpdatesRow()
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             AboutCardRow(
                 icon = Icons.Rounded.Share,
                 title = "Compartir Nuvox con amigos",
@@ -862,6 +848,41 @@ fun NuvoxAboutBottomSheet(
 }
 
 @Composable
+private fun CheckForUpdatesRow() {
+    val context = LocalContext.current
+    var checking by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+
+    LaunchedEffect(checking) {
+        if (checking) {
+            when (val result = UpdateChecker.checkNow(context)) {
+                is UpdateResult.Available -> availableUpdate = result.info
+                UpdateResult.UpToDate -> Toast.makeText(context, "No hay una versión más reciente", Toast.LENGTH_SHORT).show()
+                UpdateResult.Failed -> Toast.makeText(context, "No se pudo comprobar la versión", Toast.LENGTH_SHORT).show()
+            }
+            checking = false
+        }
+    }
+
+    AboutCardRow(
+        icon = Icons.Rounded.Update,
+        title = "Buscar actualizaciones",
+        subtitle = if (checking) "Consultando la última versión…" else null,
+        onClick = { checking = true }
+    )
+    availableUpdate?.let { info ->
+        NuvoxUpdateDialog(
+            info = info,
+            onDownload = {
+                UpdateChecker.openRelease(context, info)
+                availableUpdate = null
+            },
+            onLater = { availableUpdate = null }
+        )
+    }
+}
+
+@Composable
 private fun AboutCardRow(
     icon: ImageVector,
     title: String,
@@ -884,191 +905,6 @@ private fun AboutCardRow(
             Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, color = Color.Gray, fontSize = 11.sp)
-            }
-        }
-    }
-}
-
-private data class CoachmarkStep(
-    val badge: String,
-    val title: String,
-    val description: String,
-    val icon: ImageVector,
-    val verticalBias: Alignment
-)
-
-@Composable
-fun NuvoxOnboardingCoachmarks(
-    visible: Boolean,
-    onFinish: () -> Unit
-) {
-    if (!visible) return
-
-    val accentColor = Color(AppSettings.accentColorHex)
-    val steps = remember {
-        listOf(
-            CoachmarkStep(
-                badge = "PASO 1 DE 5 • INICIO",
-                title = "¡Bienvenido a Nuvox!",
-                description = "Usá las pastillas superiores para filtrar entre Música, Podcasts y tus Episodios en curso. Arriba a la derecha tenés tu menú de Cuentas, Descargas y Donaciones.",
-                icon = Icons.Rounded.Home,
-                verticalBias = Alignment.TopCenter
-            ),
-            CoachmarkStep(
-                badge = "PASO 2 DE 5 • BUSCADOR MULTIMODAL",
-                title = "Buscá cantando, tarareando o con IA",
-                description = "En Buscar, tocá el ícono de ondas en la barra para reconocer una canción cantando, tarareando o escuchando el ambiente. Tocá ✨ en cualquier canción para crear una Playlist Mix.",
-                icon = Icons.Rounded.GraphicEq,
-                verticalBias = Alignment.Center
-            ),
-            CoachmarkStep(
-                badge = "PASO 3 DE 5 • BIBLIOTECA INTELIGENTE",
-                title = "Tu pulso musical y descargas",
-                description = "En Biblioteca tenés tus estadísticas en vivo, Playlists Inteligentes automáticas ('En repetición', 'Joyas olvidadas'), limpiador de duplicados y vista en Cuadrícula o Lista.",
-                icon = Icons.Rounded.LibraryMusic,
-                verticalBias = Alignment.Center
-            ),
-            CoachmarkStep(
-                badge = "PASO 4 DE 5 • REPRODUCTOR DUAL Y VIDEO PRO",
-                title = "Modo Clásico o Pantalla Completa Spotify",
-                description = "En el reproductor podés alternar con un toque entre la vista Clásica de siempre y la nueva vista Pantalla Completa estilo Spotify. En Video tenés gestos de brillo/volumen y SponsorBlock.",
-                icon = Icons.Rounded.PlayCircle,
-                verticalBias = Alignment.BottomCenter
-            ),
-            CoachmarkStep(
-                badge = "PASO 5 DE 5 • PERSONALIZACIÓN",
-                title = "Múltiples cuentas, Región y Widget",
-                description = "Cambiá el país del catálogo, activá el modo Negro Puro AMOLED en Ajustes y agregá el Widget de Nuvox en la pantalla principal de tu celular.",
-                icon = Icons.Rounded.AutoAwesome,
-                verticalBias = Alignment.Center
-            )
-        )
-    }
-
-    var stepIndex by remember { mutableIntStateOf(0) }
-    val current = steps[stepIndex]
-
-    Dialog(
-        onDismissRequest = onFinish,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.78f))
-                .padding(24.dp),
-            contentAlignment = current.verticalBias
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 36.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(Color(0xFF1A1A1A))
-                    .border(1.5.dp, accentColor.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
-                    .padding(22.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = current.badge,
-                        color = accentColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "Omitir",
-                        color = Color.Gray,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { onFinish() }
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(accentColor.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(current.icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(28.dp))
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Text(
-                        text = current.title,
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Text(
-                    text = current.description,
-                    color = Color(0xFFD1D5DB),
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp
-                )
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        steps.indices.forEach { idx ->
-                            Box(
-                                modifier = Modifier
-                                    .width(if (idx == stepIndex) 22.dp else 8.dp)
-                                    .height(8.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (idx == stepIndex) accentColor else Color(0xFF3A3A3A))
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (stepIndex > 0) {
-                            OutlinedButton(
-                                onClick = { stepIndex-- },
-                                shape = RoundedCornerShape(50)
-                            ) {
-                                Text("Anterior", color = Color.White, fontSize = 12.sp)
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                if (stepIndex < steps.lastIndex) {
-                                    stepIndex++
-                                } else {
-                                    onFinish()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = accentColor,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = if (stepIndex < steps.lastIndex) "Siguiente" else "¡Empezar!",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                }
             }
         }
     }

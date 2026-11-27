@@ -38,8 +38,6 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Notifications
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.QrCode2
@@ -175,9 +173,6 @@ fun PodcastDetailScreen(
     var isLoadingSimilar by remember(activeBrowseId) { mutableStateOf(false) }
     var similarLoadedForId by remember { mutableStateOf<String?>(null) }
 
-    var alertsEnabled by remember(activeBrowseId) {
-        mutableStateOf(extraPrefs.getBoolean("alerts_$activeBrowseId", false))
-    }
     var autoDownloadEnabled by remember(activeBrowseId) {
         mutableStateOf(extraPrefs.getBoolean("autodownload_$activeBrowseId", false))
     }
@@ -573,35 +568,6 @@ fun PodcastDetailScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        alertsEnabled = !alertsEnabled
-                                        extraPrefs.edit()
-                                            .putBoolean("alerts_$activeBrowseId", alertsEnabled)
-                                            .apply()
-                                        Toast.makeText(
-                                            context,
-                                            if (alertsEnabled) "Alertas de nuevos episodios activadas" else "Alertas desactivadas",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    },
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (alertsEnabled) Color(0xFF1ED760).copy(alpha = 0.2f) else Color(
-                                                0xFF222222
-                                            )
-                                        )
-                                ) {
-                                    Icon(
-                                        imageVector = if (alertsEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.Notifications,
-                                        contentDescription = "Alertas",
-                                        tint = if (alertsEnabled) Color(0xFF1ED760) else Color.White,
-                                        modifier = Modifier.size(19.dp)
-                                    )
                                 }
 
                                 IconButton(

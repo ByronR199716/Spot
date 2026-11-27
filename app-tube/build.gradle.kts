@@ -43,6 +43,8 @@ val hasReleaseSigning: Boolean = releaseKeystorePath != null &&
     !releaseKeyAlias.isNullOrEmpty()
 
 android {
+    sourceSets.getByName("main").kotlin.directories.add("../android-shared/src/main/kotlin")
+
     namespace = "com.marco.nuvoxtube"
     compileSdk {
         version = release(37)

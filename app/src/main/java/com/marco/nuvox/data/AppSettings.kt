@@ -77,7 +77,6 @@ object AppSettings {
     private const val K_DYNAMIC_ARTWORK_COLOR = "dynamic_artwork_color"
     private const val K_ARTWORK_CORNER_RADIUS = "artwork_corner_radius_dp"
     private const val K_GRID_COLUMNS_MODE = "grid_columns_mode"
-    private const val K_ANIMATE_TRANSITIONS = "animate_transitions"
     private const val K_KEEP_SCREEN_ON_LYRICS = "keep_screen_on_lyrics"
     private const val K_LYRICS_FONT_SIZE = "lyrics_font_size_sp"
     private const val K_LYRICS_CENTERED = "lyrics_centered"
@@ -85,9 +84,6 @@ object AppSettings {
     private const val K_WIFI_QUALITY = "wifi_streaming_quality"
     private const val K_MOBILE_QUALITY = "mobile_streaming_quality"
     private const val K_VOLUME_NORMALIZATION = "volume_normalization"
-    private const val K_PAUSE_ON_ZERO_VOLUME = "pause_on_zero_volume"
-    private const val K_PODCAST_DEFAULT_SPEED = "podcast_default_speed"
-    private const val K_PODCAST_SKIP_SECONDS = "podcast_skip_seconds"
     private const val K_MAX_RECENT_SONGS = "max_recent_songs_shown"
     private const val K_SAVE_SEARCH_HISTORY = "save_search_history"
 
@@ -206,9 +202,6 @@ object AppSettings {
     var gridColumnsMode by mutableIntStateOf(2)
         private set
 
-    var animateTransitions by mutableStateOf(true)
-        private set
-
     var keepScreenOnLyrics by mutableStateOf(true)
         private set
 
@@ -228,15 +221,6 @@ object AppSettings {
         private set
 
     var volumeNormalization by mutableStateOf(false)
-        private set
-
-    var pauseOnZeroVolume by mutableStateOf(false)
-        private set
-
-    var podcastDefaultSpeed by mutableFloatStateOf(1f)
-        private set
-
-    var podcastSkipSeconds by mutableIntStateOf(15)
         private set
 
     var maxRecentSongsShown by mutableIntStateOf(15)
@@ -272,7 +256,7 @@ object AppSettings {
         NuvoxLog.enabled = { debugLogs }
         YTMusicApi.sessionStorageFactory = { ctx ->
             val base = (ctx as? Context) ?: appCtx
-            EncryptedSessionStorage(AndroidSessionStorage(SessionTrackingContext(base)))
+            AndroidSessionStorage(SessionTrackingContext(base))
         }
         KeyValueStores.factory = { ctx, name -> AndroidKeyValueStore(ctx as Context, name) }
 
@@ -308,7 +292,6 @@ object AppSettings {
         dynamicArtworkColor = p.getBoolean(K_DYNAMIC_ARTWORK_COLOR, true)
         artworkCornerRadiusDp = p.getInt(K_ARTWORK_CORNER_RADIUS, 12)
         gridColumnsMode = p.getInt(K_GRID_COLUMNS_MODE, 2).coerceIn(2, 3)
-        animateTransitions = p.getBoolean(K_ANIMATE_TRANSITIONS, true)
         keepScreenOnLyrics = p.getBoolean(K_KEEP_SCREEN_ON_LYRICS, true)
         lyricsFontSizeSp = p.getInt(K_LYRICS_FONT_SIZE, 22).coerceIn(16, 32)
         lyricsCentered = p.getBoolean(K_LYRICS_CENTERED, false)
@@ -320,9 +303,6 @@ object AppSettings {
             StreamingQuality.valueOf(p.getString(K_MOBILE_QUALITY, null) ?: StreamingQuality.NORMAL.name)
         }.getOrDefault(StreamingQuality.NORMAL)
         volumeNormalization = p.getBoolean(K_VOLUME_NORMALIZATION, false)
-        pauseOnZeroVolume = p.getBoolean(K_PAUSE_ON_ZERO_VOLUME, false)
-        podcastDefaultSpeed = p.getFloat(K_PODCAST_DEFAULT_SPEED, 1f)
-        podcastSkipSeconds = p.getInt(K_PODCAST_SKIP_SECONDS, 15)
         maxRecentSongsShown = p.getInt(K_MAX_RECENT_SONGS, 15).coerceIn(10, 50)
         saveSearchHistory = p.getBoolean(K_SAVE_SEARCH_HISTORY, true)
 
@@ -336,28 +316,6 @@ object AppSettings {
     /** Avisa a :core qué perfil está activo, para aislar el historial local por cuenta. */
     private fun publishActiveProfile() {
         RecentsStore.setActiveProfile(activeAccountId)
-    }
-
-    private class EncryptedSessionStorage(
-        private val delegate: SessionStorage
-    ) : SessionStorage {
-        override fun getString(key: String): String? {
-            val raw = delegate.getString(key) ?: return null
-            val decrypted = AppSecurity.decrypt(raw)
-            if (decrypted != null && !raw.startsWith("ENCv1:")) {
-                delegate.putString(key, AppSecurity.encrypt(decrypted) ?: decrypted)
-            }
-            return decrypted
-        }
-
-        override fun putString(key: String, value: String) {
-            val encrypted = AppSecurity.encrypt(value) ?: value
-            delegate.putString(key, encrypted)
-        }
-
-        override fun remove(key: String) {
-            delegate.remove(key)
-        }
     }
 
     private class SessionTrackingContext(base: Context) : ContextWrapper(base) {
@@ -445,13 +403,6 @@ object AppSettings {
         notifyChanged()
     }
 
-    fun updateAnimateTransitions(value: Boolean) {
-        if (animateTransitions == value) return
-        animateTransitions = value
-        prefs?.edit()?.putBoolean(K_ANIMATE_TRANSITIONS, value)?.apply()
-        notifyChanged()
-    }
-
     fun updateKeepScreenOnLyrics(value: Boolean) {
         if (keepScreenOnLyrics == value) return
         keepScreenOnLyrics = value
@@ -499,27 +450,6 @@ object AppSettings {
         if (volumeNormalization == value) return
         volumeNormalization = value
         prefs?.edit()?.putBoolean(K_VOLUME_NORMALIZATION, value)?.apply()
-        notifyChanged()
-    }
-
-    fun updatePauseOnZeroVolume(value: Boolean) {
-        if (pauseOnZeroVolume == value) return
-        pauseOnZeroVolume = value
-        prefs?.edit()?.putBoolean(K_PAUSE_ON_ZERO_VOLUME, value)?.apply()
-        notifyChanged()
-    }
-
-    fun updatePodcastDefaultSpeed(value: Float) {
-        if (podcastDefaultSpeed == value) return
-        podcastDefaultSpeed = value
-        prefs?.edit()?.putFloat(K_PODCAST_DEFAULT_SPEED, value)?.apply()
-        notifyChanged()
-    }
-
-    fun updatePodcastSkipSeconds(value: Int) {
-        if (podcastSkipSeconds == value) return
-        podcastSkipSeconds = value
-        prefs?.edit()?.putInt(K_PODCAST_SKIP_SECONDS, value)?.apply()
         notifyChanged()
     }
 

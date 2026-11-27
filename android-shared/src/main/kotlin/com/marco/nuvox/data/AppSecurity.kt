@@ -31,6 +31,7 @@ object AppSecurity {
         RegexOption.IGNORE_CASE
     )
 
+    @Synchronized
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
         val existingKey = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
@@ -54,11 +55,16 @@ object AppSecurity {
         return keyGenerator.generateKey()
     }
 
+    internal fun isEncrypted(value: String): Boolean = value.startsWith(CIPHER_PREFIX)
+
     fun encrypt(plainText: String?): String? {
         if (plainText.isNullOrEmpty()) return plainText
-        if (plainText.startsWith(CIPHER_PREFIX)) return plainText
+        if (isEncrypted(plainText)) return plainText
+        return encryptPlaintext(plainText)
+    }
 
-        return runCatching {
+    internal fun encryptPlaintext(plainText: String): String? =
+        runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
             val iv = cipher.iv
@@ -67,12 +73,11 @@ object AppSecurity {
             val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
             val dataBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
             "$CIPHER_PREFIX$ivBase64:$dataBase64"
-        }.getOrDefault(plainText)
-    }
+        }.getOrNull()
 
     fun decrypt(cipherText: String?): String? {
         if (cipherText.isNullOrEmpty()) return cipherText
-        if (!cipherText.startsWith(CIPHER_PREFIX)) return cipherText
+        if (!isEncrypted(cipherText)) return cipherText
 
         return runCatching {
             val payload = cipherText.removePrefix(CIPHER_PREFIX)

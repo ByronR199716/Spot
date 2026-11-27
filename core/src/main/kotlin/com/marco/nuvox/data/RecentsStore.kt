@@ -69,6 +69,12 @@ object RecentsStore {
         activeProfile.value = ProfileKey(accountId)
     }
 
+    /** Perfil activo como flujo, para stores que se aíslan igual (ej. [SearchRecentsStore]). */
+    val activeProfileFlow: Flow<ProfileKey?> get() = activeProfile
+
+    /** Perfil activo en este momento (null = nadie informó perfil, escritorio). */
+    fun currentProfile(): ProfileKey? = activeProfile.value
+
     /** Pasa el historial del archivo viejo compartido al perfil indicado (una sola vez). */
     private suspend fun migrateLegacyInto(context: Any, accountId: String) {
         migrationMutex.withLock {

@@ -56,7 +56,6 @@ import com.marco.nuvox.data.PodcastsStore
 import com.marco.nuvox.data.RecentSong
 import com.marco.nuvox.data.RecentsStore
 import com.marco.nuvox.data.SavedAlbum
-import com.marco.nuvox.data.SearchHistoryStore
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.player.MiniPlayer
 import com.marco.nuvox.player.PlaybackQueue
@@ -692,9 +691,6 @@ fun MainScreen(
                             onLoginClick = { navController.navigate("login") },
                             onClearPlaybackHistory = {
                                 coroutineScope.launch { RecentsStore.clearRecents(context) }
-                            },
-                            onClearSearchHistory = {
-                                coroutineScope.launch { SearchHistoryStore.clearSearches(context) }
                             },
                             onSleepTimerClick = onSleepTimerClick
                         )

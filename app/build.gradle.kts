@@ -5,6 +5,8 @@ plugins {
 }
 
 android {
+    sourceSets.getByName("main").kotlin.directories.add("../android-shared/src/main/kotlin")
+
     namespace = "com.marco.nuvox"
     compileSdk {
         version = release(37)

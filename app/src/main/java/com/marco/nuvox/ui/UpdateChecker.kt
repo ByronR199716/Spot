@@ -47,7 +47,7 @@ object UpdateChecker {
     @Volatile
     private var checkedThisSession = false
 
-    private fun isConfigured(): Boolean = !GITHUB_REPO.startsWith("TU_USUARIO")
+    internal fun isConfigured(): Boolean = GITHUB_REPO.isNotBlank() && GITHUB_REPO != "TU_USUARIO/TU_REPO"
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

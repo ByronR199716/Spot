@@ -53,6 +53,7 @@ import com.marco.nuvox.data.CacheTools
 import com.marco.nuvox.data.EpisodeProgressStore
 import com.marco.nuvox.data.GoogleAccountProfile
 import com.marco.nuvox.data.RecentsStore
+import com.marco.nuvox.data.SearchRecentsStore
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvox.data.formatBytes
 import com.marco.nuvox.player.EqualizerSettingsSection
@@ -100,7 +101,7 @@ private enum class SettingsCategory(
     ),
     VIDEO_PODCASTS(
         title = "Video y Podcasts",
-        subtitle = "Modo de video, resolución máxima, velocidad y salto en podcasts",
+        subtitle = "Modo de video, resolución máxima y vista previa de podcasts",
         icon = Icons.Rounded.Videocam
     ),
     BACKUP_STORAGE(
@@ -264,7 +265,6 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onLoginClick: () -> Unit,
     onClearPlaybackHistory: (() -> Unit)? = null,
-    onClearSearchHistory: (() -> Unit)? = null,
     onSleepTimerClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -627,15 +627,6 @@ fun SettingsScreen(
                                     accent = accent,
                                     onSelect = { AppSettings.updateGridColumnsMode(it) }
                                 )
-                                SettingsDivider()
-                                SettingsSwitchRow(
-                                    icon = Icons.Rounded.SwapHoriz,
-                                    title = "Animaciones fluidas",
-                                    subtitle = "Transiciones suaves al cambiar de pestañas y pantallas",
-                                    checked = AppSettings.animateTransitions,
-                                    accent = accent,
-                                    onCheckedChange = { AppSettings.updateAnimateTransitions(it) }
-                                )
                             }
 
                             SettingsSectionTitle("Región e Idioma")
@@ -771,15 +762,6 @@ fun SettingsScreen(
                                     checked = AppSettings.skipSilence,
                                     accent = accent,
                                     onCheckedChange = { AppSettings.updateSkipSilence(it) }
-                                )
-                                SettingsDivider()
-                                SettingsSwitchRow(
-                                    icon = Icons.Rounded.Pause,
-                                    title = "Pausar al bajar el volumen a cero",
-                                    subtitle = "Pausa la canción automáticamente si silenciás el teléfono",
-                                    checked = AppSettings.pauseOnZeroVolume,
-                                    accent = accent,
-                                    onCheckedChange = { AppSettings.updatePauseOnZeroVolume(it) }
                                 )
                                 SettingsDivider()
                                 SettingsChoiceRow(
@@ -947,30 +929,6 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                SettingsDivider()
-                                SettingsChoiceRow(
-                                    icon = Icons.Rounded.Speed,
-                                    title = "Velocidad preferida en podcasts",
-                                    subtitle = "Velocidad inicial al reproducir episodios hablados",
-                                    options = listOf(1f, 1.25f, 1.5f, 1.75f, 2f).map { it to formatSpeed(it) },
-                                    selected = AppSettings.podcastDefaultSpeed,
-                                    accent = accent,
-                                    onSelect = { AppSettings.updatePodcastDefaultSpeed(it) }
-                                )
-                                SettingsDivider()
-                                SettingsChoiceRow(
-                                    icon = Icons.Rounded.FastForward,
-                                    title = "Salto rápido en episodios",
-                                    subtitle = "Segundos al adelantar o retroceder en podcasts",
-                                    options = listOf(
-                                        10 to "10 segundos",
-                                        15 to "15 segundos",
-                                        30 to "30 segundos"
-                                    ),
-                                    selected = AppSettings.podcastSkipSeconds,
-                                    accent = accent,
-                                    onSelect = { AppSettings.updatePodcastSkipSeconds(it) }
-                                )
                             }
                         }
 
@@ -1221,7 +1179,8 @@ fun SettingsScreen(
         val dialogText = when (target) {
             ClearTarget.PROGRESS ->
                 "Se borrará el avance de todos los episodios guardados. Esta acción no se puede deshacer."
-            else -> "Se eliminarán las canciones recientes guardadas en el perfil actual. Esta acción no se puede deshacer."
+            ClearTarget.SEARCH -> "Se eliminarán las canciones recientes del buscador de este perfil."
+            ClearTarget.PLAYBACK -> "Se eliminarán las canciones recientes guardadas en el perfil actual. Esta acción no se puede deshacer."
         }
 
         ConfirmDialog(
@@ -1238,8 +1197,12 @@ fun SettingsScreen(
                             onClearPlaybackHistory?.invoke()
                         }
                         ClearTarget.SEARCH -> {
-                            runCatching { RecentsStore.clearRecents(context) }
-                            onClearSearchHistory?.invoke()
+                            try {
+                                SearchRecentsStore.clearRecents(context)
+                            } catch (_: java.io.IOException) {
+                                Toast.makeText(context, "No se pudieron borrar los recientes de búsqueda", Toast.LENGTH_SHORT).show()
+                                return@launch
+                            }
                         }
                         ClearTarget.PROGRESS -> {
                             EpisodeProgressStore.clearAll(context)
