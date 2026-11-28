@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -7,8 +9,8 @@ plugins {
 // ---------------------------------------------------------------------------
 // Firma de release (S-14)
 //
-// La keystore NUNCA va al repositorio. Se toma de una propiedad de Gradle o de
-// una variable de entorno, por ejemplo:
+// La ruta se toma de -PnuvoxKeystore, de NUVOX_KEYSTORE o de nuvoxKeystore
+// en el local.properties de la raíz, en ese orden. Ejemplo de configuración:
 //
 //   keytool -genkeypair -v -keystore nuvox-release.jks -alias nuvox \
 //     -keyalg RSA -keysize 4096 -validity 10000
@@ -23,8 +25,13 @@ plugins {
 // probar R8 en CI). Las credenciales también se pueden pasar como
 // -PnuvoxKeystore=... -PnuvoxKeyAlias=... etc.
 // ---------------------------------------------------------------------------
+val localKeystorePath = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+    .asText.map { contents ->
+        Properties().apply { contents.reader().use { load(it) } }.getProperty("nuvoxKeystore", "")
+    }
 val releaseKeystorePath: String? = providers.gradleProperty("nuvoxKeystore")
     .orElse(providers.environmentVariable("NUVOX_KEYSTORE"))
+    .orElse(localKeystorePath)
     .orNull
     ?.trim()
     ?.takeIf { it.isNotEmpty() }

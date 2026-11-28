@@ -112,6 +112,19 @@ object RecentsStore {
         }
     }
 
+    internal suspend fun restoreRecents(context: Any, songs: List<RecentSong>): Int {
+        if (songs.isEmpty()) return 0
+        var imported = 0
+        dsForProfile(context, activeProfile.value).edit { prefs ->
+            val current = json.decodeFromString<List<RecentSong>>(prefs[RECENTS_KEY] ?: "[]")
+            val merged = (current + songs).sortedByDescending { it.playedAt }
+                .distinctBy { it.videoId }.take(MAX_RECENTS)
+            imported = merged.count { it !in current }
+            if (merged != current) prefs[RECENTS_KEY] = json.encodeToString(merged)
+        }
+        return imported
+    }
+
     /**
      * Borra el historial de reproducción del perfil activo (Ajustes > Privacidad).
      * getRecents() ya devuelve lista vacía cuando la clave no existe.

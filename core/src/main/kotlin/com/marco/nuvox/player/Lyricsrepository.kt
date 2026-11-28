@@ -1,22 +1,23 @@
 package com.marco.nuvox.player
 
-import com.marco.nuvox.util.PlatformLog
+import com.marco.nuvox.data.awaitText
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
-/**
- * Una línea de letra sincronizada: el texto y el instante (en ms, relativo
- * al arranque de la canción) en que debe mostrarse.
- */
 data class LyricLine(val timeMs: Long, val text: String)
 
-/** Resultado de buscar letra para una canción. */
 sealed class LyricsResult {
     data class Synced(val lines: List<LyricLine>) : LyricsResult()
     data class PlainOnly(val text: String) : LyricsResult()
@@ -24,282 +25,199 @@ sealed class LyricsResult {
     data class Error(val message: String) : LyricsResult()
 }
 
-/**
- * Trae letras sincronizadas desde LRCLIB (https://lrclib.net) en vez de
- * generarlas con un LLM.
- *
- * No se usa IA para obtener letras: el output sería la letra completa
- * palabra por palabra — un LLM la reconstruye de memoria y con textos largos
- * alucina versos, corta estrofas o inventa líneas que no están en el original,
- * sin ninguna garantía de exactitud. Además la letra es contenido con copyright
- * de terceros. LRCLIB es una base pensada específicamente para reproductores
- * FOSS: es gratis, sin API key, con casi 3 millones de letras (con y sin
- * sincronización) aportadas por la comunidad.
- *
- * Cachea en memoria por "clave de canción" (título+artista normalizados):
- * cada canción se busca una sola vez por sesión.
- */
+internal data class LyricsKey(val title: String, val artist: String, val album: String, val duration: Int?)
+
+internal class LyricsCache(
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val maxEntries: Int = 128,
+) {
+    private data class Entry(val result: LyricsResult, val expiresAt: Long)
+
+    private val entries = object : LinkedHashMap<LyricsKey, Entry>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LyricsKey, Entry>?): Boolean = size > maxEntries
+    }
+
+    @Synchronized fun get(key: LyricsKey): LyricsResult? {
+        val entry = entries[key] ?: return null
+        if (entry.expiresAt > nowMs()) return entry.result
+        entries.remove(key)
+        return null
+    }
+
+    @Synchronized fun put(key: LyricsKey, result: LyricsResult) {
+        if (result is LyricsResult.Error) return
+        val ttl = if (result == LyricsResult.NotFound) 10 * 60_000L else 6 * 60 * 60_000L
+        entries[key] = Entry(result, nowMs() + ttl)
+    }
+}
+
+/** Letras de LRCLIB, con caché por edición y validación de las coincidencias. */
 object LyricsRepository {
+    private val base = "https://lrclib.net/api/".toHttpUrl()
+    private val http = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build()
+    private val cache = LyricsCache()
+    private val requests = Array(16) { Mutex() }
 
-    private const val BASE_URL = "https://lrclib.net/api"
-    private const val CONNECT_TIMEOUT_MS = 8_000
-    private const val READ_TIMEOUT_MS = 10_000
+    fun cached(title: String, artist: String, album: String? = null, durationSeconds: Int? = null): LyricsResult? =
+        cache.get(key(title, artist, album, durationSeconds))
 
-    // LRCLIB es gratuito y público — no requiere key ni Authorization header.
-    private val cache = ConcurrentHashMap<String, LyricsResult>()
-
-    fun cached(title: String, artist: String): LyricsResult? = cache[cacheKey(title, artist)]
-
-    /**
-     * Busca la letra de una canción.
-     *
-     * @param durationSeconds duración exacta del tema, si la tenés. LRCLIB
-     *   la usa para el endpoint /get (match exacto por título+artista+álbum
-     *   +duración, con tolerancia de ±2s). Si no la tenés (tu SearchResult
-     *   actual deja durationText vacío, según el comentario en
-     *   la tenés, pasá null: se usa /search en su lugar, que no
-     *   necesita duración pero devuelve una lista de candidatos en vez de
-     *   un match único — acá se toma el primero con letra sincronizada.
-     * @param album opcional; mejora la precisión del match en /get pero no
-     *   es obligatorio.
-     */
     suspend fun fetchLyrics(
         title: String,
         artist: String,
         album: String? = null,
-        durationSeconds: Int? = null
+        durationSeconds: Int? = null,
     ): LyricsResult = withContext(Dispatchers.IO) {
-        // La clave de cache usa el título/artista ORIGINALES, así cached() sigue funcionando
-        // igual que antes con lo que muestra la UI.
-        val key = cacheKey(title, artist)
-        cache[key]?.let { return@withContext it }
-
-        // Solo para la búsqueda: las APIs de letras fallan con títulos "sucios" de YouTube
-        // (ej. "Canción (Remix) [Official Video]"). El título que se ve en el reproductor no cambia.
-        val queryTitle = title.cleanForLyrics()
-        val queryArtist = artist.cleanArtistForLyrics()
-        if (queryTitle != title.trim() || queryArtist != artist.trim()) {
-            PlatformLog.d(
-                "NuvoxLyrics",
-                "Query de letras limpia: \"$title\" — $artist  ->  \"$queryTitle\" — $queryArtist"
-            )
-        }
-
-        val result = try {
-            if (durationSeconds != null) {
-                fetchExact(queryTitle, queryArtist, album, durationSeconds)
-                    ?: fetchBySearch(queryTitle, queryArtist) // fallback si /get no tiene match exacto
-            } else {
-                fetchBySearch(queryTitle, queryArtist)
+        if (title.isBlank()) return@withContext LyricsResult.NotFound
+        val key = key(title, artist, album, durationSeconds)
+        cache.get(key)?.let { return@withContext it }
+        requests[(key.hashCode() and Int.MAX_VALUE) % requests.size].withLock {
+            cache.get(key)?.let { return@withLock it }
+            val result = try {
+                fetch(title.cleanTitle(), artist.cleanArtist(), album, key.duration)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                LyricsResult.Error("No se pudo consultar LRCLIB. Probá de nuevo.")
             }
-        } catch (e: Exception) {
-            PlatformLog.e("NuvoxLyrics", "Fallo buscando letra para \"$title\" — $artist: ${e.message}", e)
-            LyricsResult.Error(e.message ?: "error desconocido")
+            cache.put(key, result)
+            result
         }
-
-        // Solo cachear resultados "definitivos" — un Error de red puntual
-        // no debería quedar pegado para toda la sesión: si la primera búsqueda
-        // falla por un timeout de red, vale la pena reintentar la próxima vez
-        // que suene el tema.
-        if (result !is LyricsResult.Error) {
-            cache[key] = result
-        }
-        result
     }
 
-    private fun fetchExact(
+    private suspend fun fetch(title: String, artist: String, album: String?, duration: Int?): LyricsResult {
+        if (duration != null && artist.isNotBlank() && !album.isNullOrBlank()) {
+            val exact = mapOf("track_name" to title, "artist_name" to artist,
+                "album_name" to album, "duration" to duration.toString())
+            val (code, body) = request("get", exact)
+            if (code == 200) {
+                val entry = JSONObject(body)
+                if (candidateScore(entry, title, artist, album, duration) != null) {
+                    parseTrack(entry)?.let { return it }
+                }
+            } else if (code != 404 && code != 400) {
+                return serviceError(code)
+            }
+        }
+        val (code, body) = request("search", mapOf("q" to "$artist $title".trim()))
+        if (code == 404) return LyricsResult.NotFound
+        if (code != 200) return serviceError(code)
+        return chooseCandidate(JSONArray(body), title, artist, album, duration)
+    }
+
+    internal fun chooseCandidate(
+        candidates: JSONArray,
         title: String,
         artist: String,
-        album: String?,
-        durationSeconds: Int
-    ): LyricsResult? {
-        val params = buildString {
-            append("track_name=").append(encode(title))
-            append("&artist_name=").append(encode(artist))
-            if (!album.isNullOrBlank()) append("&album_name=").append(encode(album))
-            append("&duration=").append(durationSeconds)
-        }
-        val (code, body) = request("$BASE_URL/get?$params")
+        album: String? = null,
+        duration: Int? = null,
+    ): LyricsResult =
+        (0 until candidates.length()).asSequence()
+            .mapNotNull { candidates.optJSONObject(it) }
+            .mapNotNull { entry ->
+                candidateScore(entry, title, artist, album, duration)?.let { it to entry }
+            }.sortedByDescending { it.first }
+            .firstNotNullOfOrNull { (_, entry) -> parseTrack(entry) }
+            ?: LyricsResult.NotFound
 
-        return when (code) {
-            200 -> body?.let { parseSingleTrack(JSONObject(it)) }
-            404 -> null // sin match exacto — se prueba con /search
-            else -> {
-                PlatformLog.e("NuvoxLyrics", "LRCLIB /get respondió $code para \"$title\" — $artist")
-                null
-            }
-        }
+    private fun candidateScore(
+        entry: JSONObject, title: String, artist: String, album: String?, duration: Int?,
+    ): Int? {
+        val candidateTitle = entry.optString("trackName").cleanTitle()
+        if (normalize(candidateTitle) != normalize(title.cleanTitle())) return null
+        val candidateArtist = normalize(entry.optString("artistName").cleanArtist())
+        val expectedArtist = normalize(artist.cleanArtist())
+        if (expectedArtist.isNotEmpty() && candidateArtist != expectedArtist) return null
+        val candidateDuration = entry.optDouble("duration").takeIf { it.isFinite() && it > 0 }
+        val difference = duration?.let { expected -> candidateDuration?.let { abs(it - expected) } }
+        if (difference != null && difference > 5.0) return null
+        if (expectedArtist.isEmpty() && difference == null) return null
+
+        val durationScore = difference?.let { (15 - it * 2).toInt() } ?: 0
+        val albumScore = if (!album.isNullOrBlank() && normalize(album) == normalize(entry.optString("albumName"))) 6 else 0
+        val syncScore = if (entry.nonBlankText("syncedLyrics") != null) 1 else 0
+        return durationScore + albumScore + syncScore
     }
 
-    private fun fetchBySearch(title: String, artist: String): LyricsResult {
-        val params = "q=" + encode("$artist $title")
-        val (code, body) = request("$BASE_URL/search?$params")
-
-        if (code != 200 || body.isNullOrBlank()) {
-            return LyricsResult.Error("HTTP $code en /search")
+    private fun parseTrack(entry: JSONObject): LyricsResult? {
+        if (entry.optBoolean("instrumental")) return LyricsResult.NotFound
+        entry.nonBlankText("syncedLyrics")?.let { lrc ->
+            parseLrc(lrc).takeIf { it.isNotEmpty() }?.let { return LyricsResult.Synced(it) }
         }
-
-        val candidates = JSONArray(body)
-        if (candidates.length() == 0) return LyricsResult.NotFound
-
-        // Preferí el primer candidato que tenga letra sincronizada; si
-        // ninguno la tiene, quedate con el primero que tenga al menos letra
-        // plana; si no hay nada usable, NotFound.
-        var fallbackPlain: LyricsResult.PlainOnly? = null
-        for (i in 0 until candidates.length()) {
-            val entry = candidates.optJSONObject(i) ?: continue
-            when (val parsed = parseSingleTrack(entry)) {
-                is LyricsResult.Synced -> return parsed
-                is LyricsResult.PlainOnly -> if (fallbackPlain == null) fallbackPlain = parsed
-                else -> Unit
-            }
-        }
-        return fallbackPlain ?: LyricsResult.NotFound
+        return entry.nonBlankText("plainLyrics")?.let { LyricsResult.PlainOnly(it) }
     }
 
-    private fun parseSingleTrack(entry: JSONObject): LyricsResult {
-        val synced = entry.optString("syncedLyrics").takeIf { it.isNotBlank() }
-        if (synced != null) {
-            val lines = parseLrc(synced)
-            if (lines.isNotEmpty()) return LyricsResult.Synced(lines)
-        }
-        val plain = entry.optString("plainLyrics").takeIf { it.isNotBlank() }
-        if (plain != null) return LyricsResult.PlainOnly(plain)
+    private fun JSONObject.nonBlankText(name: String): String? =
+        if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() }
 
-        // instrumental: true en LRCLIB significa "no tiene letra", no es un error
-        return if (entry.optBoolean("instrumental", false)) LyricsResult.NotFound else LyricsResult.NotFound
-    }
+    private val timestamp = Regex("""\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?]""")
+    private val offsetTag = Regex("""(?im)^\s*\[offset:\s*([+-]?\d+)\s*]""")
 
-    /**
-     * Parsea el formato LRC estándar: líneas "[mm:ss.xx]texto". Puede haber
-     * varios tags de tiempo por línea (repetición de un coro) — se genera
-     * una LyricLine por cada uno. Líneas sin tag de tiempo válido (metadata
-     * como "[ar:Artista]" o líneas vacías) se ignoran.
-     */
     fun parseLrc(lrc: String): List<LyricLine> {
-        val timeTagRegex = Regex("""\[(\d{2}):(\d{2})(?:\.(\d{1,3}))?]""")
+        val offset = offsetTag.find(lrc)?.groupValues?.get(1)?.toLongOrNull()
+            ?.coerceIn(-86_400_000, 86_400_000) ?: 0
         val result = mutableListOf<LyricLine>()
-
-        lrc.lineSequence().forEach { rawLine ->
-            val tags = timeTagRegex.findAll(rawLine).toList()
-            if (tags.isEmpty()) return@forEach
-
-            val text = rawLine.substring(tags.last().range.last + 1).trim()
-            tags.forEach { match ->
+        for (line in lrc.lineSequence()) {
+            val times = mutableListOf<Long>()
+            var textStart = 0
+            while (true) {
+                while (textStart < line.length && line[textStart].isWhitespace()) textStart++
+                val match = timestamp.matchAt(line, textStart) ?: break
                 val minutes = match.groupValues[1].toLong()
                 val seconds = match.groupValues[2].toLong()
-                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
-                val timeMs = minutes * 60_000 + seconds * 1_000 + fraction
-                result.add(LyricLine(timeMs, text))
+                val fraction = match.groupValues[3].padEnd(3, '0').toLong()
+                times += (minutes * 60_000 + seconds * 1_000 + fraction - offset).coerceAtLeast(0)
+                textStart = match.range.last + 1
+            }
+            if (times.isNotEmpty()) {
+                val text = line.substring(textStart).trim()
+                times.forEach { result += LyricLine(it, text) }
             }
         }
         return result.sortedBy { it.timeMs }
     }
 
-    /**
-     * Dado el tiempo actual de reproducción, devuelve el índice de la línea
-     * que corresponde mostrar (la última cuyo timeMs sea <= positionMs), o
-     * -1 si todavía no arrancó la primera línea. Pensado para llamarse en
-     * cada tick de progreso del reproductor (ej. cada 200-300ms).
-     */
     fun currentLineIndex(lines: List<LyricLine>, positionMs: Long): Int {
-        var idx = -1
-        for (i in lines.indices) {
-            if (lines[i].timeMs <= positionMs) idx = i else break
+        var low = 0
+        var high = lines.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].timeMs <= positionMs) low = mid + 1 else high = mid
         }
-        return idx
+        return low - 1
     }
 
-    // --- Limpieza de títulos para la búsqueda de letras ----------------------
-
-    // Paréntesis/corchetes: se quitan de adentro hacia afuera para que los anidados
-    // (ej. "(feat. X [Remix])") se eliminen completos.
-    private val INNER_PARENS = Regex("""\([^()]*\)""")
-    private val INNER_SQUARE = Regex("""\[[^\[\]]*\]""")
-    private val STRAY_BRACKETS = Regex("""[()\[\]]""")
-
-    // "feat." / "ft." / "featuring" y todo lo que sigue (los invitados), para que el nombre
-    // del invitado no quede pegado al título en la query.
-    private val FEATURING = Regex("""\s+(?:feat|ft|featuring)(?:\.|\b).*$""", RegexOption.IGNORE_CASE)
-
-    // Etiquetas de video/audio que agrega YouTube. Las frases largas van primero para que
-    // "Official Audio" se quite entera y no solo "Audio".
-    private val NOISE_TERMS = Regex(
-        """\b(?:official\s+(?:music\s+)?(?:video|audio|lyric\s+video|visualizer)""" +
-                """|(?:v[i\u00ED]deo|audio)\s+oficial|lyrics?\s+video|videoclip|remix|audio)\b""",
-        RegexOption.IGNORE_CASE
+    private val releaseNoise = Regex(
+        """(?i)\b(?:official\s+(?:music\s+)?(?:video|audio|lyrics? video|visualizer)|(?:video|audio)\s+oficial|lyrics? video|videoclip)\b"""
     )
+    private val guest = Regex("""(?i)(?:\s*[\[(]\s*|\s+)(?:feat|ft|featuring)\.?\s+.*$""")
+    private val channelSuffix = Regex("""(?i)\s+-\s+topic$|(?<=[a-z0-9])vevo$""")
+    private val accents = Regex("\\p{M}+")
+    private val separators = Regex("[^\\p{L}\\p{N}]+")
 
-    // Sufijos típicos de canales de artista en YouTube Music.
-    private val ARTIST_CHANNEL_SUFFIX = Regex("""\s*-\s*topic$|\s*vevo$""", RegexOption.IGNORE_CASE)
-
-    // Separadores sueltos que quedan al borrar etiquetas (ej. "Canción - " o "| Canción").
-    private val EDGE_SEPARATORS =
-        Regex("""^[\s\-\u2013\u2014|:,\u00B7\u2022]+|[\s\-\u2013\u2014|:,\u00B7\u2022]+$""")
-    private val MULTI_SPACE = Regex("""\s{2,}""")
-
-    private fun String.stripBracketedGroups(): String {
-        var current = this
-        repeat(5) {
-            val next = current.replace(INNER_PARENS, "").replace(INNER_SQUARE, "")
-            if (next == current) return@repeat
-            current = next
-        }
-        return current.replace(STRAY_BRACKETS, "")
-    }
-
-    private fun String.tidyForLyrics(): String =
-        replace(MULTI_SPACE, " ").replace(EDGE_SEPARATORS, "").trim()
-
-    /**
-     * Deja el título listo para buscar letras: sin (...) ni [...], sin "feat./ft." (ni los
-     * invitados), y sin "Remix", "Audio", "Official Video" y variantes. Si al limpiar no queda
-     * nada (ej. una canción que se llama "Audio"), devuelve el original.
-     */
-    private fun String.cleanForLyrics(): String =
-        stripBracketedGroups()
-            .replace(FEATURING, "")
-            .replace(NOISE_TERMS, " ")
-            .tidyForLyrics()
+    private fun String.cleanTitle(): String =
+        replace(guest, "").replace(releaseNoise, " ").trim(' ', '-', '|', '(', ')', '[', ']')
             .ifBlank { trim() }
 
-    /**
-     * Igual que [cleanForLyrics] pero para el artista: se queda con el primero de una lista
-     * separada por comas, quita " - Topic" / "VEVO" y NO borra palabras como "Audio" o
-     * "Remix" (podrían ser parte del nombre real, ej. "Audio Adrenaline").
-     */
-    private fun String.cleanArtistForLyrics(): String =
-        substringBefore(',')
-            .stripBracketedGroups()
-            .replace(ARTIST_CHANNEL_SUFFIX, "")
-            .replace(FEATURING, "")
-            .tidyForLyrics()
-            .ifBlank { trim() }
+    private fun String.cleanArtist(): String = replace(channelSuffix, "").replace(guest, "").trim()
 
-    private fun cacheKey(title: String, artist: String) =
-        "${title.trim().lowercase()}|${artist.trim().lowercase()}"
+    private fun normalize(value: String): String =
+        Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
+            .replace(accents, "").replace(separators, " ").trim()
 
-    private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
+    private fun key(title: String, artist: String, album: String?, duration: Int?) =
+        LyricsKey(title.trim().lowercase(Locale.ROOT), artist.trim().lowercase(Locale.ROOT),
+            album.orEmpty().trim().lowercase(Locale.ROOT), duration?.takeIf { it > 0 })
 
-    /** GET simple; devuelve (código HTTP, body). No hay retries: a diferencia
-     * de Groq, un 404/error acá es "no encontrado", no un problema transitorio. */
-    private fun request(urlString: String): Pair<Int, String?> {
-        val connection = URL(urlString).openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
-        connection.connectTimeout = CONNECT_TIMEOUT_MS
-        connection.readTimeout = READ_TIMEOUT_MS
-        // LRCLIB pide identificar la app en el User-Agent (buena práctica
-        // para un servicio gratuito y comunitario, no es obligatorio pero
-        // ayuda a que no te bloqueen si escala el uso).
-        connection.setRequestProperty("User-Agent", "Nuvox/1.0")
-
-        val code = connection.responseCode
-        val body = try {
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            stream?.bufferedReader()?.use { it.readText() }
-        } catch (e: Exception) {
-            null
-        }
-        return code to body
+    private suspend fun request(endpoint: String, parameters: Map<String, String>): Pair<Int, String> {
+        val url = base.newBuilder().addPathSegment(endpoint)
+        parameters.forEach { (key, value) -> url.addQueryParameter(key, value) }
+        return http.newCall(Request.Builder().url(url.build())
+            .header("User-Agent", "Nuvox/3.0.1 (https://github.com/musicnuvox-bot/nuvoxmusic)")
+            .build()).awaitText()
     }
+
+    private fun serviceError(code: Int): LyricsResult.Error =
+        LyricsResult.Error(if (code == 429) "LRCLIB está recibiendo demasiadas consultas. Reintentá más tarde."
+            else "No se pudo consultar LRCLIB (HTTP $code).")
 }

@@ -1,75 +1,91 @@
 package com.marco.nuvox.player
 
-import com.marco.nuvox.util.PlatformLog
+import com.marco.nuvox.data.FavoriteSong
+import com.marco.nuvox.data.FavoritesStore
+import com.marco.nuvox.data.RecentSong
 import com.marco.nuvox.data.RecentsStore
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.YTMusicApi
+import com.marco.nuvox.data.toSearchResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
-/**
- * Genera una playlist de "canciones parecidas" a partir de una canción
- * semilla, combinando dos fuentes:
- *
- * 1. YTMusicApi.getRelatedSongs(seed.videoId) — el pool de candidatas.
- *    Ya viene pasado por diversify()/normalizeTitle() adentro de YTMusicApi,
- *    así que covers/karaoke/remixes de la MISMA canción con otro artista
- *    quedan afuera antes de llegar acá (no hay que filtrarlos de nuevo).
- *
- * 2. RecentsStore — el historial real de reproducción del usuario. Se arma
- *    un conteo de "cuántas veces escuchaste a cada artista" y se usa como
- *    boost de puntaje: entre dos canciones igual de relacionadas con la
- *    semilla, gana la del artista que más escuchás. Esto es lo que hace que
- *    la playlist se sienta "tuya" y no una lista genérica de relacionados.
- */
+/** Ordena el mismo conjunto de relacionados con señales locales y límites por artista. */
 object SimilarSongsEngine {
-    private const val MAX_RESULTS = 30
-
-    // Cuántos puntos suma cada aparición del artista en el historial
-    // reciente. Es un valor elegido a ojo (no hay ninguna fórmula "correcta"
-    // acá) — si en la práctica el historial pesa demasiado o muy poco frente
-    // al orden de relacionados, este es el número para ajustar.
-    private const val HISTORY_WEIGHT_PER_PLAY = 3
-
-    suspend fun generate(context: Any, seed: SearchResult): List<SearchResult> {
-        val related = YTMusicApi.getRelatedSongs(seed.videoId, maxPerArtist = 3)
-        if (related.isEmpty()) {
-            PlatformLog.d(
-                "NuvoxSimilar",
-                "getRelatedSongs() no devolvió nada para \"${seed.title}\" (videoId=${seed.videoId})"
-            )
-            return emptyList()
+    suspend fun generate(
+        context: Any,
+        seed: SearchResult,
+        limit: Int = 30,
+        useHistory: Boolean = true,
+        exclude: List<SearchResult> = emptyList(),
+    ): List<SearchResult> = withContext(Dispatchers.IO) {
+        val upstream = YTMusicApi.getRelatedSongs(seed.videoId, maxPerArtist = 5)
+        val favorites = readLibrary { FavoritesStore.getFavorites(context).first() }
+        val recent = if (useHistory) readLibrary { RecentsStore.getRecents(context).first() } else emptyList()
+        val candidates = upstream.ifEmpty {
+            val artist = artistKey(seed.artist)
+            (favorites.map { it.toSearchResult() } + recent.map { it.toSearchResult() })
+                .filter { artist.isNotEmpty() && artistKey(it.artist) == artist }
         }
-
-        val recentSongs = try {
-            RecentsStore.getRecents(context).first()
-        } catch (e: Exception) {
-            PlatformLog.e("NuvoxSimilar", "No se pudo leer RecentsStore: ${e.message}")
-            emptyList()
-        }
-
-        val playsPerArtist = mutableMapOf<String, Int>()
-        recentSongs.forEach { recent ->
-            val key = recent.artist.trim().lowercase()
-            playsPerArtist[key] = (playsPerArtist[key] ?: 0) + 1
-        }
-
-        // positionScore: getRelatedSongs() ya viene ordenado por relevancia a
-        // la semilla (lo primero que devuelve YouTube es lo más cercano), así
-        // que a mayor índice, menor puntaje base.
-        val scored = related.mapIndexed { index, song ->
-            val positionScore = related.size - index
-            val historyBoost = (playsPerArtist[song.artist.trim().lowercase()] ?: 0) * HISTORY_WEIGHT_PER_PLAY
-            song to (positionScore + historyBoost)
-        }
-
-        val result = scored.sortedByDescending { it.second }.map { it.first }.take(MAX_RESULTS)
-
-        PlatformLog.d(
-            "NuvoxSimilar",
-            "Semilla=\"${seed.title}\": ${related.size} relacionadas, ${recentSongs.size} en historial, " +
-                    "${result.size} en la playlist final"
-        )
-
-        return result
+        rank(seed, candidates, favorites, recent, exclude, limit)
     }
-}
+
+    internal fun rank(
+        seed: SearchResult,
+        candidates: List<SearchResult>,
+        favorites: List<FavoriteSong>,
+        recent: List<RecentSong>,
+        exclude: List<SearchResult> = emptyList(),
+        limit: Int = 30,
+    ): List<SearchResult> {
+        val recentDistinct = recent.distinctBy { it.videoId }.take(20)
+        val recentArtists = recentDistinct.groupingBy { artistKey(it.artist) }.eachCount()
+        val favoriteArtists = favorites.distinctBy { it.videoId }.groupingBy { artistKey(it.artist) }.eachCount()
+        val favoriteIds = favorites.mapTo(HashSet()) { it.videoId }
+        val justPlayed = recentDistinct.take(3).mapTo(HashSet()) { it.videoId }
+        val excludedIds = (exclude + seed).mapTo(HashSet()) { it.videoId }
+        val seenTracks = (exclude + seed).mapTo(HashSet(), ::trackKey)
+        val artistCounts = HashMap<String, Int>()
+        return candidates.asSequence()
+            .filter { it.videoId.isNotBlank() && it.videoId !in excludedIds }
+            .distinctBy { it.videoId }
+            .mapIndexed { index, song ->
+                val artist = artistKey(song.artist)
+                val bonus = if (artist.isEmpty()) 0 else {
+                    (recentArtists[artist] ?: 0).coerceAtMost(2) + (favoriteArtists[artist] ?: 0).coerceAtMost(2)
+                }
+                val score = bonus - index + (if (song.videoId in favoriteIds) 2 else 0) -
+                    (if (song.videoId in justPlayed) 3 else 0)
+                song to score
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .filter { song ->
+                val artist = artistKey(song.artist)
+                val count = artistCounts[artist] ?: 0
+                if (artist.isNotEmpty() && count >= 3 || !seenTracks.add(trackKey(song))) {
+                    false
+                } else {
+                    artistCounts[artist] = count + 1
+                    true
+                }
+            }
+            .take(limit.coerceAtLeast(0))
+            .toList()
+    }
+
+    private fun artistKey(artist: String) = artist.trim().lowercase(Locale.ROOT)
+
+    private fun trackKey(song: SearchResult) = song.title.trim().lowercase(Locale.ROOT) to artistKey(song.artist)
+
+    private suspend fun <T> readLibrary(read: suspend () -> List<T>): List<T> = try {
+        read()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        emptyList()
+    }
+}

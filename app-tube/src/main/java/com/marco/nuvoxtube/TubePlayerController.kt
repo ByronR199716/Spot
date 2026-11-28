@@ -1,0 +1,723 @@
+package com.marco.nuvoxtube
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import com.marco.nuvox.data.SubtitlePlaybackTrack
+import com.marco.nuvox.data.DownloadsStore
+import com.marco.nuvox.data.VideoPlaybackSources
+import com.marco.nuvox.data.YTMusicApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import kotlin.coroutines.coroutineContext
+
+internal enum class ExternalPlayback { OPENED, UNAVAILABLE, SUPERSEDED }
+
+data class PlayerUiState(
+    val video: TubeVideo? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val qualityHeight: Int = TubePlayerController.DEFAULT_QUALITY,
+    val audioOnly: Boolean = false,
+    val subtitlesEnabled: Boolean = false,
+    val hasSubtitles: Boolean = false,
+    val playbackSpeed: Float = 1f,
+    val error: String? = null
+) {
+    val qualityLabel: String get() = "${qualityHeight}p"
+
+    /** Sólo los errores de reproducción se pueden reintentar. */
+    val canRetry: Boolean
+        get() = error != null && (
+            error.startsWith("No se pudo") ||
+                error.startsWith("Este video no tiene un stream")
+            )
+}
+
+/**
+ * Controlador único de `ExoPlayer` para la pantalla expandida y el MiniPlayer.
+ *
+ * La UI nunca toca el player directamente: observa [state] y llama a los
+ * métodos de esta clase. Al cambiar de calidad o activar "Solo Audio" se vuelve
+ * a preparar la fuente conservando `currentPosition` y el estado play/pause.
+ */
+@OptIn(UnstableApi::class)
+class TubePlayerController internal constructor(private val context: Context) {
+
+    private val settings = TubeSettings(context)
+
+    internal val player: ExoPlayer = ExoPlayer.Builder(context.applicationContext)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            /* handleAudioFocus = */ true
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .build()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(PlayerUiState(
+        qualityHeight = settings.quality,
+        audioOnly = settings.audioOnly,
+        playbackSpeed = settings.speed
+    ))
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private var activeVideo: TubeVideo? = null
+    private var loadJob: Job? = null
+    /** Fuentes de la última carga, para poder reintentar con otro stream. */
+    private var loadedSources: VideoPlaybackSources? = null
+    private var usedProgressiveFallback = false
+    private var usedFreshRetry = false
+    /** La fuente que está sonando ya es el stream progresivo (no el merge). */
+    private var currentSourceIsProgressive = true
+    private var startupWatchdogJob: Job? = null
+    internal var playbackRevision = 0L
+        private set
+
+    private data class SourceKey(val videoId: String, val height: Int, val audioOnly: Boolean)
+    private val sourcesCache =
+        object : LinkedHashMap<SourceKey, Pair<VideoPlaybackSources, Long>>(8, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<SourceKey, Pair<VideoPlaybackSources, Long>>?
+            ) = size > 8
+        }
+
+    private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(USER_AGENT)
+        .setConnectTimeoutMs(15_000)
+        .setReadTimeoutMs(20_000)
+        .setAllowCrossProtocolRedirects(true)
+
+    private val linkProbeFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(USER_AGENT)
+        .setConnectTimeoutMs(4_000)
+        .setReadTimeoutMs(4_000)
+
+    /**
+     * Fábrica que además procesa `MediaItem.SubtitleConfiguration`, cosa que
+     * `ProgressiveMediaSource.Factory` por sí sola ignora.
+     */
+    private val mediaSourceFactory = DefaultMediaSourceFactory(
+        DefaultDataSource.Factory(context.applicationContext, httpDataSourceFactory)
+    )
+
+    init {
+        player.setPlaybackSpeed(settings.speed)
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _state.update { it.copy(isPlaying = isPlaying) }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                _state.update {
+                    it.copy(isBuffering = playbackState == Player.STATE_BUFFERING)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val video = activeVideo
+                val sources = loadedSources
+
+                // 1) Si veníamos del merge (video+audio separados), se reintenta
+                // con el progresivo ya extraído, sin volver a pedirle nada a
+                // YouTube. Antes se re-extraía y, si esa segunda extracción
+                // fallaba, se mostraba "Fuente no disponible" en medio de la
+                // reproducción.
+                val canFallback = video != null &&
+                    sources != null &&
+                    !usedProgressiveFallback &&
+                    !_state.value.audioOnly &&
+                    !currentSourceIsProgressive &&
+                    sources.progressiveUrl != null
+
+                if (canFallback) {
+                    usedProgressiveFallback = true
+                    android.util.Log.w(
+                        "NuvoxPlayer",
+                        "Falló el stream adaptativo (${error.errorCodeName}); " +
+                            "reintentando el progresivo ya cargado"
+                    )
+                    _state.update { it.copy(error = null, isBuffering = true) }
+                    applySources(
+                        video = video,
+                        sources = sources,
+                        startPositionMs = player.currentPosition.coerceAtLeast(0L),
+                        autoPlay = true,
+                        forceProgressive = true
+                    )
+                    return
+                }
+
+                // 2) Ya se agotó el progresivo (o no hay merge): una única
+                // re-extracción fresca por si la URL caducó.
+                if (video != null && !usedFreshRetry && _state.value.error == null) {
+                    usedFreshRetry = true
+                    android.util.Log.w(
+                        "NuvoxPlayer",
+                        "Error de reproducción (${error.errorCodeName}); re-extrayendo fuentes"
+                    )
+                    loadedSources = null
+                    invalidateSources(video.id)
+                    _state.update { it.copy(error = null, isBuffering = true, subtitlesEnabled = false) }
+                    load(
+                        video = video,
+                        startPositionMs = player.currentPosition.coerceAtLeast(0L),
+                        autoPlay = true,
+                        forceProgressive = true,
+                        useCache = false
+                    )
+                    return
+                }
+
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        error = "No se pudo reproducir el stream (${error.errorCodeName})."
+                    )
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val hasText = tracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_TEXT && group.isSupported
+                }
+                _state.update { it.copy(hasSubtitles = hasText) }
+            }
+        })
+
+        // Progreso real del reproductor para la barra y el texto de tiempo.
+        scope.launch {
+            while (isActive) {
+                if (activeVideo != null) {
+                    _state.update {
+                        it.copy(
+                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            durationMs = player.duration.takeIf { d -> d > 0 } ?: it.durationMs
+                        )
+                    }
+                }
+                delay(500)
+            }
+        }
+    }
+
+    fun play(video: TubeVideo, startPositionMs: Long = 0L) {
+        selectVideo(video, startPositionMs, video.downloadedAudioOnly ?: _state.value.audioOnly)
+        load(video, startPositionMs = startPositionMs, autoPlay = true)
+    }
+
+    private fun selectVideo(video: TubeVideo, startPositionMs: Long, audioOnly: Boolean) {
+        activeVideo = video
+        usedProgressiveFallback = false
+        usedFreshRetry = false
+        _state.update {
+            it.copy(
+                video = video,
+                audioOnly = audioOnly,
+                error = null,
+                positionMs = startPositionMs,
+                durationMs = video.durationSeconds * 1000L
+            )
+        }
+    }
+
+    internal suspend fun playExternal(
+        video: TubeVideo,
+        link: TubeLink.Video,
+        revision: Long,
+        canCommit: () -> Boolean
+    ): ExternalPlayback {
+        fun current() = playbackRevision == revision && canCommit()
+        if (!current()) return ExternalPlayback.SUPERSEDED
+        val audioOnly = link.music || _state.value.audioOnly
+        val height = _state.value.qualityHeight
+        val sources = obtainSources(video.id, useCache = true, audioOnly = audioOnly, height = height)
+            ?: return if (current()) ExternalPlayback.UNAVAILABLE else ExternalPlayback.SUPERSEDED
+        val preferred = chooseTubeStreams(sources, audioOnly, height, forceProgressive = false)
+            ?: return ExternalPlayback.UNAVAILABLE
+        val fallback = chooseTubeStreams(sources, audioOnly, height, forceProgressive = true)
+        val choice = when {
+            probeStreams(preferred) -> preferred
+            fallback != null && fallback != preferred && current() && probeStreams(fallback) -> fallback
+            else -> null
+        }
+        coroutineContext.ensureActive()
+        if (!current()) return ExternalPlayback.SUPERSEDED
+        if (choice == null) {
+            invalidateSources(video.id)
+            return ExternalPlayback.UNAVAILABLE
+        }
+        val prepared = buildMediaSource(sources, video, choice, audioOnly)
+        val maxPosition = video.durationSeconds.takeIf { it > 0 }?.let { it * 1_000L } ?: Long.MAX_VALUE
+        val startMs = link.startMs.coerceAtMost(maxPosition)
+        loadJob?.cancel()
+        playbackRevision++
+        selectVideo(video, startMs, audioOnly)
+        _state.update { it.copy(isBuffering = true, subtitlesEnabled = false, hasSubtitles = false) }
+        loadedSources = sources
+        usedProgressiveFallback = choice != preferred
+        startMediaSource(video, prepared, choice, startMs, autoPlay = true, forceProgressive = choice != preferred)
+        return ExternalPlayback.OPENED
+    }
+
+    private suspend fun probeStreams(choice: TubeStreamChoice): Boolean = runInterruptible(Dispatchers.IO) {
+        listOfNotNull(choice.primary, choice.audio).all { url ->
+            val uri = Uri.parse(url)
+            if (uri.scheme != "https" || uri.host.isNullOrBlank()) return@all false
+            val source = linkProbeFactory.createDataSource()
+            try {
+                source.open(DataSpec.Builder().setUri(uri).setLength(1).build())
+                val contentType = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Type", true) }
+                    ?.value?.firstOrNull()?.substringBefore(';')?.trim()?.lowercase()
+                contentType?.startsWith("text/") != true &&
+                    contentType != "application/json" && source.read(ByteArray(1), 0, 1) == 1
+            } catch (_: IOException) {
+                false
+            } finally {
+                runCatching { source.close() }
+            }
+        }
+    }
+
+    /** Reintento manual desde el aviso de error. Ignora la caché de fuentes. */
+    fun retry() {
+        val video = activeVideo ?: return
+        usedProgressiveFallback = false
+        usedFreshRetry = false
+        invalidateSources(video.id)
+        load(
+            video = video,
+            startPositionMs = player.currentPosition.coerceAtLeast(0L),
+            autoPlay = true,
+            useCache = false
+        )
+    }
+
+    fun togglePlayPause() {
+        if (activeVideo == null) return
+        if (player.playbackState == Player.STATE_IDLE) {
+            activeVideo?.let { load(it, player.currentPosition, autoPlay = true) }
+            return
+        }
+        if (player.isPlaying) player.pause() else player.play()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        if (activeVideo == null) return
+        val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val target = (player.currentPosition + deltaMs).coerceIn(0L, duration)
+        player.seekTo(target)
+        _state.update { it.copy(positionMs = target) }
+    }
+
+    /** Salto directo desde la barra de progreso. */
+    fun seekTo(positionMs: Long) {
+        if (activeVideo == null) return
+        val duration = player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val target = positionMs.coerceIn(0L, duration)
+        player.seekTo(target)
+        _state.update { it.copy(positionMs = target) }
+    }
+
+    /**
+     * Activa/desactiva la pista de subtítulos. Si el stream no trae ninguna,
+     * avisa en `state.error` en vez de fingir que el botón funcionó.
+     */
+    fun toggleSubtitles() {
+        if (activeVideo == null) return
+        val hasText = player.currentTracks.groups.any { group ->
+            group.type == C.TRACK_TYPE_TEXT && group.isSupported
+        }
+        if (!hasText) {
+            _state.update {
+                it.copy(error = "Este video no tiene subtítulos disponibles.")
+            }
+            return
+        }
+
+        val enable = !_state.value.subtitlesEnabled
+        player.trackSelectionParameters = player.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enable)
+            .build()
+        _state.update { it.copy(subtitlesEnabled = enable, error = null) }
+    }
+
+    fun setQuality(height: Int) {
+        require(height in QUALITY_OPTIONS)
+        if (height == _state.value.qualityHeight) return
+        settings.quality = height
+        _state.update { it.copy(qualityHeight = height) }
+        activeVideo?.let { video ->
+            load(video, startPositionMs = player.currentPosition, autoPlay = player.playWhenReady)
+        }
+    }
+
+    fun toggleAudioOnly() {
+        setAudioOnly(!_state.value.audioOnly)
+    }
+
+    fun setAudioOnly(enabled: Boolean) {
+        if (enabled == _state.value.audioOnly) return
+        settings.audioOnly = enabled
+        _state.update { it.copy(audioOnly = enabled) }
+        activeVideo?.let { video ->
+            load(video, startPositionMs = player.currentPosition, autoPlay = player.playWhenReady)
+        }
+    }
+
+    /** Velocidad de reproducción (0.5x a 2x). */
+    fun setPlaybackSpeed(speed: Float) {
+        require(speed in TubeSettings.SPEED_OPTIONS)
+        if (speed == _state.value.playbackSpeed) return
+        settings.speed = speed
+        _state.update { it.copy(playbackSpeed = speed) }
+        player.setPlaybackSpeed(speed)
+    }
+
+    fun stop() {
+        playbackRevision++
+        loadJob?.cancel()
+        startupWatchdogJob?.cancel()
+        activeVideo = null
+        loadedSources = null
+        usedProgressiveFallback = false
+        usedFreshRetry = false
+        currentSourceIsProgressive = true
+        player.stop()
+        player.clearMediaItems()
+        player.setPlaybackSpeed(settings.speed)
+        _state.value = PlayerUiState(
+            qualityHeight = settings.quality,
+            audioOnly = settings.audioOnly,
+            playbackSpeed = settings.speed
+        )
+    }
+
+    internal fun release() {
+        playbackRevision++
+        loadJob?.cancel()
+        startupWatchdogJob?.cancel()
+        scope.cancel()
+        player.release()
+        activeVideo = null
+        loadedSources = null
+        synchronized(sourcesCache) { sourcesCache.clear() }
+    }
+
+    private fun load(
+        video: TubeVideo,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        forceProgressive: Boolean = false,
+        useCache: Boolean = true
+    ) {
+        playbackRevision++
+        loadJob?.cancel()
+        startupWatchdogJob?.cancel()
+        if (!forceProgressive) usedProgressiveFallback = false
+        _state.update {
+            it.copy(
+                isBuffering = true,
+                error = null,
+                subtitlesEnabled = false,
+                hasSubtitles = false
+            )
+        }
+
+        loadJob = scope.launch {
+            // Si el video está descargado localmente, se reproduce directamente desde el archivo
+            val localPath = video.localPath
+            if (localPath != null) {
+                val preferred = withContext(Dispatchers.IO) {
+                    val audioOnly = _state.value.audioOnly
+                    val requestedFile = File(localPath).takeIf { it.isFile }
+                    val requestedAudio = video.downloadedAudioOnly ?: localPath.endsWith(".m4a", ignoreCase = true)
+                    if (requestedAudio == audioOnly && requestedFile != null) {
+                        requestedFile
+                    } else {
+                        val alternate = DownloadsStore.getDownloads(context).first()
+                            .firstOrNull { it.videoId == video.id && it.isVideo == !audioOnly }
+                            ?.localPath?.let(::File)?.takeIf { it.isFile }
+                        alternate ?: requestedFile?.takeIf { audioOnly }
+                    }
+                }
+                if (preferred != null) {
+                    android.util.Log.d("NuvoxPlayer", "Reproduciendo archivo descargado local: ${preferred.absolutePath}")
+                    currentSourceIsProgressive = true
+                    val mediaSource = createSource(Uri.fromFile(preferred).toString(), video)
+                    player.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
+                    player.prepare()
+                    player.playWhenReady = autoPlay
+                    _state.update {
+                        it.copy(
+                            isBuffering = false,
+                            error = null,
+                            durationMs = player.duration.takeIf { d -> d > 0 } ?: it.durationMs
+                        )
+                    }
+                    return@launch
+                }
+            }
+
+            val sources = obtainSources(video.id, useCache = useCache)
+
+            if (sources == null) {
+                loadedSources = null
+                _state.update {
+                    it.copy(
+                        isBuffering = false,
+                        error = "No se pudo obtener la fuente de este video. " +
+                            "Revisá tu conexión y tocá para reintentar."
+                    )
+                }
+                return@launch
+            }
+
+            loadedSources = sources
+            applySources(video, sources, startPositionMs, autoPlay, forceProgressive)
+        }
+    }
+
+    /**
+     * Extrae (o reutiliza) los streams del video. YouTube a veces falla una
+     * vez por límite de peticiones; por eso se reintenta una vez antes de
+     * rendirse.
+     */
+    private suspend fun obtainSources(
+        videoId: String,
+        useCache: Boolean,
+        audioOnly: Boolean = _state.value.audioOnly,
+        height: Int = _state.value.qualityHeight
+    ): VideoPlaybackSources? {
+        val key = SourceKey(videoId, height, audioOnly)
+
+        if (useCache) {
+            synchronized(sourcesCache) {
+                sourcesCache[key]?.takeIf {
+                    System.currentTimeMillis() - it.second < SOURCE_CACHE_MS
+                }?.first
+            }?.let { cached ->
+                android.util.Log.d("NuvoxPlayer", "Fuentes desde caché: $key")
+                return cached
+            }
+        }
+
+        repeat(SOURCE_ATTEMPTS) { attempt ->
+            val sources = withContext(Dispatchers.IO) {
+                if (audioOnly) {
+                    val direct = YTMusicApi.getAudioUrl(videoId)
+                    if (direct != null) {
+                        VideoPlaybackSources(
+                            progressiveUrl = direct,
+                            videoOnlyUrl = null,
+                            videoOnlyHeight = null,
+                            audioUrl = direct
+                        )
+                    } else {
+                        // Si el endpoint de audio de YouTube Music falla, se
+                        // reutiliza el audio del extractor de video normal.
+                        runCatching {
+                            YTMusicApi.getVideoSources(videoId, 360)?.audioUrl
+                        }.getOrNull()?.let { url ->
+                            VideoPlaybackSources(
+                                progressiveUrl = url,
+                                videoOnlyUrl = null,
+                                videoOnlyHeight = null,
+                                audioUrl = url
+                            )
+                        }
+                    }
+                } else {
+                    YTMusicApi.getVideoSources(videoId, height)
+                }
+            }
+
+            if (sources != null) {
+                synchronized(sourcesCache) {
+                    sourcesCache[key] = sources to System.currentTimeMillis()
+                }
+                return sources
+            }
+
+            if (attempt < SOURCE_ATTEMPTS - 1) {
+                android.util.Log.w(
+                    "NuvoxPlayer",
+                    "Extracción sin fuentes para $videoId (intento ${attempt + 1}); reintentando"
+                )
+                delay(1_000L)
+            }
+        }
+        return null
+    }
+
+    private fun invalidateSources(videoId: String) {
+        synchronized(sourcesCache) {
+            sourcesCache.keys.removeAll { it.videoId == videoId }
+        }
+    }
+
+    private fun applySources(
+        video: TubeVideo,
+        sources: VideoPlaybackSources,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        forceProgressive: Boolean
+    ) {
+        startupWatchdogJob?.cancel()
+        val current = _state.value
+        val choice = chooseTubeStreams(sources, current.audioOnly, current.qualityHeight, forceProgressive)
+        if (choice == null) {
+            currentSourceIsProgressive = true
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    error = "Este video no tiene un stream reproducible."
+                )
+            }
+            return
+        }
+        val mediaSource = buildMediaSource(sources, video, choice, current.audioOnly)
+        startMediaSource(video, mediaSource, choice, startPositionMs, autoPlay, forceProgressive)
+    }
+
+    private fun startMediaSource(
+        video: TubeVideo,
+        mediaSource: MediaSource,
+        choice: TubeStreamChoice,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        forceProgressive: Boolean
+    ) {
+        startupWatchdogJob?.cancel()
+        currentSourceIsProgressive = choice.progressive
+        player.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
+        player.prepare()
+        player.playWhenReady = autoPlay
+
+        // El merge (video+audio separados) a veces se queda cargando para
+        // siempre en algunas redes. Si en 7 segundos no arrancó, se cambia al
+        // progresivo (que ya está descargado en las fuentes) sin cortar la
+        // reproducción ni volver a pedirle nada a YouTube.
+        if (!currentSourceIsProgressive && !forceProgressive && !_state.value.audioOnly) {
+            startupWatchdogJob = scope.launch {
+                delay(MERGED_START_TIMEOUT_MS)
+                val stillSame = activeVideo?.id == video.id
+                if (!stillSame || usedProgressiveFallback) return@launch
+                if (!player.playWhenReady) return@launch
+                if (player.playbackState != Player.STATE_BUFFERING) return@launch
+
+                val cached = loadedSources
+                if (cached?.progressiveUrl != null) {
+                    usedProgressiveFallback = true
+                    android.util.Log.w(
+                        "NuvoxPlayer",
+                        "El stream adaptativo no arrancó en ${MERGED_START_TIMEOUT_MS} ms; " +
+                            "usando el progresivo"
+                    )
+                    _state.update { it.copy(isBuffering = true) }
+                    applySources(
+                        video = video,
+                        sources = cached,
+                        startPositionMs = player.currentPosition.coerceAtLeast(0L),
+                        autoPlay = true,
+                        forceProgressive = true
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildMediaSource(
+        sources: VideoPlaybackSources,
+        video: TubeVideo,
+        choice: TubeStreamChoice,
+        audioOnly: Boolean
+    ): MediaSource {
+        val primary = createSource(choice.primary, video, if (audioOnly) emptyList() else sources.subtitles)
+        return choice.audio?.let { MergingMediaSource(primary, createSource(it, video)) } ?: primary
+    }
+
+    private fun createSource(
+        url: String,
+        video: TubeVideo,
+        subtitles: List<SubtitlePlaybackTrack> = emptyList()
+    ): MediaSource {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(video.title)
+            .setArtist(video.channel)
+            .setArtworkUri(video.thumbnail.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+            .build()
+
+        val builder = MediaItem.Builder()
+            .setUri(url)
+            .setMediaMetadata(metadata)
+
+        if (subtitles.isNotEmpty()) {
+            builder.setSubtitleConfigurations(
+                subtitles.map { track ->
+                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(track.url))
+                        .setMimeType(track.mimeType)
+                        .setLanguage(track.languageTag)
+                        .setLabel(track.label)
+                        .build()
+                }
+            )
+        }
+
+        return mediaSourceFactory.createMediaSource(builder.build())
+    }
+
+    companion object {
+        const val DEFAULT_QUALITY = 720
+        val QUALITY_OPTIONS = listOf(360, 480, 720, 1080)
+
+        /** Las URLs de YouTube caducan; 5 minutos es un margen seguro. */
+        private const val SOURCE_CACHE_MS = 5 * 60_000L
+        private const val SOURCE_ATTEMPTS = 2
+
+        /** Si el merge no arranca en este tiempo, se usa el progresivo. */
+        private const val MERGED_START_TIMEOUT_MS = 5_000L
+
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+    }
+}

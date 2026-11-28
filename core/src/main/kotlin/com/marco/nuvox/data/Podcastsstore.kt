@@ -44,6 +44,20 @@ object PodcastsStore {
             url.replace(Regex("w\\d+-h\\d+"), "w544-h544")
         } else url
 
+    internal suspend fun restorePodcasts(context: Any, podcasts: List<FollowedPodcast>): Int {
+        if (podcasts.isEmpty()) return 0
+        var added = 0
+        ds(context).edit { prefs ->
+            val current = json.decodeFromString<List<FollowedPodcast>>(prefs[PODCASTS_KEY] ?: "[]")
+            val ids = current.mapTo(HashSet()) { it.browseId }
+            val newPodcasts = podcasts.filter { ids.add(it.browseId) }
+                .map { it.copy(thumbnail = upscaledCover(it.thumbnail)) }
+            added = newPodcasts.size
+            if (added > 0) prefs[PODCASTS_KEY] = json.encodeToString(current + newPodcasts)
+        }
+        return added
+    }
+
     /** Sigue un podcast. No hace nada si ya se estaba siguiendo (comparado por browseId). */
     suspend fun follow(context: Any, podcast: FollowedPodcast) {
         val upscaled = podcast.copy(thumbnail = upscaledCover(podcast.thumbnail))

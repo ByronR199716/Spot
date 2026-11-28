@@ -1,8 +1,53 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// ---------------------------------------------------------------------------
+// Firma de release (S-14)
+//
+// La ruta se toma de -PnuvoxKeystore, de NUVOX_KEYSTORE o de nuvoxKeystore
+// en el local.properties de la raíz, en ese orden. Ejemplo de configuración:
+//
+//   keytool -genkeypair -v -keystore nuvox-release.jks -alias nuvox \
+//     -keyalg RSA -keysize 4096 -validity 10000
+//
+//   $env:NUVOX_KEYSTORE          = "C:\ruta\segura\nuvox-release.jks"
+//   $env:NUVOX_KEY_ALIAS         = "nuvox"
+//   $env:NUVOX_KEYSTORE_PASSWORD = "..."
+//   $env:NUVOX_KEY_PASSWORD      = "..."
+//   .\gradlew.bat :app:assembleRelease
+//
+// Si no hay keystore configurada, el release se genera SIN firmar (útil para
+// probar R8 en CI). Las credenciales también se pueden pasar como
+// -PnuvoxKeystore=... -PnuvoxKeyAlias=... etc.
+// ---------------------------------------------------------------------------
+val localKeystorePath = providers.fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+    .asText.map { contents ->
+        Properties().apply { contents.reader().use { load(it) } }.getProperty("nuvoxKeystore", "")
+    }
+val releaseKeystorePath: String? = providers.gradleProperty("nuvoxKeystore")
+    .orElse(providers.environmentVariable("NUVOX_KEYSTORE"))
+    .orElse(localKeystorePath)
+    .orNull
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+val releaseKeystorePassword: String? = providers.gradleProperty("nuvoxKeystorePassword")
+    .orElse(providers.environmentVariable("NUVOX_KEYSTORE_PASSWORD"))
+    .orNull
+val releaseKeyAlias: String? = providers.gradleProperty("nuvoxKeyAlias")
+    .orElse(providers.environmentVariable("NUVOX_KEY_ALIAS"))
+    .orNull
+val releaseKeyPassword: String? = providers.gradleProperty("nuvoxKeyPassword")
+    .orElse(providers.environmentVariable("NUVOX_KEY_PASSWORD"))
+    .orNull
+val hasReleaseSigning: Boolean = releaseKeystorePath != null &&
+    file(releaseKeystorePath).exists() &&
+    !releaseKeystorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty()
 
 android {
     sourceSets.getByName("main").kotlin.directories.add("../android-shared/src/main/kotlin")
@@ -22,8 +67,20 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword ?: releaseKeystorePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                 enable = false
             }

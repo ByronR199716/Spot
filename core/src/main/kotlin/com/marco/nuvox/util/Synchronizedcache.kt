@@ -11,35 +11,28 @@ import kotlinx.coroutines.sync.withLock
  * productor; el resto espera (suspendida) y recibe el mismo resultado
  * cuando esté listo, en vez de disparar N requests idénticas en paralelo.
  *
- * No es una caché de propósito general: no maneja expiración/TTL acá.
- * Quien necesite TTL (como el caché de audioUrl de YTMusicApi) mete la
- * fecha de expiración adentro del propio valor cacheado y decide él mismo
- * cuándo un hit sigue siendo válido.
+ * El llamador puede definir cuándo un valor sigue siendo válido.
  */
 class SynchronizedCache<K, V> {
     private val values = ConcurrentHashMap<K, V>()
     private val keyMutexes = ConcurrentHashMap<K, Mutex>()
 
-    /** Devuelve el valor cacheado para [key], o null si no hay nada guardado. */
-    fun getCached(key: K): V? = values[key]
-
     /**
-     * Devuelve el valor cacheado para [key] si existe; si no, ejecuta
+     * Devuelve el valor cacheado para [key] si sigue válido; si no, ejecuta
      * [producer] exactamente una vez por key incluso bajo llamados
      * concurrentes (single-flight), cachea el resultado si no es null, y lo
      * devuelve. Un resultado null de [producer] NO se cachea, así que una
      * llamada posterior va a reintentar.
      */
-    suspend fun getOrPut(key: K, producer: suspend () -> V?): V? {
-        values[key]?.let { return it }
+    suspend fun getOrPut(key: K, isValid: (V) -> Boolean = { true }, producer: suspend () -> V?): V? {
+        values[key]?.takeIf(isValid)?.let { return it }
 
         val mutex = keyMutexes.getOrPut(key) { Mutex() }
         return mutex.withLock {
-            // Re-chequeo: otra corrutina puede haber completado el valor
-            // mientras esta esperaba el lock.
-            values[key]?.let { return@withLock it }
+            values[key]?.takeIf(isValid)?.let { return@withLock it }
+            values.remove(key)
 
-            val result = producer()
+            val result = producer()?.takeIf(isValid)
             if (result != null) {
                 values[key] = result
             }

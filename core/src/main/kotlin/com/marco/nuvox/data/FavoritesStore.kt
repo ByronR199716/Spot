@@ -89,5 +89,18 @@ object FavoritesStore {
             preferences[FAVORITES_KEY] = Json.encodeToString(currentList)
         }
     }
+
+    internal suspend fun restoreFavorites(context: Any, songs: List<FavoriteSong>): Int {
+        if (songs.isEmpty()) return 0
+        var added = 0
+        ds(context).edit { prefs ->
+            val current = Json.decodeFromString<List<FavoriteSong>>(prefs[FAVORITES_KEY] ?: "[]")
+            val ids = current.mapTo(HashSet()) { it.videoId }
+            val newSongs = songs.filter { ids.add(it.videoId) }
+            added = newSongs.size
+            if (added > 0) prefs[FAVORITES_KEY] = Json.encodeToString(newSongs + current)
+        }
+        return added
+    }
 }
 

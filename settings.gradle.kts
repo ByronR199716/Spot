@@ -26,3 +26,4 @@ rootProject.name = "Nuvox"
 include(":app")
 include(":core")
 include(":desktop")
+include(":app-tube")

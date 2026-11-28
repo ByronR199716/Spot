@@ -62,4 +62,17 @@ object ArtistsStore {
             prefs[ARTISTS_KEY] = json.encodeToString(updated)
         }
     }
+
+    internal suspend fun restoreArtists(context: Any, artists: List<FollowedArtist>): Int {
+        if (artists.isEmpty()) return 0
+        var added = 0
+        ds(context).edit { prefs ->
+            val current = json.decodeFromString<List<FollowedArtist>>(prefs[ARTISTS_KEY] ?: "[]")
+            val names = current.mapTo(HashSet()) { it.name.lowercase() }
+            val newArtists = artists.filter { names.add(it.name.lowercase()) }
+            added = newArtists.size
+            if (added > 0) prefs[ARTISTS_KEY] = json.encodeToString(current + newArtists)
+        }
+        return added
+    }
 }

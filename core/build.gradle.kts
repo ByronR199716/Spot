@@ -20,6 +20,11 @@ kotlin {
 }
 
 dependencies {
+    testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
+
+    implementation("org.jsoup:jsoup:1.22.2")
     // `api`: lo que :core expone y :app / :desktop también ven.
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

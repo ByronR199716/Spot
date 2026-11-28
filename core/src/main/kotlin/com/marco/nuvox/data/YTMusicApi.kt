@@ -149,11 +149,20 @@ data class ExploreFeed(
 
 // --- Modelo para reproducción de video (Vídeos musicales de Explorar) ---
 
+/** Pista de subtítulos externa lista para que Media3 la descargue. */
+data class SubtitlePlaybackTrack(
+    val url: String,
+    val languageTag: String,
+    val label: String,
+    val mimeType: String
+)
+
 data class VideoPlaybackSources(
     val progressiveUrl: String?,
     val videoOnlyUrl: String?,
     val videoOnlyHeight: Int?,
-    val audioUrl: String?
+    val audioUrl: String?,
+    val subtitles: List<SubtitlePlaybackTrack> = emptyList()
 )
 
 // --- Modelos para Podcasts ---
@@ -185,6 +194,26 @@ data class PodcastChannelDetails(
 data class PodcastEpisodesPage(
     val episodes: List<PodcastEpisode>,
     val continuationToken: String?
+)
+
+// --- Búsqueda mezclada estilo Spotify ("Todo" + filtros por tipo) ---
+
+enum class SearchKind { SONG, VIDEO, ALBUM, PLAYLIST, ARTIST, PODCAST, EPISODE }
+
+/**
+ * Una fila de resultado de búsqueda de cualquier tipo.
+ * - [id]: videoId para SONG/VIDEO/EPISODE; browseId para ALBUM/PLAYLIST/ARTIST/PODCAST.
+ * - [subtitle]: ya viene armado como "Canción • Artista", "Playlist", "Álbum • Artista"...
+ * - [song]: solo para lo reproducible (SONG/VIDEO/EPISODE).
+ */
+data class MixedSearchItem(
+    val kind: SearchKind,
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val thumbnail: String,
+    val song: SearchResult? = null,
+    val metadataLine: String = ""
 )
 
 object YTMusicApi {
@@ -763,11 +792,28 @@ object YTMusicApi {
 
             if (progressive == null && videoOnly == null) return null
 
+            // Subtítulos WebVTT: Media3 los descarga y los muestra al activarlos
+            // desde el botón de subtítulos.
+            val subtitles = runCatching {
+                extractor.getSubtitles(MediaFormat.VTT).orEmpty().mapNotNull { subtitle ->
+                    val content = subtitle.content?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    SubtitlePlaybackTrack(
+                        url = content,
+                        languageTag = subtitle.languageTag?.takeIf { it.isNotBlank() } ?: "und",
+                        label = subtitle.displayLanguageName?.takeIf { it.isNotBlank() }
+                            ?: "Subtítulos",
+                        mimeType = subtitle.format?.mimeType ?: "text/vtt"
+                    )
+                }.distinctBy { it.languageTag }
+            }.getOrDefault(emptyList())
+
             VideoPlaybackSources(
                 progressiveUrl = progressive?.content,
                 videoOnlyUrl = videoOnly?.content,
                 videoOnlyHeight = videoOnly?.height,
-                audioUrl = audio?.content
+                audioUrl = audio?.content,
+                subtitles = subtitles
             )
         } catch (e: Exception) {
             PlatformLog.e("NuvoxVideo", "Fallo extrayendo video: ${e.message}", e)

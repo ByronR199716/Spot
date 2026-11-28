@@ -181,23 +181,26 @@ object PlaylistsStore {
         }
     }
 
+    internal suspend fun mergeConnectPlaylists(context: Any, playlists: List<Playlist>) {
+        if (playlists.isEmpty()) return
+        ds(context).edit { preferences ->
+            val current = Json.decodeFromString<List<Playlist>>(preferences[PLAYLISTS_KEY] ?: "[]")
+            val merged = com.marco.nuvox.connect.mergeConnectPlaylists(current, playlists)
+            if (merged != current) preferences[PLAYLISTS_KEY] = Json.encodeToString(merged)
+        }
+    }
+
     // Restaura playlists desde un backup
     suspend fun restorePlaylists(context: Any, playlists: List<Playlist>): Int {
+        if (playlists.isEmpty()) return 0
         var imported = 0
         ds(context).edit { preferences ->
             val currentJson = preferences[PLAYLISTS_KEY] ?: "[]"
-            val currentList = try {
-                Json.decodeFromString<List<Playlist>>(currentJson).toMutableList()
-            } catch (e: Exception) {
-                mutableListOf()
-            }
-
-            val existingIds = currentList.map { it.id }.toSet()
-            val newOnes = playlists.filterNot { it.id in existingIds }
-            currentList.addAll(0, newOnes)
+            val currentList = Json.decodeFromString<List<Playlist>>(currentJson)
+            val existingIds = currentList.mapTo(HashSet()) { it.id }
+            val newOnes = playlists.filter { existingIds.add(it.id) }
             imported = newOnes.size
-
-            preferences[PLAYLISTS_KEY] = Json.encodeToString(currentList)
+            if (imported > 0) preferences[PLAYLISTS_KEY] = Json.encodeToString(newOnes + currentList)
         }
         return imported
     }

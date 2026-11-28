@@ -8,6 +8,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -35,7 +37,7 @@ interface KeyValueStore {
     fun getBoolean(key: String, default: Boolean): Boolean
     /** Todas las entradas cuyo valor es texto. */
     fun getAllStrings(): Map<String, String>
-    /** Aplica todos los cambios del bloque juntos (un solo guardado). */
+    /** Aplica los cambios juntos. Un fallo de escritura se propaga al llamador. */
     fun edit(block: KeyValueEditor.() -> Unit)
 }
 
@@ -111,7 +113,8 @@ class JsonFileKeyValueStore(private val file: File) : KeyValueStore {
 
     override fun edit(block: KeyValueEditor.() -> Unit) {
         synchronized(lock) {
-            val map = load()
+            val current = load()
+            val map = LinkedHashMap(current)
             val editor = object : KeyValueEditor {
                 override fun putString(key: String, value: String) { map[key] = JsonPrimitive(value) }
                 override fun putBoolean(key: String, value: Boolean) { map[key] = JsonPrimitive(value) }
@@ -119,18 +122,31 @@ class JsonFileKeyValueStore(private val file: File) : KeyValueStore {
                 override fun clear() { map.clear() }
             }
             editor.block()
-            save(map)
+            if (map != current) {
+                save(map)
+                data = map
+            }
         }
     }
 
     private fun save(map: Map<String, JsonPrimitive>) {
+        val dir = file.absoluteFile.parentFile
+        var tmp: File? = null
         try {
-            file.absoluteFile.parentFile?.mkdirs()
-            val tmp = File(file.path + ".tmp")
+            Files.createDirectories(dir.toPath())
+            tmp = Files.createTempFile(dir.toPath(), "nuvox-prefs-", ".tmp").toFile()
             tmp.writeText(JsonObject(map).toString(), Charsets.UTF_8)
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } catch (e: Exception) {
-            PlatformLog.e("NuvoxKeyValue", "No se pudo guardar ${file.name}: ${e.message}")
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: IOException) {
+            throw IOException("No se pudo guardar ${file.name}", e)
+        } catch (e: SecurityException) {
+            throw IOException("No hay permiso para guardar ${file.name}", e)
+        } finally {
+            tmp?.let { runCatching { Files.deleteIfExists(it.toPath()) } }
         }
     }
 }
