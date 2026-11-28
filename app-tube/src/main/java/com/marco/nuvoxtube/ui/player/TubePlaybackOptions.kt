@@ -1,4 +1,6 @@
-package com.marco.nuvoxtube
+package com.marco.nuvoxtube.ui.player
+
+import com.marco.nuvoxtube.*
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*

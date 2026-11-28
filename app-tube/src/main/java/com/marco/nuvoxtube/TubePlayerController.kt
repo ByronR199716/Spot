@@ -115,6 +115,7 @@ class TubePlayerController internal constructor(private val context: Context) {
     private var loadJob: Job? = null
     /** Fuentes de la última carga, para poder reintentar con otro stream. */
     private var loadedSources: VideoPlaybackSources? = null
+    private var loadedQuality = settings.quality
     private var usedProgressiveFallback = false
     private var usedFreshRetry = false
     /** La fuente que está sonando ya es el stream progresivo (no el merge). */
@@ -406,11 +407,34 @@ class TubePlayerController internal constructor(private val context: Context) {
 
     fun setQuality(height: Int) {
         require(height in QUALITY_OPTIONS)
-        if (height == _state.value.qualityHeight) return
+        val current = _state.value
+        if (height == current.qualityHeight) return
         settings.quality = height
         _state.update { it.copy(qualityHeight = height) }
-        activeVideo?.let { video ->
+        val video = activeVideo ?: return
+        if (current.audioOnly) return
+        if (loadedSources == null) {
+            if (video.localPath != null && player.playbackState == Player.STATE_READY) return
             load(video, startPositionMs = player.currentPosition, autoPlay = player.playWhenReady)
+            return
+        }
+
+        playbackRevision++
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val sources = obtainSources(video.id, useCache = true, audioOnly = false, height = height)
+            val choice = sources?.let { chooseTubeStreams(it, false, height, forceProgressive = false) }
+            if (sources == null || choice == null) {
+                settings.quality = loadedQuality
+                _state.update { it.copy(qualityHeight = loadedQuality, error = "No se pudo cambiar la calidad del video.") }
+                return@launch
+            }
+            val mediaSource = buildMediaSource(sources, video, choice, audioOnly = false)
+            loadedSources = sources
+            usedProgressiveFallback = false
+            usedFreshRetry = false
+            _state.update { it.copy(error = null) }
+            startMediaSource(video, mediaSource, choice, player.currentPosition, player.playWhenReady, false)
         }
     }
 
@@ -653,6 +677,7 @@ class TubePlayerController internal constructor(private val context: Context) {
     ) {
         startupWatchdogJob?.cancel()
         currentSourceIsProgressive = choice.progressive
+        loadedQuality = _state.value.qualityHeight
         player.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
         player.prepare()
         player.playWhenReady = autoPlay

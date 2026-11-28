@@ -74,6 +74,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
 import com.marco.nuvoxtube.ui.home.*
+import com.marco.nuvoxtube.ui.player.VideoStage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -1822,214 +1823,8 @@ private fun TubeChannelScreen(
     }
 }
 
-/**
- * Capa de video + controles propios. Se reutiliza en pantalla normal y en
- * pantalla completa para no duplicar la lógica de calidad/subtítulos/PiP.
- */
 @Composable
-private fun VideoStage(
-    video: TubeVideo,
-    state: PlayerUiState,
-    controller: TubePlayerController,
-    attachVideo: Boolean,
-    isFullscreen: Boolean,
-    onMinimize: () -> Unit,
-    onToggleFullscreen: () -> Unit,
-    onEnterPictureInPicture: () -> Boolean,
-    onAppSettings: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    var qualityMenuExpanded by remember { mutableStateOf(false) }
-    var settingsMenuExpanded by remember { mutableStateOf(false) }
-    var dragging by remember { mutableStateOf(false) }
-    var draggedFraction by remember { mutableFloatStateOf(0f) }
-
-    Box(
-        modifier = modifier.background(
-            Brush.linearGradient(listOf(CardSurface, Color.Black))
-        )
-    ) {
-        if (state.audioOnly) {
-            AudioOnlyArtwork(video = video, modifier = Modifier.fillMaxSize())
-        } else {
-            TubePlayerSurface(
-                attach = attachVideo,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        if (state.isBuffering) {
-            CircularProgressIndicator(
-                color = TubeRed,
-                modifier = Modifier
-                    .size(38.dp)
-                    .align(Alignment.Center)
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (isFullscreen) {
-                IconButton(onClick = onToggleFullscreen) {
-                    Icon(
-                        Icons.Rounded.FullscreenExit,
-                        contentDescription = "Salir de pantalla completa",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-            } else {
-                IconButton(onClick = onMinimize) {
-                    Icon(
-                        Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Minimizar",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.clickable { qualityMenuExpanded = true }
-                    ) {
-                        Text(
-                            text = state.qualityLabel,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    if (qualityMenuExpanded) TubeChoiceSheet("Calidad de video", Icons.Rounded.HighQuality,
-                        TubePlayerController.QUALITY_OPTIONS, state.qualityHeight, { "${it}p" },
-                        { qualityMenuExpanded = false }, controller::setQuality)
-                }
-                IconButton(onClick = controller::toggleSubtitles) {
-                    Icon(
-                        Icons.Rounded.Subtitles,
-                        contentDescription = "Subtitulos",
-                        tint = when {
-                            state.subtitlesEnabled -> TubeRed
-                            state.hasSubtitles -> Color.White
-                            else -> Color.White.copy(alpha = 0.55f)
-                        }
-                    )
-                }
-                IconButton(onClick = {
-                    if (!onEnterPictureInPicture()) {
-                        Toast.makeText(
-                            context,
-                            "Picture-in-Picture no está disponible en este dispositivo.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }) {
-                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Ventana PiP", tint = Color.White)
-                }
-                Box {
-                    IconButton(onClick = { settingsMenuExpanded = true }) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Ajustes", tint = Color.White)
-                    }
-                    if (settingsMenuExpanded) TubePlaybackOptions(state, controller, onAppSettings) { settingsMenuExpanded = false }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalArrangement = Arrangement.spacedBy(28.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { controller.seekBy(-10_000L) }) {
-                Icon(Icons.Rounded.Replay10, contentDescription = "-10s", tint = Color.White, modifier = Modifier.size(36.dp))
-            }
-            IconButton(
-                onClick = controller::togglePlayPause,
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.55f))
-            ) {
-                Icon(
-                    imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = "Play/Pause",
-                    tint = Color.White,
-                    modifier = Modifier.size(36.dp)
-                )
-            }
-            IconButton(onClick = { controller.seekBy(10_000L) }) {
-                Icon(Icons.Rounded.Forward10, contentDescription = "+10s", tint = Color.White, modifier = Modifier.size(36.dp))
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${formatDurationMs(state.positionMs)} / " +
-                        if (state.durationMs > 0) formatDurationMs(state.durationMs) else video.durationText.ifBlank { "--:--" },
-                    color = Color.White,
-                    fontSize = 12.sp
-                )
-                IconButton(onClick = onToggleFullscreen, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                        contentDescription = "Pantalla completa",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            val progress = if (dragging) draggedFraction else playerProgress(state)
-            Slider(
-                value = progress,
-                onValueChange = {
-                    dragging = true
-                    draggedFraction = it
-                },
-                onValueChangeFinished = {
-                    dragging = false
-                    if (state.durationMs > 0) {
-                        controller.seekTo((draggedFraction * state.durationMs).toLong())
-                    }
-                },
-                enabled = state.durationMs > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(22.dp),
-                colors = SliderDefaults.colors(
-                    thumbColor = TubeRed,
-                    activeTrackColor = TubeRed,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.3f),
-                    disabledThumbColor = Color.White.copy(alpha = 0.4f),
-                    disabledActiveTrackColor = Color.White.copy(alpha = 0.2f),
-                    disabledInactiveTrackColor = Color.White.copy(alpha = 0.15f)
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun AudioOnlyArtwork(video: TubeVideo, modifier: Modifier = Modifier) {
+internal fun AudioOnlyArtwork(video: TubeVideo, modifier: Modifier = Modifier) {
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         if (video.thumbnail.isNotBlank()) {
             AsyncImage(
@@ -2060,7 +1855,7 @@ private fun AudioOnlyArtwork(video: TubeVideo, modifier: Modifier = Modifier) {
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun TubePlayerSurface(
+internal fun TubePlayerSurface(
     attach: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -2206,12 +2001,12 @@ private fun TubeBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
     }
 }
 
-private fun playerProgress(state: PlayerUiState): Float {
+internal fun playerProgress(state: PlayerUiState): Float {
     if (state.durationMs <= 0L) return 0f
     return (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
 }
 
-private fun formatDurationMs(millis: Long): String {
+internal fun formatDurationMs(millis: Long): String {
     val totalSeconds = (millis / 1000L).toInt().coerceAtLeast(0)
     if (totalSeconds == 0) return "0:00"
     return formatDurationSeconds(totalSeconds)
