@@ -64,9 +64,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.schabi.newpipe.extractor.NewPipe
-import org.schabi.newpipe.extractor.localization.ContentCountry
-import org.schabi.newpipe.extractor.localization.Localization
 import java.net.HttpURLConnection
 import java.net.URI
 import java.security.MessageDigest
@@ -213,7 +210,24 @@ suspend fun downloadAvatarBitmap(avatarUrl: String): ImageBitmap? = withContext(
             setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
         }
         if (conn.responseCode in 200..299) {
-            val bytes = conn.inputStream.use { it.readBytes() }
+            // Tope de 2 MB: los avatares de Google pesan mucho menos. Sin límite,
+            // una respuesta enorme puede agotar la memoria (hallazgo S-10).
+            val bytes = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n == -1) break
+                    total += n
+                    if (total > 2 * 1024 * 1024) return@withContext null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth !in 1..4096 || opts.outHeight !in 1..4096) return@withContext null
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.also { bmp ->
                 synchronized(avatarBitmapCache) {
                     avatarBitmapCache[cleanUrl] = bmp
@@ -226,12 +240,10 @@ suspend fun downloadAvatarBitmap(avatarUrl: String): ImageBitmap? = withContext(
 }
 
 private fun resolveCookiesAndSapisidHash(): Pair<String, String?> {
-    val cookieFromApi = runCatching {
-        val method = YTMusicApi::class.java.methods.firstOrNull {
-            it.name in listOf("getCookies", "getCookie", "cookies") && it.parameterCount == 0
-        }
-        method?.invoke(YTMusicApi) as? String
-    }.getOrNull()
+    // Antes se buscaba por reflexión un método getCookies()/getCookie()/cookies()
+    // que no existe, así que siempre se dependía del cookie jar del WebView.
+    // Desde el hardening ese jar se limpia después del login y la foto se perdía.
+    val cookieFromApi = YTMusicApi.getSessionCookie()
 
     val cookieFromWebView = runCatching {
         CookieManager.getInstance().getCookie("https://music.youtube.com")
@@ -265,7 +277,8 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onLoginClick: () -> Unit,
     onClearPlaybackHistory: (() -> Unit)? = null,
-    onSleepTimerClick: (() -> Unit)? = null
+    onSleepTimerClick: (() -> Unit)? = null,
+    onConnectClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -288,6 +301,7 @@ fun SettingsScreen(
     var cacheRefresh by remember { mutableIntStateOf(0) }
     var confirmClear by remember { mutableStateOf<ClearTarget?>(null) }
     var showSleepTimerLocal by remember { mutableStateOf(false) }
+    var showLyricsModels by remember { mutableStateOf(false) }
 
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<GoogleAccountProfile?>(null) }
@@ -505,6 +519,17 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(4.dp))
 
+                    if (onConnectClick != null) {
+                        SettingsGroupCard {
+                            SettingsRow(
+                                icon = Icons.Rounded.Settings,
+                                title = "Nuvox Connect",
+                                subtitle = "Vinculá Nuvox Desktop en la misma red Wi-Fi",
+                                accent = accent,
+                                onClick = onConnectClick
+                            )
+                        }
+                    }
                     SettingsCategory.entries.forEach { item ->
                         SettingsCategoryTitleCard(
                             category = item,
@@ -543,6 +568,9 @@ fun SettingsScreen(
                 ) {
                     when (category) {
                         SettingsCategory.GENERAL_APPEARANCE -> {
+                            SettingsSectionTitle("Ícono de la app")
+                            SettingsGroupCard { LauncherIconSelector(accent) }
+
                             SettingsSectionTitle("Diseño del Reproductor")
                             SettingsGroupCard {
                                 PlayerStyleVisualSelector(
@@ -629,7 +657,7 @@ fun SettingsScreen(
                                 )
                             }
 
-                            SettingsSectionTitle("Región e Idioma")
+                            SettingsSectionTitle("Región")
                             SettingsGroupCard {
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.Public,
@@ -640,28 +668,8 @@ fun SettingsScreen(
                                     accent = accent,
                                     onSelect = { countryCode ->
                                         AppSettings.updateCatalogCountry(countryCode)
-                                        runCatching {
-                                            val lang = if (countryCode == "US") "en" else if (countryCode == "BR") "pt" else "es"
-                                            NewPipe.setupLocalization(
-                                                Localization(lang, countryCode),
-                                                ContentCountry(countryCode)
-                                            )
-                                        }
                                         Toast.makeText(context, "Región cambiada a $countryCode", Toast.LENGTH_SHORT).show()
                                     }
-                                )
-                                SettingsDivider()
-                                SettingsChoiceRow(
-                                    icon = Icons.Rounded.Mic,
-                                    title = "Idioma del reconocedor musical",
-                                    subtitle = "Idioma predeterminado al buscar canciones cantando o por voz",
-                                    options = listOf(
-                                        "ES" to "Español (es-AR)",
-                                        "EN" to "English (en-US)"
-                                    ),
-                                    selected = AppSettings.voiceLanguageCode,
-                                    accent = accent,
-                                    onSelect = { AppSettings.updateVoiceLanguageCode(it) }
                                 )
                             }
                         }
@@ -698,8 +706,8 @@ fun SettingsScreen(
                                 SettingsDivider()
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.SwapHoriz,
-                                    title = "Fundido entre canciones (Crossfade)",
-                                    subtitle = "Superpone suavemente el final y el comienzo de cada tema",
+                                    title = "Fundido entre canciones",
+                                    subtitle = "Baja el volumen al final y lo sube al comenzar el tema siguiente",
                                     options = listOf(
                                         0 to "Desactivado",
                                         2 to "2 s",
@@ -717,7 +725,7 @@ fun SettingsScreen(
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.HighQuality,
                                     title = "Calidad de audio en Wi-Fi",
-                                    subtitle = "Tasa de bits preferida en redes inalámbricas",
+                                    subtitle = "Tasa de bits preferida en redes sin medición",
                                     options = StreamingQuality.entries.map { it to it.label },
                                     selected = AppSettings.wifiStreamingQuality,
                                     accent = accent,
@@ -727,7 +735,7 @@ fun SettingsScreen(
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.SignalCellularAlt,
                                     title = "Calidad de audio en Datos móviles",
-                                    subtitle = "Equilibra calidad de sonido y consumo de datos",
+                                    subtitle = "Preferencia para redes móviles o con medición",
                                     options = StreamingQuality.entries.map { it to it.label },
                                     selected = AppSettings.mobileStreamingQuality,
                                     accent = accent,
@@ -737,7 +745,7 @@ fun SettingsScreen(
                                 SettingsSwitchRow(
                                     icon = Icons.Rounded.Equalizer,
                                     title = "Normalización de volumen",
-                                    subtitle = "Equilibra el volumen entre canciones fuertes y suaves",
+                                    subtitle = "Atenúa pistas fuertes cuando tienen metadatos ReplayGain",
                                     checked = AppSettings.volumeNormalization,
                                     accent = accent,
                                     onCheckedChange = { AppSettings.updateVolumeNormalization(it) }
@@ -856,6 +864,14 @@ fun SettingsScreen(
                                     selected = AppSettings.defaultLyricsOffsetMs,
                                     accent = accent,
                                     onSelect = { AppSettings.updateDefaultLyricsOffsetMs(it) }
+                                )
+                                SettingsDivider()
+                                SettingsRow(
+                                    icon = Icons.Rounded.Download,
+                                    title = "Modelos de traducción",
+                                    subtitle = "Consultá y eliminá los modelos descargados",
+                                    accent = accent,
+                                    onClick = { showLyricsModels = true }
                                 )
                             }
                         }
@@ -1221,6 +1237,10 @@ fun SettingsScreen(
             player = controller,
             onDismiss = { showSleepTimerLocal = false }
         )
+    }
+
+    if (showLyricsModels) {
+        LyricsModelsDialog(onDismiss = { showLyricsModels = false })
     }
 
     if (showDonateSheet) {

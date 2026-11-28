@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,14 +13,12 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -83,6 +82,7 @@ import com.marco.nuvox.data.downloadSong
 import com.marco.nuvox.data.toFavoriteSong
 import com.marco.nuvox.data.toSearchResult
 import com.marco.nuvox.player.PlaybackQueue
+import com.marco.nuvox.player.SimilarSongsEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -95,7 +95,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 private sealed class HomeMenuTarget {
-    /** Mantener presionada una tarjeta de canción: acciones rápidas (Más opciones / Quitar de Inicio). */
     data class SongActions(val song: SearchResult) : HomeMenuTarget()
     data class Song(val song: SearchResult) : HomeMenuTarget()
     data class CatalogPlaylist(val item: HomeItem) : HomeMenuTarget()
@@ -140,23 +139,29 @@ private fun HomeItem.toSearchResult(): SearchResult = SearchResult(
     publishedTime = ""
 )
 
-/** Estado de carga del feed de Inicio. [Error.isOffline] = true => sin red (Modo Avión, sin datos, timeout). */
 private sealed interface HomeUiState {
     data object Loading : HomeUiState
     data class Success(val sections: List<HomeSection>) : HomeUiState
     data class Error(val isOffline: Boolean) : HomeUiState
 }
 
-/** Tope para que un Wi-Fi sin salida a Internet no deje el spinner girando para siempre. */
 private const val HOME_LOAD_TIMEOUT_MS = 20_000L
 
+private val YT_THUMB_SIZE_REGEX = Regex("w(\\d+)-h(\\d+)")
+
 /**
- * Carga el feed de Inicio y lo traduce a [HomeUiState]. Nunca lanza (salvo cancelación):
- * - sin red activa => Error(isOffline = true) sin siquiera llamar a la API;
- * - IOException (o causa IOException) o timeout => Error(isOffline = true);
- * - cualquier otra excepción => Error(isOffline = false) si hay red;
- * - feed nulo => Error; feed vacío con red => Success(vacío).
+ * Las miniaturas de YouTube Music llegan pedidas a 800x800. Para una tarjeta de [sizeDp] dp alcanza con
+ * ~3 px por dp: se pide ese tamaño (más liviano y rápido de bajar). Si la URL no trae tamaño, queda igual.
  */
+internal fun ytThumb(url: String?, sizeDp: Int): String? {
+    if (url.isNullOrBlank()) return url
+    val match = YT_THUMB_SIZE_REGEX.find(url) ?: return url
+    val current = match.groupValues[1].toIntOrNull() ?: return url
+    val target = sizeDp * 3
+    if (current <= target) return url
+    return url.replaceRange(match.range, "w$target-h$target")
+}
+
 private suspend fun loadHomeState(context: Context): HomeUiState {
     if (!NetworkMonitor.hasInternet(context)) return HomeUiState.Error(isOffline = true)
 
@@ -193,18 +198,27 @@ private suspend fun fetchCatalogPlaylistSongs(item: HomeItem): List<SearchResult
     }
 
 private enum class HomeFilter(val label: String) {
-    ALL("Todo"),
+    ALL("Todas"),
     MUSIC("Música"),
-    PODCASTS("Podcasts")
+    PODCASTS("Podcasts"),
+    AUDIOBOOKS("Audiolibros")
+}
+
+private enum class MusicSub(val label: String, val pageTitle: String, val query: String) {
+    FOLLOWING("Siguiendo", "Últimos lanzamientos", "nuevos lanzamientos musica argentina"),
+    FOR_YOU("Para ti", "Selecciones para ti", "mix para ti musica"),
+    MIXES("Mixes", "Tus mixes", "mixes de musica"),
+    ENERGY("Energía", "Energía", "musica con energia"),
+    RELAX("Relax", "Relax", "musica relax acustica"),
+    WORKOUT("Para entrenar", "Para entrenar", "musica para entrenar gym")
 }
 
 private enum class PodcastSub(val label: String) {
     FOLLOWED("Siguiendo"),
-    NEW_EPISODES("Nuevos episodios"),
-    DISCOVER("Descubrir")
+    IN_PROGRESS("Por terminar"),
+    SAVED("Guardados")
 }
 
-// Queries 100% localizadas en Argentina para que la portada y los chips traigan programas locales
 private val PODCAST_TOPICS = listOf(
     "Argentina" to "podcast argentino",
     "Noticias" to "noticias argentina podcast",
@@ -295,7 +309,6 @@ private suspend fun loadDiscoverGroups(): List<PodcastGroup> = coroutineScope {
 }
 
 private suspend fun loadPodcastGroups(): List<PodcastGroup> {
-    // Priorizamos los grupos localizados de Argentina (DISCOVER_THEMES) para que no se filtren podcasts extranjeros
     val localized = loadDiscoverGroups()
     if (localized.isNotEmpty()) return localized
 
@@ -444,7 +457,7 @@ private fun RecentEpisodeCard(episode: HomeRecentEpisode, onClick: () -> Unit) {
             .clickable { onClick() }
     ) {
         AsyncImage(
-            model = episode.thumbnail,
+            model = ytThumb(episode.thumbnail, 140),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -499,7 +512,7 @@ private fun RecentMusicCard(song: RecentSong, onClick: () -> Unit) {
             .clickable { onClick() }
     ) {
         AsyncImage(
-            model = song.thumbnail,
+            model = ytThumb(song.thumbnail, 130),
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -566,7 +579,6 @@ fun HomeScreen(
     val downloadedIds = remember(downloads) { downloads.map { it.videoId }.toSet() }
     val downloadingIds by DownloadStatus.downloading.collectAsState()
 
-    // Canciones quitadas/ocultadas por el usuario
     val hiddenHomeIds = remember { mutableStateListOf<String>() }
 
     val recentMusicSongs by RecentsStore.getRecents(context).collectAsState(initial = emptyList())
@@ -611,10 +623,19 @@ fun HomeScreen(
     val homeSections = (homeState as? HomeUiState.Success)?.sections.orEmpty()
 
     var filterIndex by rememberSaveable { mutableIntStateOf(0) }
-    val selectedFilter = HomeFilter.values()[filterIndex]
+    val selectedFilter = HomeFilter.values().getOrElse(filterIndex) { HomeFilter.ALL }
+
+    var musicSubIndex by rememberSaveable { mutableIntStateOf(-1) }
+    val musicSub = MusicSub.values().getOrNull(musicSubIndex)
 
     var podcastSubIndex by rememberSaveable { mutableIntStateOf(-1) }
     val podcastSub = PodcastSub.values().getOrNull(podcastSubIndex)
+
+    var musicSubSongs by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
+    var isLoadingMusicSub by remember { mutableStateOf(false) }
+
+    var audiobookResults by remember { mutableStateOf<List<PodcastResult>>(emptyList()) }
+    var isLoadingAudiobooks by remember { mutableStateOf(false) }
 
     val progressFlow = remember { EpisodeProgressStore.progressFlow(context) }
     val progressMap by progressFlow.collectAsState()
@@ -659,18 +680,50 @@ fun HomeScreen(
         if (loaded is HomeUiState.Success) HomeStateCache.put(homeKey, loaded)
     }
 
-    // Cambios de conectividad: al activar Modo Avión cortamos el spinner al instante;
-    // al volver la red, recargamos solos si veníamos de un error por falta de conexión.
     LaunchedEffect(isOnline) {
         val current = homeState
         if (!isOnline && current is HomeUiState.Loading) homeReloadTick++
         if (isOnline && current is HomeUiState.Error && current.isOffline) homeReloadTick++
     }
 
+    // Carga de canciones dedicadas cuando se abre una subpastilla de Música
+    LaunchedEffect(selectedFilter, musicSub, isOnline) {
+        if (selectedFilter == HomeFilter.MUSIC && musicSub != null && isOnline) {
+            isLoadingMusicSub = true
+            try {
+                val queryToSearch = if (musicSub == MusicSub.FOLLOWING) {
+                    val topArtist = recentMusicSongs.firstOrNull()?.artist?.takeIf { it.isNotBlank() }
+                        ?: favorites.firstOrNull()?.artist?.takeIf { it.isNotBlank() }
+                    if (topArtist != null) "$topArtist últimos lanzamientos" else musicSub.query
+                } else {
+                    musicSub.query
+                }
+                val fetched = withContext(Dispatchers.IO) {
+                    runCatching { YTMusicApi.searchSongs(queryToSearch) }.getOrDefault(emptyList())
+                }
+                musicSubSongs = fetched
+            } finally {
+                isLoadingMusicSub = false
+            }
+        }
+    }
+
+    LaunchedEffect(selectedFilter, isOnline) {
+        if (selectedFilter == HomeFilter.AUDIOBOOKS && audiobookResults.isEmpty() && isOnline) {
+            if (!NetworkMonitor.hasInternet(context)) return@LaunchedEffect
+            isLoadingAudiobooks = true
+            try {
+                audiobookResults = safeSearchPodcasts("audiolibros completos en español")
+            } finally {
+                isLoadingAudiobooks = false
+            }
+        }
+    }
+
     LaunchedEffect(selectedFilter, AppSettings.catalogCountry, isOnline) {
         val currentCountry = AppSettings.catalogCountry
         val needsReload = discoverGroups.isNullOrEmpty() || PodcastDiscoverCache.countryCode != currentCountry
-        if (selectedFilter != HomeFilter.MUSIC && needsReload) {
+        if (selectedFilter != HomeFilter.MUSIC && selectedFilter != HomeFilter.AUDIOBOOKS && needsReload) {
             if (!NetworkMonitor.hasInternet(context)) {
                 isLoadingDiscover = false
                 return@LaunchedEffect
@@ -686,7 +739,6 @@ fun HomeScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Red caída a mitad de camino: dejamos lo que había y cortamos el spinner.
             } finally {
                 isLoadingDiscover = false
             }
@@ -702,18 +754,13 @@ fun HomeScreen(
         }
         isSearchingPodcasts = true
         delay(400)
-        val effectiveQuery = if (!trimmed.contains("argentina", ignoreCase = true) && AppSettings.catalogCountry == "AR") {
-            trimmed
-        } else {
-            trimmed
-        }
         if (!NetworkMonitor.hasInternet(context)) {
             podcastResults = emptyList()
             isSearchingPodcasts = false
             Toast.makeText(context, "Sin conexión", Toast.LENGTH_SHORT).show()
             return@LaunchedEffect
         }
-        podcastResults = safeSearchPodcasts(effectiveQuery)
+        podcastResults = safeSearchPodcasts(trimmed)
         isSearchingPodcasts = false
     }
 
@@ -732,7 +779,6 @@ fun HomeScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Red caída a mitad de camino: conservamos los episodios que ya había.
             } finally {
                 isLoadingEpisodes = false
             }
@@ -767,6 +813,10 @@ fun HomeScreen(
         }
     }
 
+    // Indica si el usuario hizo click en una subpastilla (abre pantalla dedicada limpia estilo Spotify)
+    val isInDedicatedSubScreen = (selectedFilter == HomeFilter.MUSIC && musicSub != null) ||
+            (selectedFilter == HomeFilter.PODCASTS && podcastSub != null)
+
     Box(modifier = Modifier.fillMaxSize().background(baseBgColor)) {
         Box(
             modifier = Modifier
@@ -793,7 +843,7 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -810,22 +860,33 @@ fun HomeScreen(
             item(key = "home_pills_bar") {
                 HomePillsBar(
                     selectedFilter = selectedFilter,
+                    musicSub = musicSub,
                     podcastSub = podcastSub,
                     onSelectFilter = { filter ->
-                        filterIndex = filter.ordinal
-                        podcastSubIndex = -1
+                        if (selectedFilter == filter) {
+                            if (musicSubIndex != -1 || podcastSubIndex != -1) {
+                                musicSubIndex = -1
+                                podcastSubIndex = -1
+                            } else {
+                                filterIndex = HomeFilter.ALL.ordinal
+                            }
+                        } else {
+                            filterIndex = filter.ordinal
+                            musicSubIndex = -1
+                            podcastSubIndex = -1
+                        }
                     },
-                    onClearFilter = {
-                        filterIndex = HomeFilter.ALL.ordinal
-                        podcastSubIndex = -1
+                    onSelectMusicSub = { sub ->
+                        musicSubIndex = if (musicSub == sub) -1 else (sub?.ordinal ?: -1)
                     },
-                    onSelectSub = { sub -> podcastSubIndex = sub?.ordinal ?: -1 },
-                    onRecentEpisodesClick =
-                        if (recentEpisodes.isNotEmpty()) onRecentEpisodesClick else null
+                    onSelectPodcastSub = { sub ->
+                        podcastSubIndex = if (podcastSub == sub) -1 else (sub?.ordinal ?: -1)
+                    }
                 )
             }
 
-            if (selectedFilter == HomeFilter.ALL && recentEpisodes.isNotEmpty() && homeState !is HomeUiState.Error) {
+            // Solo mostramos "Episodios recientes" y "Escuchados recientemente" cuando NO hay subpastilla abierta
+            if (!isInDedicatedSubScreen && selectedFilter == HomeFilter.ALL && recentEpisodes.isNotEmpty() && homeState !is HomeUiState.Error) {
                 item(key = "home_recent_episodes") {
                     Column {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -849,7 +910,10 @@ fun HomeScreen(
                 }
             }
 
-            if (selectedFilter != HomeFilter.PODCASTS && recentMusicList.isNotEmpty() && homeState !is HomeUiState.Error) {
+            if (!isInDedicatedSubScreen &&
+                (selectedFilter == HomeFilter.ALL || selectedFilter == HomeFilter.MUSIC) &&
+                recentMusicList.isNotEmpty() && homeState !is HomeUiState.Error
+            ) {
                 item(key = "home_recent_music") {
                     Column {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -909,128 +973,188 @@ fun HomeScreen(
                 }
             }
 
-            if (selectedFilter == HomeFilter.PODCASTS) {
-                podcastsTab(
-                    sub = podcastSub,
-                    followed = followedPodcasts,
-                    latestEpisodes = latestEpisodes,
-                    isLoadingEpisodes = isLoadingEpisodes,
-                    discoverGroups = discoverGroups,
-                    isLoadingDiscover = isLoadingDiscover,
-                    query = podcastQuery,
-                    onQueryChange = { podcastQuery = it },
-                    searchResults = podcastResults,
-                    isSearching = isSearchingPodcasts,
-                    onPodcastClick = onPodcastClick,
-                    onEpisodeClick = { index ->
-                        val queue = latestEpisodes.map { it.toSearchResult() }
-                        onSongClick(queue, index)
-                    },
-                    onExplorePodcastsClick = onExplorePodcastsClick,
-                    onPodcastCategoryClick = onPodcastCategoryClick
-                )
-            } else {
-                when (val state = homeState) {
-                    HomeUiState.Loading -> item(key = "home_loading") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = accentColor)
-                        }
-                    }
+            when {
+                // PANTALLA DEDICADA DE SUBPASTILLA DE MÚSICA (Reemplaza todo el feed, igual que en Spotify)
+                selectedFilter == HomeFilter.MUSIC && musicSub != null -> {
+                    musicSubDedicatedScreen(
+                        sub = musicSub,
+                        songs = musicSubSongs,
+                        isLoading = isLoadingMusicSub,
+                        favoriteIds = favoriteIds,
+                        accentColor = accentColor,
+                        onSongClick = onSongClick,
+                        onToggleFavorite = { song ->
+                            coroutineScope.launch { FavoritesStore.toggleFavorite(context, song.toFavoriteSong()) }
+                        },
+                        onSongMenuClick = { song -> menuTarget = HomeMenuTarget.Song(song) }
+                    )
+                }
 
-                    is HomeUiState.Error -> item(key = "home_error_state") {
-                        OfflineEmptyState(
-                            isOffline = state.isOffline,
-                            accentColor = accentColor,
-                            onGoToLibrary = onNavigateLibrary,
-                            onRetry = {
-                                if (!NetworkMonitor.hasInternet(context)) {
-                                    Toast.makeText(context, "Sigues sin conexión", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    homeReloadTick++
-                                }
-                            },
-                            modifier = Modifier.fillParentMaxHeight(0.7f)
-                        )
-                    }
+                // PANTALLA DE PODCASTS (General o Subpastilla dedicada)
+                selectedFilter == HomeFilter.PODCASTS -> {
+                    podcastsTab(
+                        sub = podcastSub,
+                        followed = followedPodcasts,
+                        recentEpisodes = recentEpisodes,
+                        latestEpisodes = latestEpisodes,
+                        isLoadingEpisodes = isLoadingEpisodes,
+                        discoverGroups = discoverGroups,
+                        isLoadingDiscover = isLoadingDiscover,
+                        query = podcastQuery,
+                        onQueryChange = { podcastQuery = it },
+                        searchResults = podcastResults,
+                        isSearching = isSearchingPodcasts,
+                        onPodcastClick = onPodcastClick,
+                        onEpisodeClick = { index ->
+                            val queue = latestEpisodes.map { it.toSearchResult() }
+                            onSongClick(queue, index)
+                        },
+                        onRecentEpisodeClick = { ep ->
+                            onSongClick(listOf(ep.toSearchResult()), 0)
+                        },
+                        onExplorePodcastsClick = onExplorePodcastsClick,
+                        onPodcastCategoryClick = onPodcastCategoryClick
+                    )
+                }
 
-                    is HomeUiState.Success -> if (filteredHomeSections.isEmpty()) {
-                        item(key = "home_empty_state") {
+                // PANTALLA DEDICADA DE AUDIOLIBROS
+                selectedFilter == HomeFilter.AUDIOBOOKS -> {
+                    item(key = "audiobooks_header") {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        SectionHeader(title = "Audiolibros para ti", showAll = false)
+                    }
+                    if (isLoadingAudiobooks) {
+                        item(key = "audiobooks_loading") {
                             Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp).padding(horizontal = 32.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "Todavía no hay nada para mostrar en tu Inicio.",
-                                    color = Color.Gray,
-                                    fontSize = 16.sp
-                                )
+                                CircularProgressIndicator(color = accentColor)
                             }
+                        }
+                    } else if (audiobookResults.isEmpty()) {
+                        item(key = "audiobooks_empty") {
+                            Text(
+                                text = "No se encontraron audiolibros disponibles en este momento.",
+                                color = Color(0xFFB3B3B3),
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                            )
+                        }
+                    } else {
+                        items(audiobookResults, key = { "audiobook_${it.browseId}" }) { book ->
+                            HomePodcastResultRow(
+                                podcast = book.toCard(),
+                                onClick = { onPodcastClick(book.browseId) }
+                            )
                         }
                     }
                 }
 
-                val podcastInsertIndex = minOf(2, filteredHomeSections.lastIndex)
-
-                filteredHomeSections.forEachIndexed { index, section ->
-                    item {
-                        HomeSectionBlock(
-                            section = section,
-                            kind = renderKindFor(section),
-                            favoriteIds = favoriteIds,
-                            onSongClick = onSongClick,
-                            onSongMenuClick = { song -> menuTarget = HomeMenuTarget.Song(song) },
-                            onSongLongClick = { song -> menuTarget = HomeMenuTarget.SongActions(song) },
-                            onRemoveSongClick = { song -> removeUnwantedHomeSong(song) },
-                            onToggleFavorite = { song ->
-                                coroutineScope.launch { FavoritesStore.toggleFavorite(context, song.toFavoriteSong()) }
-                            },
-                            onCatalogClick = { item ->
-                                if (item.id.startsWith("mood:")) {
-                                    onMoodCategoryClick(item.title, item.id.removePrefix("mood:"))
-                                } else if (item.id.startsWith("mood_browse:")) {
-                                    onMoodCategoryClick(item.title, item.id.removePrefix("mood_browse:"))
-                                } else if (item.id.contains("mood", ignoreCase = true) || item.id.contains("genre", ignoreCase = true)) {
-                                    onMoodCategoryClick(item.title, "")
-                                } else {
-                                    when (item.type) {
-                                        HomeItemType.SONG -> {
-                                            val song = item.toSearchResult()
-                                            onSongClick(listOf(song), 0)
-                                        }
-                                        HomeItemType.ALBUM -> onCatalogAlbumClick(item)
-                                        HomeItemType.PLAYLIST -> onCatalogPlaylistClick(item)
-                                        HomeItemType.ARTIST -> onArtistClick(item.title)
-                                    }
-                                }
-                            },
-                            onCatalogMenuClick = { item ->
-                                menuTarget = if (item.type == HomeItemType.ARTIST)
-                                    HomeMenuTarget.CatalogArtist(item)
-                                else
-                                    HomeMenuTarget.CatalogPlaylist(item)
+                // FEED PRINCIPAL ("Todas" o "Música" sin subpastilla)
+                else -> {
+                    when (val state = homeState) {
+                        HomeUiState.Loading -> item(key = "home_loading") {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = accentColor)
                             }
-                        )
-                    }
+                        }
 
-                    if (index == 1) {
-                        item { RequestMusicBanner(onRequestSearch = onRequestSearch) }
-                    }
-
-                    if (selectedFilter == HomeFilter.ALL &&
-                        index == podcastInsertIndex &&
-                        podcastsForYou.isNotEmpty()
-                    ) {
-                        item {
-                            Spacer(modifier = Modifier.height(32.dp))
-                            SectionHeader(title = "Podcasts para ti", showAll = false)
-                            PodcastCardsRow(
-                                podcasts = podcastsForYou,
-                                onPodcastClick = onPodcastClick
+                        is HomeUiState.Error -> item(key = "home_error_state") {
+                            OfflineEmptyState(
+                                isOffline = state.isOffline,
+                                accentColor = accentColor,
+                                onGoToLibrary = onNavigateLibrary,
+                                onRetry = {
+                                    if (!NetworkMonitor.hasInternet(context)) {
+                                        Toast.makeText(context, "Sigues sin conexión", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        homeReloadTick++
+                                    }
+                                },
+                                modifier = Modifier.fillParentMaxHeight(0.7f)
                             )
-                            Spacer(modifier = Modifier.height(24.dp))
+                        }
+
+                        is HomeUiState.Success -> if (filteredHomeSections.isEmpty()) {
+                            item(key = "home_empty_state") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp).padding(horizontal = 32.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Todavía no hay nada para mostrar en tu Inicio.",
+                                        color = Color.Gray,
+                                        fontSize = 16.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val podcastInsertIndex = minOf(2, filteredHomeSections.lastIndex)
+
+                    filteredHomeSections.forEachIndexed { index, section ->
+                        item {
+                            HomeSectionBlock(
+                                section = section,
+                                kind = renderKindFor(section),
+                                favoriteIds = favoriteIds,
+                                onSongClick = onSongClick,
+                                onSongMenuClick = { song -> menuTarget = HomeMenuTarget.Song(song) },
+                                onSongLongClick = { song -> menuTarget = HomeMenuTarget.SongActions(song) },
+                                onRemoveSongClick = { song -> removeUnwantedHomeSong(song) },
+                                onToggleFavorite = { song ->
+                                    coroutineScope.launch { FavoritesStore.toggleFavorite(context, song.toFavoriteSong()) }
+                                },
+                                onCatalogClick = { item ->
+                                    if (item.id.startsWith("mood:")) {
+                                        onMoodCategoryClick(item.title, item.id.removePrefix("mood:"))
+                                    } else if (item.id.startsWith("mood_browse:")) {
+                                        onMoodCategoryClick(item.title, item.id.removePrefix("mood_browse:"))
+                                    } else if (item.id.contains("mood", ignoreCase = true) || item.id.contains("genre", ignoreCase = true)) {
+                                        onMoodCategoryClick(item.title, "")
+                                    } else {
+                                        when (item.type) {
+                                            HomeItemType.SONG -> {
+                                                val song = item.toSearchResult()
+                                                onSongClick(listOf(song), 0)
+                                            }
+                                            HomeItemType.ALBUM -> onCatalogAlbumClick(item)
+                                            HomeItemType.PLAYLIST -> onCatalogPlaylistClick(item)
+                                            HomeItemType.ARTIST -> onArtistClick(item.title)
+                                        }
+                                    }
+                                },
+                                onCatalogMenuClick = { item ->
+                                    menuTarget = if (item.type == HomeItemType.ARTIST)
+                                        HomeMenuTarget.CatalogArtist(item)
+                                    else
+                                        HomeMenuTarget.CatalogPlaylist(item)
+                                }
+                            )
+                        }
+
+                        if (index == 1) {
+                            item { RequestMusicBanner(onRequestSearch = onRequestSearch) }
+                        }
+
+                        if (selectedFilter == HomeFilter.ALL &&
+                            index == podcastInsertIndex &&
+                            podcastsForYou.isNotEmpty()
+                        ) {
+                            item {
+                                Spacer(modifier = Modifier.height(32.dp))
+                                SectionHeader(title = "Podcasts para ti", showAll = false)
+                                PodcastCardsRow(
+                                    podcasts = podcastsForYou,
+                                    onPodcastClick = onPodcastClick
+                                )
+                                Spacer(modifier = Modifier.height(24.dp))
+                            }
                         }
                     }
                 }
@@ -1104,14 +1228,12 @@ fun HomeScreen(
                 onCreatePlaylistFromSong = {
                     menuTarget = null
                     coroutineScope.launch {
-                        snackbarHostState.showSnackbar("Generando playlist Mix de \"${song.title}\"...")
-                        val related = withContext(Dispatchers.IO) {
-                            runCatching {
-                                YTMusicApi.generatePlaylistFromSong(song, targetSize = 22).drop(1)
-                            }.getOrNull()?.takeIf { it.isNotEmpty() }
-                                ?: runCatching {
-                                    YTMusicApi.getRelatedSongs(song.videoId, maxPerArtist = 2)
-                                }.getOrDefault(emptyList())
+                        Toast.makeText(context, "Generando playlist Mix de \"${song.title}\"...", Toast.LENGTH_SHORT).show()
+                        val related = SimilarSongsEngine.generate(context, song, limit = 22,
+                            useHistory = !AppSettings.incognitoMode)
+                        if (related.isEmpty()) {
+                            snackbarHostState.showSnackbar("No se encontraron canciones relacionadas para este mix")
+                            return@launch
                         }
                         val created = PlaylistsStore.createMixPlaylistFromSong(
                             context = context,
@@ -1126,8 +1248,9 @@ fun HomeScreen(
                     menuTarget = null
                     coroutineScope.launch {
                         if (existingDownload != null) {
-                            deleteDownload(context, existingDownload)
-                            snackbarHostState.showSnackbar("Descarga eliminada")
+                            if (deleteDownload(context, existingDownload)) {
+                                snackbarHostState.showSnackbar("Descarga eliminada")
+                            }
                         } else {
                             snackbarHostState.showSnackbar("Descargando \"${song.title}\"...")
                             downloadSong(context, song)
@@ -1301,115 +1424,323 @@ fun HomeScreen(
     }
 }
 
+private fun LazyListScope.musicSubDedicatedScreen(
+    sub: MusicSub,
+    songs: List<SearchResult>,
+    isLoading: Boolean,
+    favoriteIds: Set<String>,
+    accentColor: Color,
+    onSongClick: (List<SearchResult>, Int) -> Unit,
+    onToggleFavorite: (SearchResult) -> Unit,
+    onSongMenuClick: (SearchResult) -> Unit
+) {
+    item(key = "music_sub_title_${sub.name}") {
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = sub.pageTitle,
+            color = Color.White,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+    }
+
+    if (isLoading) {
+        item(key = "music_sub_loading") {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = accentColor)
+            }
+        }
+        return
+    }
+
+    if (songs.isEmpty()) {
+        item(key = "music_sub_empty") {
+            Text(
+                text = "No se encontraron lanzamientos para mostrar en este momento.",
+                color = Color(0xFFB3B3B3),
+                fontSize = 14.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+            )
+        }
+        return
+    }
+
+    if (sub == MusicSub.FOLLOWING) {
+        // Tarjetas grandes estilo Spotify ("Últimos lanzamientos")
+        val cardColors = listOf(
+            Color(0xFF282828),
+            Color(0xFF1F4D53),
+            Color(0xFF4C1F26),
+            Color(0xFF2B3A26)
+        )
+        itemsIndexed(songs.take(15), key = { idx, s -> "release_${idx}_${s.videoId}" }) { index, song ->
+            val bg = cardColors[index % cardColors.size]
+            val isFav = favoriteIds.contains(song.videoId)
+            SpotifyReleaseCard(
+                song = song,
+                containerColor = bg,
+                isFavorite = isFav,
+                onPlayClick = { onSongClick(songs, index) },
+                onToggleFavorite = { onToggleFavorite(song) },
+                onMenuClick = { onSongMenuClick(song) }
+            )
+        }
+    } else {
+        // Vista dedicada de canciones para Para ti / Mixes / Energía / Relax / Para entrenar
+        itemsIndexed(songs, key = { idx, s -> "sub_song_${idx}_${s.videoId}" }) { index, song ->
+            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                DetailedListItem(
+                    song = song,
+                    isFavorite = favoriteIds.contains(song.videoId),
+                    onClick = { onSongClick(songs, index) },
+                    onToggleFavorite = { onToggleFavorite(song) },
+                    onRemoveFromList = null,
+                    onMenuClick = { onSongMenuClick(song) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotifyReleaseCard(
+    song: SearchResult,
+    containerColor: Color,
+    isFavorite: Boolean,
+    onPlayClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onMenuClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(containerColor)
+            .clickable { onPlayClick() }
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AsyncImage(
+                model = ytThumb(song.thumbnail, 84),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.DarkGray)
+            )
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.artist.ifBlank { "Artista" },
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${song.title} • Reciente",
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = onMenuClick) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = Color.White)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Single • ${song.title} • ${song.artist}",
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.28f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Lanzamiento destacado",
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onToggleFavorite) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Check else Icons.Rounded.Add,
+                        contentDescription = "Guardar",
+                        tint = Color.White
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .clickable { onPlayClick() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Reproducir",
+                        tint = Color.Black,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun HomePillsBar(
     selectedFilter: HomeFilter,
+    musicSub: MusicSub?,
     podcastSub: PodcastSub?,
     onSelectFilter: (HomeFilter) -> Unit,
-    onClearFilter: () -> Unit,
-    onSelectSub: (PodcastSub?) -> Unit,
-    onRecentEpisodesClick: (() -> Unit)?
+    onSelectMusicSub: (MusicSub?) -> Unit,
+    onSelectPodcastSub: (PodcastSub?) -> Unit
 ) {
-    val isAll = selectedFilter == HomeFilter.ALL
-    val isPodcasts = selectedFilter == HomeFilter.PODCASTS
-    val isMusic = selectedFilter == HomeFilter.MUSIC
+    val accentColor = Color(AppSettings.accentColorHex)
+    val darkChipBg = Color(0xFF282828)
+    val activeCapsuleBg = accentColor.copy(alpha = 0.28f)
 
     val enter = fadeIn() + expandHorizontally()
     val exit = fadeOut() + shrinkHorizontally()
 
-    Row(
+    LazyRow(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 8.dp)
             .padding(bottom = 8.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        AnimatedVisibility(visible = !isAll, enter = enter, exit = exit) {
-            ClosePill(onClick = onClearFilter)
-        }
+        items(HomeFilter.values(), key = { it.name }) { filter ->
+            val isMainSelected = selectedFilter == filter
+            val hasActiveSub = (filter == HomeFilter.MUSIC && isMainSelected && musicSub != null) ||
+                    (filter == HomeFilter.PODCASTS && isMainSelected && podcastSub != null)
 
-        AnimatedVisibility(visible = isAll || isMusic, enter = enter, exit = exit) {
-            HomePill(
-                label = HomeFilter.MUSIC.label,
-                selected = isMusic,
-                onClick = { onSelectFilter(HomeFilter.MUSIC) }
-            )
-        }
+            Surface(
+                shape = CircleShape,
+                color = if (hasActiveSub) activeCapsuleBg else darkChipBg,
+                modifier = Modifier.animateContentSize()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (isMainSelected && !hasActiveSub) accentColor
+                                else Color.Transparent
+                            )
+                            .clickable { onSelectFilter(filter) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = filter.label,
+                            color = if (isMainSelected && !hasActiveSub) Color.Black else Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
-        AnimatedVisibility(visible = isAll || isPodcasts, enter = enter, exit = exit) {
-            HomePill(
-                label = HomeFilter.PODCASTS.label,
-                selected = isPodcasts,
-                onClick = { onSelectFilter(HomeFilter.PODCASTS) }
-            )
-        }
+                    if (filter == HomeFilter.MUSIC) {
+                        AnimatedVisibility(
+                            visible = isMainSelected,
+                            enter = enter,
+                            exit = exit
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                MusicSub.values().forEach { sub ->
+                                    val isSubSelected = musicSub == sub
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 2.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSubSelected) accentColor else Color.Transparent)
+                                            .clickable { onSelectMusicSub(sub) }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = sub.label,
+                                            color = if (isSubSelected) Color.Black else Color.White.copy(alpha = 0.9f),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
-        if (onRecentEpisodesClick != null) {
-            AnimatedVisibility(visible = isAll || isPodcasts, enter = enter, exit = exit) {
-                HomePill(
-                    label = "Recientes",
-                    selected = false,
-                    onClick = onRecentEpisodesClick
-                )
+                    if (filter == HomeFilter.PODCASTS) {
+                        AnimatedVisibility(
+                            visible = isMainSelected,
+                            enter = enter,
+                            exit = exit
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                PodcastSub.values().forEach { sub ->
+                                    val isSubSelected = podcastSub == sub
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(start = 2.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSubSelected) accentColor else Color.Transparent)
+                                            .clickable { onSelectPodcastSub(sub) }
+                                            .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = sub.label,
+                                            color = if (isSubSelected) Color.Black else Color.White.copy(alpha = 0.9f),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-
-        PodcastSub.values().forEach { sub ->
-            AnimatedVisibility(visible = isPodcasts, enter = enter, exit = exit) {
-                HomePill(
-                    label = sub.label,
-                    selected = podcastSub == sub,
-                    onClick = { onSelectSub(if (podcastSub == sub) null else sub) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomePill(label: String, selected: Boolean, onClick: () -> Unit) {
-    val accentColor = Color(AppSettings.accentColorHex)
-    Box(
-        modifier = Modifier
-            .padding(end = 8.dp)
-            .clip(RoundedCornerShape(50))
-            .background(if (selected) accentColor else Color(0xFF2A2A2A))
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.Black else Color.White,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-    }
-}
-
-@Composable
-private fun ClosePill(onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .padding(end = 8.dp)
-            .clip(CircleShape)
-            .background(Color(0xFF2A2A2A))
-            .clickable { onClick() }
-            .padding(8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            Icons.Rounded.Clear,
-            contentDescription = "Quitar filtro",
-            tint = Color.White,
-            modifier = Modifier.size(24.dp)
-        )
     }
 }
 
 private fun LazyListScope.podcastsTab(
     sub: PodcastSub?,
     followed: List<FollowedPodcast>,
+    recentEpisodes: List<HomeRecentEpisode>,
     latestEpisodes: List<LatestEpisode>,
     isLoadingEpisodes: Boolean,
     discoverGroups: List<PodcastGroup>?,
@@ -1420,82 +1751,25 @@ private fun LazyListScope.podcastsTab(
     isSearching: Boolean,
     onPodcastClick: (String) -> Unit,
     onEpisodeClick: (Int) -> Unit,
+    onRecentEpisodeClick: (HomeRecentEpisode) -> Unit,
     onExplorePodcastsClick: () -> Unit,
     onPodcastCategoryClick: (String, String) -> Unit
 ) {
-    val showSearch = sub == null || sub == PodcastSub.DISCOVER
-    val showFollowed = sub == null || sub == PodcastSub.FOLLOWED
-    val showNewEpisodes = sub == null || sub == PodcastSub.NEW_EPISODES
-    val showDiscover = sub == null || sub == PodcastSub.DISCOVER
-
-    if (showSearch) {
-        item(key = "podcast_search_field") {
-            PodcastSearchField(query = query, onQueryChange = onQueryChange)
+    // 1. Subpantalla dedicada: SIGUIENDO (igual a la captura 6 de Spotify)
+    if (sub == PodcastSub.FOLLOWED) {
+        item(key = "podcast_followed_screen_header") {
+            Spacer(modifier = Modifier.height(16.dp))
+            SectionHeader(title = "Episodios más recientes", showAll = false)
         }
-        item(key = "podcast_topic_chips") {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 12.dp)
-            ) {
-                items(PODCAST_TOPICS, key = { it.first }) { (label, topicQuery) ->
-                    PodcastTopicChip(
-                        label = label,
-                        selected = query.trim().equals(topicQuery, ignoreCase = true),
-                        onClick = { onQueryChange(topicQuery) }
-                    )
-                }
-            }
-        }
-
-        if (query.isNotBlank()) {
-            if (isSearching) {
-                item(key = "podcast_search_loading") {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = Color(0xFF1ED760))
-                    }
-                }
-            } else if (searchResults.isEmpty()) {
-                item(key = "podcast_search_empty") {
-                    Text(
-                        text = "No se encontraron podcasts para \"${query.trim()}\". " +
-                                "Probá con otro tema o con una palabra más corta.",
-                        color = Color(0xFFB3B3B3),
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 32.dp)
-                    )
-                }
-            } else {
-                item(key = "podcast_search_header") {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    SectionHeader(title = "Resultados", showAll = false)
-                }
-                items(searchResults, key = { "podcast_result_${it.browseId}" }) { podcast ->
-                    HomePodcastResultRow(
-                        podcast = podcast.toCard(),
-                        onClick = { onPodcastClick(podcast.browseId) }
-                    )
-                }
-            }
-            return
-        }
-    }
-
-    if (showFollowed) {
-        item {
-            Spacer(modifier = Modifier.height(24.dp))
-            SectionHeader(title = "Tus podcasts", showAll = false)
-            if (followed.isEmpty()) {
+        if (followed.isEmpty()) {
+            item(key = "podcast_followed_empty_card") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF242424))
-                        .padding(20.dp)
+                        .background(Color(0xFF1E1E1E))
+                        .padding(24.dp)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1503,7 +1777,7 @@ private fun LazyListScope.podcastsTab(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(56.dp)
                                 .clip(CircleShape)
                                 .background(Color(0xFF1ED760).copy(alpha = 0.15f)),
                             contentAlignment = Alignment.Center
@@ -1512,96 +1786,47 @@ private fun LazyListScope.podcastsTab(
                                 Icons.Rounded.Mic,
                                 contentDescription = null,
                                 tint = Color(0xFF1ED760),
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(30.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = "Todavía no sigues ningún podcast",
                             color = Color.White,
-                            fontSize = 17.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Bold,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Sigue tus podcasts favoritos y acá vas a ver sus episodios más recientes.",
+                            text = "Sigue tus podcasts favoritos para mantenerte al día.",
                             color = Color(0xFFB3B3B3),
                             fontSize = 13.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
                         Button(
                             onClick = onExplorePodcastsClick,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF1ED760),
+                                containerColor = Color.White,
                                 contentColor = Color.Black
                             ),
                             shape = RoundedCornerShape(50)
                         ) {
-                            Text("Explorar podcasts", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Explorar podcasts", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Explorar por categorías",
-                    color = Color.White,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(PODCAST_HOME_CATEGORIES, key = { it.title }) { cat ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(AppSettings.artworkCornerRadiusDp.dp))
-                                .background(Color(cat.colorArgb))
-                                .clickable { onPodcastCategoryClick(cat.title, cat.query) }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        ) {
-                            Text(cat.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        }
-                    }
-                }
-            } else {
-                PodcastCardsRow(
-                    podcasts = followed.map { it.toCard() },
-                    onPodcastClick = onPodcastClick
-                )
             }
-        }
-    }
-
-    if (showNewEpisodes) {
-        if (followed.isNotEmpty()) {
-            item {
-                Spacer(modifier = Modifier.height(32.dp))
-                SectionHeader(title = "Nuevos episodios", showAll = false)
-            }
+        } else {
             if (isLoadingEpisodes && latestEpisodes.isEmpty()) {
                 item {
                     Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            color = Color(0xFF1ED760),
-                            modifier = Modifier.size(28.dp)
-                        )
+                        CircularProgressIndicator(color = Color(0xFF1ED760))
                     }
-                }
-            } else if (latestEpisodes.isEmpty()) {
-                item {
-                    Text(
-                        text = "No se pudieron cargar los episodios nuevos.",
-                        color = Color(0xFFB3B3B3),
-                        fontSize = 14.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
                 }
             } else {
                 items(latestEpisodes.size) { index ->
@@ -1611,38 +1836,187 @@ private fun LazyListScope.podcastsTab(
                     )
                 }
             }
-        } else if (sub == PodcastSub.NEW_EPISODES) {
-            item {
+        }
+        return
+    }
+
+    // 2. Subpantalla dedicada: POR TERMINAR
+    if (sub == PodcastSub.IN_PROGRESS) {
+        val inProgressList = recentEpisodes.filter { !it.isFinished && it.fraction > 0f }
+        item(key = "podcast_in_progress_header") {
+            Spacer(modifier = Modifier.height(16.dp))
+            SectionHeader(title = "Episodios por terminar", showAll = false)
+        }
+        if (inProgressList.isEmpty()) {
+            item(key = "podcast_in_progress_empty") {
                 Text(
-                    text = "Seguí algún podcast para ver acá sus episodios nuevos.",
+                    text = "No tienes episodios a mitad de camino en este momento.",
                     color = Color(0xFFB3B3B3),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
                 )
             }
+        } else {
+            items(inProgressList, key = { "in_prog_${it.videoId}" }) { ep ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onRecentEpisodeClick(ep) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = ytThumb(ep.thumbnail, 64),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.DarkGray)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(ep.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text("Quedan ${formatHomeRemaining(ep.remainingMs)}", color = Color(0xFFB3B3B3), fontSize = 12.sp)
+                    }
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color(0xFF1ED760))
+                }
+            }
+        }
+        return
+    }
+
+    // 3. Subpantalla dedicada: GUARDADOS
+    if (sub == PodcastSub.SAVED) {
+        item(key = "podcast_saved_header") {
+            Spacer(modifier = Modifier.height(16.dp))
+            SectionHeader(title = "Episodios guardados e historial", showAll = false)
+        }
+        if (recentEpisodes.isEmpty()) {
+            item(key = "podcast_saved_empty") {
+                Text(
+                    text = "Todavía no tenés episodios guardados o escuchados recientemente.",
+                    color = Color(0xFFB3B3B3),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                )
+            }
+        } else {
+            items(recentEpisodes, key = { "saved_ep_${it.videoId}" }) { ep ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onRecentEpisodeClick(ep) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = ytThumb(ep.thumbnail, 64),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.DarkGray)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(ep.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(ep.channel.ifBlank { "Podcast" }, color = Color(0xFFB3B3B3), fontSize = 12.sp)
+                    }
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White)
+                }
+            }
+        }
+        return
+    }
+
+    // 4. Vista general de PODCASTS (cuando no hay subpastilla seleccionada)
+    item(key = "podcast_search_field") {
+        PodcastSearchField(query = query, onQueryChange = onQueryChange)
+    }
+    item(key = "podcast_topic_chips") {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 12.dp)
+        ) {
+            items(PODCAST_TOPICS, key = { it.first }) { (label, topicQuery) ->
+                PodcastTopicChip(
+                    label = label,
+                    selected = query.trim().equals(topicQuery, ignoreCase = true),
+                    onClick = { onQueryChange(topicQuery) }
+                )
+            }
         }
     }
 
-    if (showDiscover) {
-        if (isLoadingDiscover && discoverGroups.isNullOrEmpty()) {
-            item {
+    if (query.isNotBlank()) {
+        if (isSearching) {
+            item(key = "podcast_search_loading") {
                 Box(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 40.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(color = Color(0xFF1ED760))
                 }
             }
-        }
-        discoverGroups?.forEach { group ->
-            item {
-                Spacer(modifier = Modifier.height(32.dp))
-                SectionHeader(title = group.title, showAll = false)
-                PodcastCardsRow(
-                    podcasts = group.podcasts.map { it.toCard() },
-                    onPodcastClick = onPodcastClick
+        } else if (searchResults.isEmpty()) {
+            item(key = "podcast_search_empty") {
+                Text(
+                    text = "No se encontraron podcasts para \"${query.trim()}\". " +
+                            "Probá con otro tema o con una palabra más corta.",
+                    color = Color(0xFFB3B3B3),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 32.dp)
                 )
             }
+        } else {
+            item(key = "podcast_search_header") {
+                Spacer(modifier = Modifier.height(16.dp))
+                SectionHeader(title = "Resultados", showAll = false)
+            }
+            items(searchResults, key = { "podcast_result_${it.browseId}" }) { podcast ->
+                HomePodcastResultRow(
+                    podcast = podcast.toCard(),
+                    onClick = { onPodcastClick(podcast.browseId) }
+                )
+            }
+        }
+        return
+    }
+
+    if (followed.isNotEmpty()) {
+        item {
+            Spacer(modifier = Modifier.height(24.dp))
+            SectionHeader(title = "Tus podcasts", showAll = false)
+            PodcastCardsRow(
+                podcasts = followed.map { it.toCard() },
+                onPodcastClick = onPodcastClick
+            )
+        }
+    }
+
+    if (isLoadingDiscover && discoverGroups.isNullOrEmpty()) {
+        item {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = Color(0xFF1ED760))
+            }
+        }
+    }
+    discoverGroups?.forEach { group ->
+        item {
+            Spacer(modifier = Modifier.height(32.dp))
+            SectionHeader(title = group.title, showAll = false)
+            PodcastCardsRow(
+                podcasts = group.podcasts.map { it.toCard() },
+                onPodcastClick = onPodcastClick
+            )
         }
     }
 }
@@ -1690,12 +2064,12 @@ private fun PodcastTopicChip(label: String, selected: Boolean, onClick: () -> Un
             .clip(RoundedCornerShape(50))
             .background(if (selected) accentColor else Color(0xFF2A2A2A))
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
             color = if (selected) Color.Black else Color.White,
-            fontSize = 14.sp
+            fontSize = 12.sp
         )
     }
 }
@@ -1846,7 +2220,7 @@ private fun LatestEpisodeRow(latest: LatestEpisode, onClick: () -> Unit) {
         ) {
             if (latest.episode.thumbnail.isNotBlank()) {
                 AsyncImage(
-                    model = latest.episode.thumbnail,
+                    model = ytThumb(latest.episode.thumbnail, 24),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -2045,7 +2419,6 @@ private fun HomeSectionBlock(
         }
     }
 
-    // Respiro entre el final del carrusel y el encabezado de la sección siguiente
     Spacer(modifier = Modifier.height(24.dp))
 }
 
@@ -2070,7 +2443,7 @@ private fun ShortcutQuickPickCard(
     ) {
         Box {
             AsyncImage(
-                model = item.thumbnail,
+                model = ytThumb(item.thumbnail, 56),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(56.dp).background(Color.DarkGray)
@@ -2132,7 +2505,6 @@ private fun RequestMusicBanner(onRequestSearch: (String) -> Unit) {
 private fun CatalogCard(item: HomeItem, onClick: () -> Unit, onMenuClick: () -> Unit) {
     val nowPlaying = item.type == HomeItemType.SONG && isNowPlaying(item.id)
     val cornerRadius = AppSettings.artworkCornerRadiusDp.dp
-    // Carátula 100% limpia: el menú (antes ⋮) ahora se abre manteniendo presionada la tarjeta.
     Column(
         modifier = Modifier
             .width(140.dp)
@@ -2140,7 +2512,7 @@ private fun CatalogCard(item: HomeItem, onClick: () -> Unit, onMenuClick: () -> 
     ) {
         Box {
             AsyncImage(
-                model = item.thumbnail,
+                model = ytThumb(item.thumbnail, 140),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -2197,7 +2569,6 @@ fun QuickPickCard(
 ) {
     val nowPlaying = isNowPlaying(song.videoId)
     val cardShape = RoundedCornerShape(AppSettings.artworkCornerRadiusDp.dp)
-    // Sin ⋮ fijo: el menú se abre manteniendo presionada la tarjeta.
     Row(
         modifier = modifier
             .height(56.dp)
@@ -2209,7 +2580,7 @@ fun QuickPickCard(
     ) {
         Box {
             AsyncImage(
-                model = song.thumbnail,
+                model = ytThumb(song.thumbnail, 56),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(56.dp).background(Color.DarkGray)
@@ -2233,13 +2604,11 @@ fun QuickPickCard(
 fun StandardCard(
     song: SearchResult,
     onClick: () -> Unit,
-    // Se conserva solo por compatibilidad con otras pantallas que la llamen: la X ya no se dibuja.
     @Suppress("UNUSED_PARAMETER") onRemoveClick: (() -> Unit)? = null,
     onMenuClick: () -> Unit
 ) {
     val nowPlaying = isNowPlaying(song.videoId)
     val cornerRadius = AppSettings.artworkCornerRadiusDp.dp
-    // Carátula 100% limpia: sin X ni ⋮. `onMenuClick` se dispara con long press.
     Column(
         modifier = Modifier
             .width(140.dp)
@@ -2247,7 +2616,7 @@ fun StandardCard(
     ) {
         Box {
             AsyncImage(
-                model = song.thumbnail,
+                model = ytThumb(song.thumbnail, 140),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -2296,7 +2665,7 @@ fun PlaylistCard(playlist: Playlist, onClick: () -> Unit, onMenuClick: () -> Uni
         ) {
             if (coverUrl != null) {
                 AsyncImage(
-                    model = coverUrl,
+                    model = ytThumb(coverUrl, 48),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -2348,7 +2717,7 @@ fun ArtistCard(artist: FollowedArtist, onClick: () -> Unit, onMenuClick: () -> U
         ) {
             if (!artist.thumbnail.isNullOrBlank()) {
                 AsyncImage(
-                    model = artist.thumbnail,
+                    model = ytThumb(artist.thumbnail, 44),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize().clip(CircleShape)
@@ -2390,8 +2759,6 @@ fun StationCard(
             .clickable { onClick() }
     ) {
         val cardBg = if (colorArgb != null) Color(colorArgb) else Color(0xFF2A2A2A)
-        // Contraste: sobre foto va blanco con velo oscuro; sobre color sólido se elige
-        // blanco o negro según la luminosidad del fondo.
         val titleColor = if (imageUrl.isNotBlank() || cardBg.luminance() < 0.55f) Color.White else Color.Black
         Box(
             modifier = Modifier
@@ -2454,7 +2821,7 @@ fun DetailedListItem(
     ) {
         Box {
             AsyncImage(
-                model = song.thumbnail,
+                model = ytThumb(song.thumbnail, 72),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -2532,7 +2899,7 @@ private fun HomeSongQuickSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
-                    model = song.thumbnail,
+                    model = ytThumb(song.thumbnail, 48),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -2605,9 +2972,6 @@ private fun HomeQuickSheetRow(
     }
 }
 
-
-// Ultimo feed de Inicio cargado, en memoria. Evita recargar todo (y perder el scroll)
-// al volver desde otra pantalla. Se descarta a los 30 minutos o si cambia pais/cuenta.
 private object HomeStateCache {
     private const val TTL_MS = 30 * 60 * 1000L
     private var key: String? = null

@@ -56,17 +56,24 @@ class EqualizerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.update { it.copy(enabled = value) } }
     }
 
-    fun setPreset(index: Int, levels: List<Int>) {
-        viewModelScope.launch { repo.update { it.copy(presetIndex = index, bandLevels = levels) } }
+    fun setPreset(index: Int, device: EqualizerInfo) {
+        viewModelScope.launch {
+            repo.update {
+                it.copy(presetIndex = index, presetName = device.presetNames.getOrNull(index),
+                    bandLevels = device.presetLevels.getOrNull(index) ?: it.levelsFor(device),
+                    bandFrequencies = device.centerFreqsHz)
+            }
+        }
     }
 
-    fun setBand(band: Int, level: Int, bandCount: Int) {
+    fun setBand(band: Int, level: Int, device: EqualizerInfo) {
         viewModelScope.launch {
             repo.update { s ->
-                val base = s.bandLevels.takeIf { it.size == bandCount } ?: List(bandCount) { 0 }
                 s.copy(
                     presetIndex = EQ_PRESET_CUSTOM,
-                    bandLevels = base.toMutableList().also { it[band] = level }
+                    presetName = null,
+                    bandLevels = s.levelsFor(device).toMutableList().also { it[band] = level },
+                    bandFrequencies = device.centerFreqsHz
                 )
             }
         }
@@ -108,14 +115,14 @@ fun EqualizerSettingsSection(vm: EqualizerViewModel = viewModel()) {
 
         PresetChips(settings, i, vm)
 
-        val levels = settings.bandLevels.takeIf { it.size == i.bandCount } ?: List(i.bandCount) { 0 }
+        val levels = settings.levelsFor(i)
         levels.forEachIndexed { band, level ->
             BandSlider(
                 label = formatFreq(i.centerFreqsHz[band]),
                 level = level,
                 min = i.minLevel,
                 max = i.maxLevel,
-                onCommit = { vm.setBand(band, it, i.bandCount) }
+                onCommit = { vm.setBand(band, it, i) }
             )
         }
 
@@ -130,7 +137,10 @@ fun EqualizerSettingsSection(vm: EqualizerViewModel = viewModel()) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PresetChips(settings: EqualizerSettings, info: EqualizerInfo, vm: EqualizerViewModel) {
-    val current by vm.settings.collectAsState()
+    if (info.bandCount == 0) return
+    val selected = settings.presetName?.let { info.presetNames.indexOf(it) }
+        ?: settings.presetIndex.takeIf { settings.bandFrequencies.isEmpty() && it in info.presetNames.indices }
+        ?: EQ_PRESET_CUSTOM
     Row(
         modifier = Modifier
             .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -138,14 +148,14 @@ private fun PresetChips(settings: EqualizerSettings, info: EqualizerInfo, vm: Eq
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         FilterChip(
-            selected = current.presetIndex == EQ_PRESET_CUSTOM,
-            onClick = { /* pasa a Personalizado al mover una banda */ },
+            selected = selected == EQ_PRESET_CUSTOM,
+            onClick = { vm.setPreset(EQ_PRESET_CUSTOM, info) },
             label = { Text("Personalizado") }
         )
         info.presetNames.forEachIndexed { idx, name ->
             FilterChip(
-                selected = current.presetIndex == idx,
-                onClick = { vm.setPreset(idx, info.presetLevels[idx]) },
+                selected = selected == idx,
+                onClick = { vm.setPreset(idx, info) },
                 label = { Text(name) }
             )
         }

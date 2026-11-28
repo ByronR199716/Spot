@@ -4,18 +4,20 @@ import android.content.Context
 import android.util.Log
 import com.marco.nuvox.util.LogSink
 
-/** Conecta los logs de :core con Logcat. */
+/** Conecta los logs de :core con Logcat, ocultando cookies y tokens (hallazgo S-11). */
 object AndroidLogSink : LogSink {
     override fun d(tag: String, message: String) {
-        Log.d(tag, message)
+        Log.d(tag, AppSecurity.sanitizeLogMessage(message))
     }
 
     override fun w(tag: String, message: String, throwable: Throwable?) {
-        if (throwable != null) Log.w(tag, message, throwable) else Log.w(tag, message)
+        val safe = AppSecurity.sanitizeLogMessage(message)
+        if (throwable != null) Log.w(tag, safe, throwable) else Log.w(tag, safe)
     }
 
     override fun e(tag: String, message: String, throwable: Throwable?) {
-        if (throwable != null) Log.e(tag, message, throwable) else Log.e(tag, message)
+        val safe = AppSecurity.sanitizeLogMessage(message)
+        if (throwable != null) Log.e(tag, safe, throwable) else Log.e(tag, safe)
     }
 }
 

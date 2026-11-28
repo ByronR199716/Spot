@@ -1,6 +1,9 @@
 package com.marco.nuvox.ui
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -16,6 +19,9 @@ import com.marco.nuvox.data.AppSecurity
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.YTMusicApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -41,8 +47,9 @@ private fun isAllowedLoginUrl(url: String): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
         if (scheme != "https") return false
         val host = uri.host?.lowercase() ?: return false
-        ALLOWED_LOGIN_HOST_SUFFIXES.any { allowed ->
-            host == allowed || host.endsWith(".$allowed") || host.startsWith("accounts.google.")
+        val isRegionalGoogleAccounts = Regex("""^accounts\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$""").matches(host)
+        isRegionalGoogleAccounts || ALLOWED_LOGIN_HOST_SUFFIXES.any { allowed ->
+            host == allowed || host.endsWith(".$allowed")
         }
     }.getOrDefault(false)
 }
@@ -51,6 +58,15 @@ private fun secureAuthLog(message: String) {
     if (AppSettings.debugLogs) {
         android.util.Log.d("NuvoxAuth", AppSecurity.sanitizeLogMessage(message))
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx: Context = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
 
 private const val PROFILE_PHOTO_JS = """
@@ -111,6 +127,12 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
+            // Si se cierra el login sin completarlo (botón atrás), se descarta el
+            // alta pendiente y se vuelve a la cuenta anterior. En un cambio de
+            // configuración no se cancela: el WebView se recrea y el login sigue.
+            if (context.findActivity()?.isChangingConfigurations != true) {
+                AppSettings.cancelPendingAddAccount(context)
+            }
             // Limpiar caché en RAM y formulario al cerrar la pantalla de login
             webViewRef?.apply {
                 stopLoading()
@@ -118,6 +140,9 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                 clearFormData()
                 clearHistory()
                 destroy()
+            }
+            CookieManager.getInstance().removeAllCookies {
+                CookieManager.getInstance().flush()
             }
         }
     }
@@ -192,11 +217,6 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                                     "tieneSAPISID=${musicCookie?.contains("SAPISID") == true}"
                         )
 
-                        scope.launch {
-                            val photoUrl = YTMusicApi.tryFetchProfilePhotoViaListAccounts()
-                            photoUrl?.let { YTMusicApi.cacheProfilePhotoUrl(context, it) }
-                        }
-
                         if (musicCookie != null && musicCookie.contains("SAPISID")) {
                             scope.launch {
                                 YTMusicApi.loginWithCookies(
@@ -205,18 +225,31 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                                     accountsCookie = accountsCookie,
                                     accountsHost = detectedAccountsHost
                                 )
-                                // Una vez capturadas y cifradas las cookies en AppSettings,
-                                // limpiamos las cookies residuales del WebView por seguridad
-                                CookieManager.getInstance().flush()
-                                onLoginSuccess()
-                            }
 
-                            runProfilePhotoExtraction(view) { photoUrl, _, retryScheduled ->
-                                if (photoUrl != null) {
-                                    YTMusicApi.cacheProfilePhotoUrl(context, photoUrl)
-                                } else if (!retryScheduled) {
+                                // La foto se busca DESPUÉS del login: recién ahí
+                                // YTMusicApi tiene la cookie de sesión y la de
+                                // accounts.google. Antes se intentaba con las
+                                // cookies del WebView ya limpias y siempre fallaba.
+                                val photo = withTimeoutOrNull(8_000L) {
+                                    YTMusicApi.refreshProfilePhoto(context)
+                                } ?: withTimeoutOrNull(3_500L) {
+                                    awaitProfilePhotoFromWebView(view)
+                                }
+                                if (!photo.isNullOrBlank()) {
+                                    YTMusicApi.cacheProfilePhotoUrl(context, photo)
+                                } else {
                                     secureAuthLog("No se encontró foto de perfil tras el reintento")
                                 }
+
+                                // Registrar la cuenta ANTES de navegar. Es el único
+                                // punto de creación: evita la cuenta fantasma y los
+                                // duplicados al agregar una cuenta.
+                                AppSettings.onLoginDetected(context)
+
+                                // Una vez capturadas y cifradas las cookies en AppSettings,
+                                // limpiamos las cookies residuales del WebView por seguridad
+                                CookieManager.getInstance().removeAllCookies { CookieManager.getInstance().flush() }
+                                onLoginSuccess()
                             }
                         }
                     }
@@ -276,6 +309,25 @@ private fun runProfilePhotoExtraction(
             onResult(null, parsed.avatarIdMatches, true)
         } else {
             onResult(parsed.chosen, parsed.avatarIdMatches, false)
+        }
+    }
+}
+
+/**
+ * Espera el resultado de [runProfilePhotoExtraction] (incluido el reintento de
+ * 2 s) con un tope de tiempo, para poder usarlo antes de destruir el WebView.
+ */
+private suspend fun awaitProfilePhotoFromWebView(
+    view: WebView?,
+    timeoutMs: Long = 3_500L
+): String? = withTimeoutOrNull(timeoutMs) {
+    suspendCancellableCoroutine { cont ->
+        runProfilePhotoExtraction(view) { photoUrl, _, retryScheduled ->
+            // El primer intento puede programar un reintento: esperamos el
+            // segundo resultado. Si el timeout ya canceló, no hacemos nada.
+            if (!retryScheduled && cont.isActive) {
+                cont.resume(photoUrl)
+            }
         }
     }
 }

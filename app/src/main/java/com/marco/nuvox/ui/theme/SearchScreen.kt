@@ -2,25 +2,11 @@ package com.marco.nuvox.ui
 
 import androidx.compose.ui.focus.focusRequester
 import android.Manifest
-import android.annotation.SuppressLint
-import android.app.Activity
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +19,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -41,14 +30,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -56,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -69,7 +55,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.ArtistsStore
@@ -90,6 +75,11 @@ import com.marco.nuvox.data.PodcastResult
 import com.marco.nuvox.data.PodcastsStore
 import com.marco.nuvox.data.RecentSong
 import com.marco.nuvox.data.RecentsStore
+import com.marco.nuvox.data.SearchRecentsStore
+import com.marco.nuvox.data.AlbumOrPlaylistDetails
+import com.marco.nuvox.data.MixedSearchItem
+import com.marco.nuvox.data.SearchKind
+import androidx.compose.material3.TextButton
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvox.data.deleteDownload
@@ -100,12 +90,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 enum class SearchFilterTab(val label: String) {
     ALL("Todo"),
     SONGS("Canciones"),
-    PODCASTS("Podcasts")
+    PLAYLISTS("Playlists"),
+    ALBUMS("Álbumes"),
+    ARTISTS("Artistas"),
+    PODCASTS("Podcasts"),
+    GENRES("Géneros y estados de ánimo")
+}
+
+// Cache de la búsqueda mezclada (Todo / Playlists / Álbumes / Artistas) para al volver a la pestaña.
+private object MixedSearchCache {
+    var items: List<MixedSearchItem> = emptyList()
+    var loadedFilter: SearchFilterTab = SearchFilterTab.ALL
 }
 
 enum class SongQuickFilter(val label: String) {
@@ -113,7 +114,7 @@ enum class SongQuickFilter(val label: String) {
     SHORT("< 4 min"),
     EXTENDED("+4 min"),
     LIVE_REMIX("En vivo / Remix"),
-    CLEAN("Sin expl?cito")
+    CLEAN("Sin explícito")
 }
 
 private data class HashtagDiscoveryItem(
@@ -155,17 +156,6 @@ private val LIVE_SESSION_PRESETS = listOf(
     LiveSessionPreset("Sesiones Acústicas", "sesion acustica en vivo estudio")
 )
 
-private enum class SoundRecognizerMode(val label: String, val hint: String) {
-    AMBIENT("Música sonando", "Acercá el celular a la canción: se reconoce la letra que se escucha cantada (no identifica instrumentales)"),
-    HUMMING("Cantar o tararear", "Cantá el estribillo o decí parte de la letra para buscarla en Nuvox")
-}
-
-// El reconocedor de voz solo entiende un idioma por vez: hay que elegir el de la canción.
-private enum class SoundLanguage(val label: String, val tag: String, val lyricsWord: String) {
-    ES("Español", "es-AR", "letra"),
-    EN("English", "en-US", "lyrics")
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
@@ -179,7 +169,11 @@ fun SearchScreen(
     onNavigateSettings: () -> Unit = {},
     onMusicHubClick: () -> Unit = {},
     onAudiobooksClick: () -> Unit = {},
-    onLiveEventsClick: () -> Unit = {}
+    onLiveEventsClick: () -> Unit = {},
+    // Si MainScreen lo pasa, tocar un álbum/playlist abre la pantalla real de detalle (browseId, título).
+    // Si queda en null, se abre una hoja con las canciones dentro de esta misma pantalla.
+    onPlaylistClick: ((String, String) -> Unit)? = null,
+    initialSongsOnly: Boolean = false
 ) {
     val context = LocalContext.current
     AppSettings.init(context)
@@ -201,8 +195,20 @@ fun SearchScreen(
     }
     var isLoading by remember { mutableStateOf(false) }
 
+    // Resultados mezclados (Todo / Playlists / Álbumes / Artistas) y de qué pestaña son.
+    var mixedItems by remember {
+        mutableStateOf<List<MixedSearchItem>>(if (useSearchCache) MixedSearchCache.items else emptyList())
+    }
+    var loadedFilter by remember {
+        mutableStateOf(if (useSearchCache) MixedSearchCache.loadedFilter else SearchFilterTab.ALL)
+    }
+    var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showSuggestions by remember { mutableStateOf(false) }
+    var openedCollection by remember { mutableStateOf<MixedSearchItem?>(null) }
+
     // Offline: la última búsqueda falló por falta de red (se reintenta sola al volver la conexión)
     var searchFailedOffline by remember { mutableStateOf(false) }
+    var searchServiceError by remember { mutableStateOf<String?>(null) }
     var searchRetryTick by remember { mutableIntStateOf(0) }
     val retrySearch: () -> Unit = {
         if (!NetworkMonitor.hasInternet(context)) {
@@ -213,7 +219,11 @@ fun SearchScreen(
     }
 
     var selectedFilter by remember {
-        mutableStateOf(if (useSearchCache) SearchStateCache.filter else SearchFilterTab.ALL)
+        mutableStateOf(when {
+            initialSongsOnly -> SearchFilterTab.SONGS
+            useSearchCache -> SearchStateCache.filter
+            else -> SearchFilterTab.ALL
+        })
     }
     var selectedSongQuickFilter by remember {
         mutableStateOf(SongQuickFilter.ALL)
@@ -227,17 +237,33 @@ fun SearchScreen(
     var skipNextSearch by remember {
         mutableStateOf(
             useSearchCache && SearchStateCache.query.isNotBlank() &&
-                (SearchStateCache.results.isNotEmpty() || SearchStateCache.shows.isNotEmpty() ||
-                    SearchStateCache.episodes.isNotEmpty())
+                    (SearchStateCache.results.isNotEmpty() || SearchStateCache.shows.isNotEmpty() ||
+                            SearchStateCache.episodes.isNotEmpty() || MixedSearchCache.items.isNotEmpty())
         )
     }
     var isLoadingPodcasts by remember { mutableStateOf(false) }
 
-    var hashtagCards by remember { mutableStateOf(INITIAL_HASHTAG_CARDS) }
-    var hubCovers by remember { mutableStateOf(HubTileCovers()) }
+    // Las portadas arrancan con lo guardado en caché (si existe): se ven al instante al abrir Buscar.
+    var hashtagCards by remember {
+        mutableStateOf(
+            INITIAL_HASHTAG_CARDS.map { item ->
+                item.copy(thumbnail = CoverCache.get(context, "q:" + item.query).orEmpty())
+            }
+        )
+    }
+    var hubCovers by remember {
+        mutableStateOf(
+            HubTileCovers(
+                musicCover = hashtagCards.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty(),
+                podcastCover = CoverCache.get(context, "q:podcast argentino").orEmpty()
+                    .ifBlank { hashtagCards.getOrNull(1)?.thumbnail.orEmpty() },
+                audiobookCover = CoverCache.get(context, "q:audiolibro completo voz humana").orEmpty(),
+                liveSessionCover = CoverCache.get(context, "q:MTV Unplugged Soda Stereo Charly").orEmpty()
+            )
+        )
+    }
 
     var showLiveSessionsSheet by remember { mutableStateOf(false) }
-    var showSoundRecognizerSheet by remember { mutableStateOf(false) }
 
     var isSearchActive by remember {
         mutableStateOf(useSearchCache && SearchStateCache.active)
@@ -245,7 +271,9 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
-    val recentSongs by RecentsStore.getRecents(context).collectAsState(initial = emptyList())
+    // "Recientes" de Buscar: solo canciones que el usuario toca en esta pantalla (como Spotify).
+    // El historial general de reproducción (RecentsStore) sigue alimentando Inicio.
+    val recentSongs by SearchRecentsStore.getRecents(context).collectAsState(initial = emptyList())
     val dismissedRecentIds = remember { mutableStateListOf<String>() }
 
     // Lista de canciones ocultadas/quitadas por el usuario para que no aparezcan
@@ -275,6 +303,7 @@ fun SearchScreen(
 
     val playSongWithSmartMix: (SearchResult) -> Unit = { clickedSong ->
         focusManager.clearFocus()
+        showSuggestions = false
         if (!AppSettings.incognitoMode && AppSettings.saveSearchHistory && clickedSong.videoId.isNotBlank()) {
             coroutineScope.launch {
                 runCatching {
@@ -295,11 +324,37 @@ fun SearchScreen(
         PlaybackQueue.startMix(clickedSong, coroutineScope)
     }
 
+    // Solo se guarda en Recientes la canción que el usuario toca para escucharla.
+    val playSongFromSearchTap: (SearchResult) -> Unit = { tappedSong ->
+        if (!AppSettings.incognitoMode && AppSettings.saveSearchHistory && tappedSong.videoId.isNotBlank()) {
+            // Se escribe en el scope propio del store: no se cancela si esta pantalla sale al reproducir.
+            SearchRecentsStore.addRecentInBackground(
+                context,
+                RecentSong(
+                    videoId = tappedSong.videoId,
+                    title = tappedSong.title,
+                    artist = tappedSong.artist,
+                    thumbnail = tappedSong.thumbnail,
+                    playedAt = System.currentTimeMillis()
+                ),
+                onError = { android.util.Log.e("SearchRecents", "No se pudo guardar en Recientes", it) }
+            )
+        } else {
+            android.util.Log.d(
+                "SearchRecents",
+                "No se guarda: incognitoMode=${AppSettings.incognitoMode}, " +
+                        "saveSearchHistory=${AppSettings.saveSearchHistory}, videoId='${tappedSong.videoId}'"
+            )
+        }
+        playSongWithSmartMix(tappedSong)
+    }
+
     val removeUnwantedSong: (SearchResult) -> Unit = { song ->
         if (!hiddenSongIds.contains(song.videoId)) {
             hiddenSongIds.add(song.videoId)
         }
         dismissedRecentIds.add(song.videoId)
+        SearchRecentsStore.removeRecentInBackground(context, song.videoId)
         PlaybackQueue.queueFlow.value.indexOfFirst { it.videoId == song.videoId }.let { idx ->
             if (idx >= 0 && idx != PlaybackQueue.currentIndexFlow.value) {
                 PlaybackQueue.removeAt(idx)
@@ -319,7 +374,9 @@ fun SearchScreen(
             coroutineScope.launch {
                 try {
                     val related = withContext(Dispatchers.IO) {
-                        val primary = YTMusicApi.generatePlaylistFromSong(seedSong, targetSize = 22).drop(1)
+                        val primary = com.marco.nuvox.player.SimilarSongsEngine.generate(
+                            context, seedSong, limit = 22, useHistory = !AppSettings.incognitoMode
+                        )
                         if (primary.size >= 10) {
                             primary
                         } else {
@@ -329,6 +386,10 @@ fun SearchScreen(
                         }
                     }.filter { it.videoId !in hiddenSongIds }
 
+                    if (related.isEmpty()) {
+                        Toast.makeText(context, "No se encontraron canciones relacionadas para este mix", Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
                     val created = PlaylistsStore.createMixPlaylistFromSong(
                         context = context,
                         seedSong = seedSong,
@@ -350,45 +411,6 @@ fun SearchScreen(
                     isGeneratingMix = false
                 }
             }
-        }
-    }
-
-    val speechRecognizerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val data = result.data
-            val matches = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            if (!matches.isNullOrEmpty()) {
-                searchQuery = matches[0]
-                isSearchActive = true
-            }
-        }
-    }
-
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            showSoundRecognizerSheet = true
-        } else {
-            Toast.makeText(
-                context,
-                "Se necesita permiso de micrófono para reconocer canciones",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
-    }
-
-    val openSoundRecognizer: () -> Unit = {
-        val hasAudioPermission = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (hasAudioPermission) {
-            showSoundRecognizerSheet = true
-        } else {
-            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -431,65 +453,80 @@ fun SearchScreen(
         } finally {
             isLoadingMoods = false
         }
+    }
+
+    // Portadas de las tarjetas de arriba (Música, Podcasts, Audiolibros, Conciertos y hashtags):
+    // se piden en paralelo, con caché en disco, y cada una aparece apenas llega (sin esperar a las demás).
+    LaunchedEffect(isOnline) {
+        suspend fun cover(key: String, load: suspend () -> String): String {
+            CoverCache.get(context, key)?.let { return it }
+            if (!NetworkMonitor.hasInternet(context)) return ""
+            val url = CoverCache.fetchLimiter.withPermit {
+                withContext(Dispatchers.IO) { runCatching { load() }.getOrDefault("") }
+            }
+            if (url.isNotBlank()) CoverCache.put(context, key, url)
+            return url
+        }
+
+        var podcastCover = CoverCache.get(context, "q:podcast argentino").orEmpty()
+        var audiobookCover = CoverCache.get(context, "q:audiolibro completo voz humana").orEmpty()
+        var liveCover = CoverCache.get(context, "q:MTV Unplugged Soda Stereo Charly").orEmpty()
+
+        fun publishHubs() {
+            hubCovers = HubTileCovers(
+                musicCover = hashtagCards.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty(),
+                podcastCover = podcastCover.ifBlank { hashtagCards.getOrNull(1)?.thumbnail.orEmpty() },
+                audiobookCover = audiobookCover,
+                liveSessionCover = liveCover
+            )
+        }
 
         try {
-            withContext(Dispatchers.IO) {
-                val hashtagsDeferred = async {
-                    INITIAL_HASHTAG_CARDS.map { item ->
-                        val firstCover = runCatching {
-                            YTMusicApi.searchSongs(item.query)
+            kotlinx.coroutines.coroutineScope {
+                INITIAL_HASHTAG_CARDS.forEach { card ->
+                    launch {
+                        val url = cover("q:" + card.query) {
+                            YTMusicApi.searchSongs(card.query)
                                 .firstOrNull { it.thumbnail.isNotBlank() }
                                 ?.thumbnail
                                 .orEmpty()
-                        }.getOrDefault("")
-                        item.copy(thumbnail = firstCover)
+                        }
+                        if (url.isNotBlank()) {
+                            hashtagCards = hashtagCards.map {
+                                if (it.query == card.query) it.copy(thumbnail = url) else it
+                            }
+                            publishHubs()
+                        }
                     }
                 }
-
-                val audiobookCoverDeferred = async {
-                    runCatching {
+                launch {
+                    audiobookCover = cover("q:audiolibro completo voz humana") {
                         YTMusicApi.searchSongs("audiolibro completo voz humana")
                             .firstOrNull { it.thumbnail.isNotBlank() }
                             ?.thumbnail
                             .orEmpty()
-                    }.getOrDefault("")
+                    }
+                    publishHubs()
                 }
-
-                val liveSessionCoverDeferred = async {
-                    runCatching {
+                launch {
+                    liveCover = cover("q:MTV Unplugged Soda Stereo Charly") {
                         YTMusicApi.searchSongs("MTV Unplugged Soda Stereo Charly")
                             .firstOrNull { it.thumbnail.isNotBlank() }
                             ?.thumbnail
                             .orEmpty()
-                    }.getOrDefault("")
+                    }
+                    publishHubs()
                 }
-
-                val podcastCoverDeferred = async {
-                    runCatching {
+                launch {
+                    podcastCover = cover("q:podcast argentino") {
                         ArgentinaPodcastFilter
                             .only(PodcastDiscovery.searchPodcasts("podcast argentino"), "portada-tarjeta")
                             .firstOrNull { it.thumbnail.isNotBlank() }
                             ?.thumbnail
                             .orEmpty()
-                    }.getOrDefault("")
+                    }
+                    publishHubs()
                 }
-
-                val updatedHashtags = hashtagsDeferred.await()
-                hashtagCards = updatedHashtags
-
-                val musicThumb = updatedHashtags.firstOrNull { it.thumbnail.isNotBlank() }?.thumbnail.orEmpty()
-                val podcastThumb = podcastCoverDeferred.await().ifBlank {
-                    updatedHashtags.getOrNull(1)?.thumbnail.orEmpty()
-                }
-                val audiobookThumb = audiobookCoverDeferred.await()
-                val liveThumb = liveSessionCoverDeferred.await()
-
-                hubCovers = HubTileCovers(
-                    musicCover = musicThumb,
-                    podcastCover = podcastThumb,
-                    audiobookCover = audiobookThumb,
-                    liveSessionCover = liveThumb
-                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -498,8 +535,15 @@ fun SearchScreen(
         }
     }
 
-    LaunchedEffect(initialQuery) {
+    LaunchedEffect(initialQuery, initialSongsOnly) {
         if (initialQuery.isNotEmpty()) {
+            if (initialSongsOnly) {
+                selectedFilter = SearchFilterTab.SONGS
+                selectedSongQuickFilter = SongQuickFilter.ALL
+                showSuggestions = false
+                skipNextSearch = false
+                focusManager.clearFocus()
+            }
             searchQuery = initialQuery
             isSearchActive = true
             onQueryConsumed()
@@ -511,13 +555,16 @@ fun SearchScreen(
         if (isOnline && searchFailedOffline && searchQuery.isNotBlank()) searchRetryTick++
     }
 
-    LaunchedEffect(searchQuery, selectedFilter, searchRetryTick) {
+    LaunchedEffect(searchQuery, selectedFilter, searchRetryTick, AppSettings.catalogCountry) {
+        searchServiceError = null
         if (skipNextSearch) {
             skipNextSearch = false
             return@LaunchedEffect
         }
         if (searchQuery.isBlank()) {
             searchResults = emptyList()
+            mixedItems = emptyList()
+            suggestions = emptyList()
             podcastShows = emptyList()
             podcastEpisodes = emptyList()
             searchFailedOffline = false
@@ -529,6 +576,7 @@ fun SearchScreen(
             isLoading = false
             isLoadingPodcasts = false
             searchResults = emptyList()
+            mixedItems = emptyList()
             podcastShows = emptyList()
             podcastEpisodes = emptyList()
             if (!searchFailedOffline) {
@@ -561,20 +609,41 @@ fun SearchScreen(
             } finally {
                 isLoadingPodcasts = false
             }
+        } else if (selectedFilter == SearchFilterTab.GENRES) {
+            // Géneros y estados de ánimo: se filtran localmente desde moodSections (sin red).
+            isLoading = false
         } else {
             isLoading = true
-            delay(350)
-
+            val queryAtStart = searchQuery.trim()
+            val filterAtStart = selectedFilter
+            searchResults = emptyList()
+            mixedItems = emptyList()
+            loadedFilter = filterAtStart
             try {
-                val results = withContext(Dispatchers.IO) {
-                    YTMusicApi.searchSongs(searchQuery)
+                delay(350)
+                val kind = when (filterAtStart) {
+                    SearchFilterTab.SONGS -> SearchKind.SONG
+                    SearchFilterTab.PLAYLISTS -> SearchKind.PLAYLIST
+                    SearchFilterTab.ALBUMS -> SearchKind.ALBUM
+                    SearchFilterTab.ARTISTS -> SearchKind.ARTIST
+                    else -> null
                 }
-                searchResults = results.distinctBy { it.videoId }
+                YTMusicApi.searchUniversal(queryAtStart, kind).collect { update ->
+                    if (kind == SearchKind.SONG) searchResults = update.items.mapNotNull { it.song }
+                    else mixedItems = update.items
+                    if (update.complete && update.failedSources > 0) {
+                        searchFailedOffline = !NetworkMonitor.hasInternet(context)
+                        searchServiceError = if (update.items.isEmpty()) "La búsqueda no pudo completarse."
+                        else "Algunas fuentes de búsqueda no respondieron."
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 e.printStackTrace()
                 searchResults = emptyList()
+                mixedItems = emptyList()
+                loadedFilter = filterAtStart
                 if (NetworkMonitor.isNetworkError(e)) {
                     searchFailedOffline = true
                     Toast.makeText(context, "Sin conexión", Toast.LENGTH_SHORT).show()
@@ -585,10 +654,38 @@ fun SearchScreen(
         }
     }
 
+    // Sugerencias de autocompletado + filas directas con portada mientras se escribe.
+    var suggestionDirectItems by remember { mutableStateOf<List<MixedSearchItem>>(emptyList()) }
+    LaunchedEffect(searchQuery, showSuggestions) {
+        if (searchQuery.isBlank()) {
+            suggestions = emptyList()
+            suggestionDirectItems = emptyList()
+            return@LaunchedEffect
+        }
+        if (!showSuggestions || searchQuery.trim().length < 2 || !NetworkMonitor.hasInternet(context)) {
+            return@LaunchedEffect
+        }
+        delay(160)
+        try {
+            val loadedQueries = withContext(Dispatchers.IO) { YTMusicApi.getSearchSuggestions(searchQuery) }
+            suggestions = loadedQueries
+            suggestionDirectItems = YTMusicApi.getLastSuggestedDirectItems(searchQuery)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            suggestions = emptyList()
+            suggestionDirectItems = emptyList()
+        }
+    }
+
     BackHandler(enabled = isSearchActive) {
-        isSearchActive = false
-        searchQuery = ""
-        focusManager.clearFocus()
+        if (selectedFilter != SearchFilterTab.ALL) {
+            selectedFilter = SearchFilterTab.ALL
+        } else {
+            isSearchActive = false
+            searchQuery = ""
+            focusManager.clearFocus()
+        }
     }
 
     SideEffect {
@@ -598,6 +695,8 @@ fun SearchScreen(
         SearchStateCache.shows = podcastShows
         SearchStateCache.episodes = podcastEpisodes
         SearchStateCache.active = isSearchActive
+        MixedSearchCache.items = mixedItems
+        MixedSearchCache.loadedFilter = loadedFilter
     }
 
     val visibleSearchResults = remember(searchResults, hiddenSongIds.size, selectedSongQuickFilter) {
@@ -607,10 +706,58 @@ fun SearchScreen(
             SongQuickFilter.SHORT -> base.filter { it.duration in 1..239 }
             SongQuickFilter.EXTENDED -> base.filter { it.duration >= 240 }
             SongQuickFilter.LIVE_REMIX -> base.filter {
-                Regex("(?i)\\b(live|en vivo|remix|session|ac[u?]stic|unplugged)\\b")
+                Regex("(?i)\\b(live|en vivo|remix|session|ac[uú]stic|unplugged)\\b")
                     .containsMatchIn("${it.title} ${it.artist}")
             }
             SongQuickFilter.CLEAN -> base.filter { !it.isExplicit }
+        }
+    }
+
+    val handleMixedItemTap: (MixedSearchItem) -> Unit = { row ->
+        focusManager.clearFocus()
+        showSuggestions = false
+        val rowSong = row.song
+        when (row.kind) {
+            SearchKind.SONG, SearchKind.VIDEO -> {
+                // Como en Spotify: solo reproduce y se queda en la búsqueda (la fila se marca en verde).
+                if (rowSong != null) {
+                    playSongFromSearchTap(rowSong)
+                }
+            }
+            SearchKind.EPISODE -> {
+                if (rowSong != null) onSongClick(listOf(rowSong), 0)
+            }
+            SearchKind.ARTIST -> onArtistClick(row.title)
+            SearchKind.PODCAST -> onPodcastClick(row.id)
+            SearchKind.ALBUM, SearchKind.PLAYLIST -> {
+                val openCollection = onPlaylistClick
+                if (openCollection != null) {
+                    openCollection(row.id, row.title)
+                } else {
+                    openedCollection = row
+                }
+            }
+        }
+    }
+
+    val handleMixedItemAdd: (MixedSearchItem) -> Unit = { row ->
+        val rowSong = row.song
+        if (rowSong != null) {
+            songForPlaylistDialog = rowSong
+        } else if (row.kind == SearchKind.PLAYLIST || row.kind == SearchKind.ALBUM) {
+            Toast.makeText(context, "Cargando canciones de \"${row.title}\"...", Toast.LENGTH_SHORT).show()
+            coroutineScope.launch {
+                val tracks = withContext(Dispatchers.IO) {
+                    runCatching {
+                        YTMusicApi.getAlbumOrPlaylistDetails(row.id, row.subtitle.substringAfter(" • ", "")).tracks
+                    }.getOrDefault(emptyList())
+                }
+                if (tracks.isNotEmpty()) {
+                    songForPlaylistDialog = tracks.first()
+                } else {
+                    Toast.makeText(context, "No se pudieron obtener las canciones", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -644,6 +791,7 @@ fun SearchScreen(
             onQueryChange = {
                 searchQuery = it
                 isSearchActive = true
+                showSuggestions = it.isNotBlank()
             },
             isActive = isSearchActive,
             focusRequester = focusRequester,
@@ -653,46 +801,68 @@ fun SearchScreen(
             onBackClick = {
                 isSearchActive = false
                 searchQuery = ""
+                showSuggestions = false
                 focusManager.clearFocus()
             },
-            onMicClick = {
-                try {
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        val voiceTag = if (AppSettings.voiceLanguageCode == "EN") "en-US" else "es-AR"
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceTag)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceTag)
-                        putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf(voiceTag))
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(
-                            RecognizerIntent.EXTRA_PROMPT,
-                            if (AppSettings.voiceLanguageCode == "EN") "Speak or sing to search music..."
-                            else "Hablá para buscar música..."
-                        )
-                    }
-                    speechRecognizerLauncher.launch(intent)
-                } catch (e: Exception) {
-                    Toast.makeText(context, "Reconocimiento de voz no disponible", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onAudioSearchClick = openSoundRecognizer
+            onSearch = {
+                showSuggestions = false
+                focusManager.clearFocus()
+            }
         )
 
-        if (isSearchActive || searchQuery.isNotBlank()) {
+        if (searchQuery.isNotBlank()) {
+            val orderedTabs = remember {
+                listOf(
+                    SearchFilterTab.PLAYLISTS,
+                    SearchFilterTab.SONGS,
+                    SearchFilterTab.ALBUMS,
+                    SearchFilterTab.PODCASTS,
+                    SearchFilterTab.ARTISTS,
+                    SearchFilterTab.GENRES
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SearchFilterTab.entries.forEach { tab ->
+                if (selectedFilter != SearchFilterTab.ALL) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF2A2A2A))
+                            .clickable { selectedFilter = SearchFilterTab.ALL },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Quitar filtro",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                val tabsToShow = if (selectedFilter != SearchFilterTab.ALL) {
+                    listOf(selectedFilter) + orderedTabs.filter { it != selectedFilter }
+                } else {
+                    orderedTabs
+                }
+                tabsToShow.forEach { tab ->
                     val selected = selectedFilter == tab
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(if (selected) accentColor else Color(0xFF2A2A2A))
                             .clickable {
-                                if (tab == SearchFilterTab.PODCASTS && searchQuery.isBlank()) {
+                                showSuggestions = false
+                                focusManager.clearFocus()
+                                if (selected) {
+                                    selectedFilter = SearchFilterTab.ALL
+                                } else if (tab == SearchFilterTab.PODCASTS && searchQuery.isBlank()) {
                                     onPodcastsClick()
                                 } else {
                                     selectedFilter = tab
@@ -709,7 +879,7 @@ fun SearchScreen(
                     }
                 }
             }
-            if (selectedFilter != SearchFilterTab.PODCASTS && searchQuery.isNotBlank() && searchResults.isNotEmpty()) {
+            if (selectedFilter == SearchFilterTab.SONGS && loadedFilter == SearchFilterTab.SONGS && searchQuery.isNotBlank() && searchResults.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -743,7 +913,6 @@ fun SearchScreen(
                 }
             }
         }
-
         if (searchQuery.isBlank()) {
             val uniqueRecentSongs = remember(
                 recentSongs,
@@ -784,225 +953,259 @@ fun SearchScreen(
                 moodSections.flatMap { it.categories }.chunked(gridColumns)
             }
 
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = 140.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                item(key = "spotify_top_4_hubs") {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    SpotifyTopFourHubsGrid(
-                        covers = hubCovers,
-                        onMusicClick = onMusicHubClick,
-                        onPodcastsClick = onPodcastsClick,
-                        onAudiobooksClick = onAudiobooksClick,
-                        onLiveSessionsClick = { showLiveSessionsSheet = true }
-                    )
-                }
+            if (isSearchActive) {
+                // Con la caja de búsqueda tocada y vacía: Recientes (como Spotify). Se puede escribir para buscar algo nuevo.
+                LazyColumn(
+                    contentPadding = PaddingValues(bottom = 140.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (recentSearchList.isNotEmpty()) {
+                        item(key = "recents_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Recientes (${recentSearchList.size})",
+                                    color = Color.White,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { onSongClick(recentSearchList, 0) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Reproducir todo",
+                                            tint = accentColor,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Reproducir",
+                                            color = accentColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        var addedCount = 0
+                                        recentSearchList.forEach { if (PlaybackQueue.appendToQueue(it)) addedCount++ }
+                                        Toast.makeText(context, "Se agregaron $addedCount canciones a la cola", Toast.LENGTH_SHORT).show()
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.QueueMusic,
+                                            contentDescription = "A la cola",
+                                            tint = Color.LightGray,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "A la cola",
+                                            color = Color.LightGray,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            coroutineScope.launch {
+                                                runCatching { SearchRecentsStore.clearRecents(context) }
+                                                dismissedRecentIds.clear()
+                                                Toast.makeText(context, "Historial reciente limpiado", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Limpiar recientes",
+                                            tint = Color.Gray,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        itemsIndexed(
+                            items = recentSearchList,
+                            key = { index, s -> "recent_${index}_${s.videoId}" }
+                        ) { _, song ->
+                            RecentSearchItemRow(
+                                song = song,
+                                onClick = { playSongFromSearchTap(song) },
+                                onAddClick = { songForPlaylistDialog = song },
+                                onRemoveClick = { removeUnwantedSong(song) }
+                            )
+                        }
+                    }
 
-                item(key = "discover_hashtags_section") {
-                    Text(
-                        text = "Descubre algo nuevo para ti",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        hashtagCards.forEach { card ->
-                            SpotifyVerticalHashtagCard(
-                                item = card,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    coroutineScope.launch {
-                                        val tracks = withContext(Dispatchers.IO) {
-                                            try { YTMusicApi.searchSongs(card.query) } catch (e: Exception) { emptyList() }
-                                        }.filter { it.videoId !in hiddenSongIds }
-                                        if (tracks.isNotEmpty()) {
-                                            onSongClick(tracks, 0)
-                                        } else {
-                                            searchQuery = card.query
-                                            isSearchActive = true
+                    if (recentSearchList.isEmpty()) {
+                        item(key = "recents_empty") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "Todavía no hay canciones recientes",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Las canciones que toques al buscar aparecerán acá. Escribe arriba para buscar música nueva.",
+                                    color = Color(0xFFA7A7A7),
+                                    fontSize = 13.sp,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(bottom = 140.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    item(key = "spotify_top_4_hubs") {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SpotifyTopFourHubsGrid(
+                            covers = hubCovers,
+                            onMusicClick = onMusicHubClick,
+                            onPodcastsClick = onPodcastsClick,
+                            onAudiobooksClick = onAudiobooksClick,
+                            onLiveSessionsClick = { showLiveSessionsSheet = true }
+                        )
+                    }
+
+                    item(key = "discover_hashtags_section") {
+                        Text(
+                            text = "Descubre algo nuevo para ti",
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            hashtagCards.forEach { card ->
+                                SpotifyVerticalHashtagCard(
+                                    item = card,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            val tracks = withContext(Dispatchers.IO) {
+                                                try { YTMusicApi.searchSongs(card.query) } catch (e: Exception) { emptyList() }
+                                            }.filter { it.videoId !in hiddenSongIds }
+                                            if (tracks.isNotEmpty()) {
+                                                onSongClick(tracks, 0)
+                                            } else {
+                                                searchQuery = card.query
+                                                isSearchActive = true
+                                            }
                                         }
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "explore_all_header") {
+                        Text(
+                            text = "Explorar todo",
+                            color = Color.White,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SpotifyQuickBrowseTile(
+                                title = "Creado\npara ti",
+                                subtitle = "Mixes",
+                                bgColor = Color(0xFF8D67AB),
+                                coverUrl = hubCovers.musicCover,
+                                icon = Icons.Rounded.MusicNote,
+                                onClick = onMusicHubClick,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SpotifyQuickBrowseTile(
+                                title = "Sesiones\nUnplugged",
+                                subtitle = "En vivo",
+                                bgColor = Color(0xFF148A08),
+                                coverUrl = hubCovers.liveSessionCover,
+                                icon = Icons.Rounded.AutoAwesome,
+                                onClick = { showLiveSessionsSheet = true },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    if (isLoadingMoods) {
+                        item(key = "moods_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = accentColor)
+                            }
+                        }
+                    } else if (allCategoryRows.isEmpty() && !isOnline) {
+                        item(key = "moods_offline") {
+                            OfflineSearchState(
+                                message = "No podemos cargar los géneros y estados de ánimo sin conexión.",
+                                onRetry = {
+                                    if (!NetworkMonitor.hasInternet(context)) {
+                                        Toast.makeText(context, "Sigues sin conexión", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             )
                         }
-                    }
-                }
-
-                item(key = "explore_all_header") {
-                    Text(
-                        text = "Explorar todo",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 12.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        SpotifyQuickBrowseTile(
-                            title = "Creado\npara ti",
-                            subtitle = "Mixes",
-                            bgColor = Color(0xFF8D67AB),
-                            coverUrl = hubCovers.musicCover,
-                            icon = Icons.Rounded.MusicNote,
-                            onClick = onMusicHubClick,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SpotifyQuickBrowseTile(
-                            title = "Sesiones\nUnplugged",
-                            subtitle = "En vivo",
-                            bgColor = Color(0xFF148A08),
-                            coverUrl = hubCovers.liveSessionCover,
-                            icon = Icons.Rounded.AutoAwesome,
-                            onClick = { showLiveSessionsSheet = true },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-
-                if (isLoadingMoods) {
-                    item(key = "moods_loading") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 32.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(color = accentColor)
-                        }
-                    }
-                } else if (allCategoryRows.isEmpty() && !isOnline) {
-                    item(key = "moods_offline") {
-                        OfflineSearchState(
-                            message = "No podemos cargar los géneros y estados de ánimo sin conexión.",
-                            onRetry = {
-                                if (!NetworkMonitor.hasInternet(context)) {
-                                    Toast.makeText(context, "Sigues sin conexión", Toast.LENGTH_SHORT).show()
+                    } else if (allCategoryRows.isNotEmpty()) {
+                        itemsIndexed(
+                            items = allCategoryRows,
+                            key = { rowIndex, _ -> "mood_row_$rowIndex" }
+                        ) { _, rowCategories ->
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                rowCategories.forEach { category ->
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        MoodGenreCard(
+                                            category = category,
+                                            onClick = {
+                                                onMoodCategoryClick(category.title, category.params)
+                                            }
+                                        )
+                                    }
                                 }
-                            }
-                        )
-                    }
-                } else if (allCategoryRows.isNotEmpty()) {
-                    itemsIndexed(
-                        items = allCategoryRows,
-                        key = { rowIndex, _ -> "mood_row_$rowIndex" }
-                    ) { _, rowCategories ->
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                        ) {
-                            rowCategories.forEach { category ->
-                                Box(modifier = Modifier.weight(1f)) {
-                                    MoodGenreCard(
-                                        category = category,
-                                        onClick = {
-                                            onMoodCategoryClick(category.title, category.params)
-                                        }
-                                    )
-                                }
-                            }
-                            val missing = gridColumns - rowCategories.size
-                            repeat(missing) {
-                                Box(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                if (recentSearchList.isNotEmpty()) {
-                    item(key = "recents_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Recientes (${recentSearchList.size})",
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = { onSongClick(recentSearchList, 0) }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.PlayArrow,
-                                        contentDescription = "Reproducir todo",
-                                        tint = accentColor,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Reproducir",
-                                        color = accentColor,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                TextButton(onClick = {
-                                    var addedCount = 0
-                                    recentSearchList.forEach { if (PlaybackQueue.appendToQueue(it)) addedCount++ }
-                                    Toast.makeText(context, "Se agregaron $addedCount canciones a la cola", Toast.LENGTH_SHORT).show()
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.QueueMusic,
-                                        contentDescription = "A la cola",
-                                        tint = Color.LightGray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "A la cola",
-                                        color = Color.LightGray,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            runCatching { RecentsStore.clearRecents(context) }
-                                            dismissedRecentIds.clear()
-                                            Toast.makeText(context, "Historial reciente limpiado", Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Limpiar recientes",
-                                        tint = Color.Gray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                val missing = gridColumns - rowCategories.size
+                                repeat(missing) {
+                                    Box(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
                     }
-                    itemsIndexed(
-                        items = recentSearchList,
-                        key = { index, s -> "recent_${index}_${s.videoId}" }
-                    ) { _, song ->
-                        RecentSearchItemRow(
-                            song = song,
-                            onClick = { playSongWithSmartMix(song) },
-                            onAddClick = { songForPlaylistDialog = song },
-                            onRemoveClick = { removeUnwantedSong(song) }
-                        )
-                    }
+
                 }
             }
         } else {
@@ -1109,16 +1312,17 @@ fun SearchScreen(
                         }
                     }
                 }
-            } else {
-                if (isLoading) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = accentColor)
-                    }
-                } else if (searchFailedOffline && visibleSearchResults.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        OfflineSearchState(onRetry = retrySearch)
-                    }
-                } else if (visibleSearchResults.isEmpty()) {
+            } else if (selectedFilter == SearchFilterTab.GENRES) {
+                val matchedGenres = remember(moodSections, searchQuery) {
+                    moodSections
+                        .flatMap { it.categories }
+                        .map { cat -> cat to YTMusicApi.relevanceOf(searchQuery, cat.title) }
+                        .filter { pair -> pair.second >= 1 }
+                        .sortedByDescending { pair -> pair.second }
+                        .map { pair -> pair.first }
+                        .distinctBy { cat -> cat.params }
+                }
+                if (matchedGenres.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -1126,176 +1330,137 @@ fun SearchScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No se encontraron canciones para \"$searchQuery\"",
+                            text = if (isLoadingMoods) {
+                                "Cargando géneros y estados de ánimo..."
+                            } else {
+                                "No hay géneros ni estados de ánimo para \"$searchQuery\""
+                            },
                             color = Color.Gray,
                             fontSize = 14.sp
                         )
                     }
                 } else {
-                    val topSong = visibleSearchResults.first()
-                    val fastListSongs = visibleSearchResults.drop(1).take(6)
-                    val remainingPairs = visibleSearchResults.drop(7).chunked(gridColumns)
+                    LazyColumn(
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 140.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(key = "genres_grid") {
+                            MoodGenreGrid(
+                                categories = matchedGenres,
+                                onCategoryClick = { cat -> onMoodCategoryClick(cat.title, cat.params) }
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Todo / Canciones / Playlists / Álbumes / Artistas: una sola lista estilo Spotify.
+                val showingSongs = selectedFilter == SearchFilterTab.SONGS
+                val songRows = remember(visibleSearchResults) {
+                    visibleSearchResults.map { it.toMixedItem() }
+                }
+                val mixedRows = remember(mixedItems, hiddenSongIds.size) {
+                    mixedItems.filter { row ->
+                        val rowVideoId = row.song?.videoId
+                        rowVideoId == null || rowVideoId !in hiddenSongIds
+                    }
+                }
+                val baseRows = when {
+                    loadedFilter != selectedFilter -> emptyList()
+                    showingSongs -> songRows
+                    else -> mixedRows
+                }
+                val rows = if (showSuggestions && suggestionDirectItems.isNotEmpty() && baseRows.isEmpty()) {
+                    suggestionDirectItems
+                } else {
+                    baseRows
+                }
+                val hasSuggestions = showSuggestions && suggestions.isNotEmpty()
 
+                if (rows.isEmpty() && !hasSuggestions && !searchFailedOffline &&
+                    (isLoading || loadedFilter != selectedFilter)
+                ) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = accentColor)
+                    }
+                } else if (rows.isEmpty() && !hasSuggestions && searchFailedOffline) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        OfflineSearchState(onRetry = retrySearch)
+                    }
+                } else if (rows.isEmpty() && !hasSuggestions && searchServiceError != null) {
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        Text(searchServiceError.orEmpty(), color = Color.Gray)
+                        TextButton(onClick = retrySearch) { Text("Reintentar", color = accentColor) }
+                    }
+                } else if (rows.isEmpty() && !hasSuggestions) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No se encontraron resultados para \"$searchQuery\"",
+                            color = Color.Gray,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
                     LazyColumn(
                         contentPadding = PaddingValues(bottom = 140.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        item(key = "top_result_card") {
-                            Text(
-                                text = "Mejor resultado",
-                                color = Color.White,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 10.dp)
-                            )
-                            SpotifyTopSongResultCard(
-                                song = topSong,
-                                isFollowingArtist = followedNames.contains(topSong.artist.lowercase()),
-                                onPlayClick = { playSongWithSmartMix(topSong) },
-                                onGeneratePlaylistClick = { generatePlaylistFromSeed(topSong) },
-                                onToggleFollowArtist = {
-                                    coroutineScope.launch {
-                                        ArtistsStore.toggleFollow(
-                                            context,
-                                            FollowedArtist(
-                                                name = topSong.artist,
-                                                thumbnail = topSong.thumbnail,
-                                                followedAt = System.currentTimeMillis()
-                                            )
-                                        )
-                                    }
-                                },
-                                onArtistClick = { onArtistClick(topSong.artist) },
-                                onRemoveClick = { removeUnwantedSong(topSong) },
-                                onMoreClick = { songForOptionsSheet = topSong }
-                            )
-                        }
-
-                        if (fastListSongs.isNotEmpty()) {
-                            item(key = "songs_list_header") {
-                                Text(
-                                    text = "Canciones",
-                                    color = Color.White,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp)
-                                )
-                            }
-                            itemsIndexed(
-                                items = fastListSongs,
-                                key = { idx, s -> "fast_song_${idx}_${s.videoId}" }
-                            ) { _, song ->
-                                SpotifyFastSongRow(
-                                    song = song,
-                                    onClick = { playSongWithSmartMix(song) },
-                                    onGenerateMixClick = { generatePlaylistFromSeed(song) },
-                                    onAddToPlaylistClick = { songForPlaylistDialog = song },
-                                    onRemoveClick = { removeUnwantedSong(song) },
-                                    onMoreClick = { songForOptionsSheet = song }
-                                )
-                            }
-                        }
-
-                        if (remainingPairs.isNotEmpty()) {
-                            item(key = "more_songs_header") {
-                                Text(
-                                    text = "Más resultados relacionados",
-                                    color = Color.White,
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp)
-                                )
-                            }
-                            itemsIndexed(
-                                items = remainingPairs,
-                                key = { rIdx, _ -> "grid_pair_$rIdx" }
-                            ) { _, pair ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                ) {
-                                    pair.forEach { song ->
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            ResponsiveSongCard(
-                                                song = song,
-                                                isFollowingArtist = followedNames.contains(song.artist.lowercase()),
-                                                onClick = { playSongWithSmartMix(song) },
-                                                onToggleFollowArtist = {
-                                                    coroutineScope.launch {
-                                                        ArtistsStore.toggleFollow(
-                                                            context,
-                                                            FollowedArtist(
-                                                                name = song.artist,
-                                                                thumbnail = song.thumbnail,
-                                                                followedAt = System.currentTimeMillis()
-                                                            )
-                                                        )
-                                                    }
-                                                },
-                                                onArtistClick = { onArtistClick(song.artist) },
-                                                onRemoveClick = { removeUnwantedSong(song) },
-                                                onMoreClick = { songForOptionsSheet = song }
-                                            )
-                                        }
-                                    }
-                                    val missing = gridColumns - pair.size
-                                    repeat(missing) {
-                                        Spacer(modifier = Modifier.weight(1f))
-                                    }
+                        if (searchServiceError != null) {
+                            item {
+                                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(searchServiceError.orEmpty(), color = Color.Gray, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = retrySearch) { Text("Reintentar", color = accentColor) }
                                 }
                             }
+                        }
+                        if (hasSuggestions) {
+                            itemsIndexed(
+                                items = suggestions.take(5),
+                                key = { idx, s -> "suggestion_${idx}_$s" }
+                            ) { _, suggestion ->
+                                SearchSuggestionRow(
+                                    text = suggestion,
+                                    onClick = {
+                                        searchQuery = suggestion
+                                        showSuggestions = false
+                                        isSearchActive = true
+                                        focusManager.clearFocus()
+                                    },
+                                    onFillClick = { searchQuery = suggestion }
+                                )
+                            }
+                        }
+                        itemsIndexed(
+                            items = rows,
+                            key = { _, r -> "result_${r.kind}_${r.id}" }
+                        ) { _, row ->
+                            val rowSong = row.song
+                            SearchMixedRow(
+                                item = row,
+                                onClick = { handleMixedItemTap(row) },
+                                onMixClick = { if (rowSong != null) generatePlaylistFromSeed(rowSong) },
+                                onAddClick = { handleMixedItemAdd(row) },
+                                onMoreClick = { if (rowSong != null) songForOptionsSheet = rowSong }
+                            )
                         }
                     }
                 }
             }
         }
     }
-
-    // Hoja del Reconocedor Musical 100% interno (NUNCA abre el navegador ni YouTube Music externo)
-    if (showSoundRecognizerSheet) {
-        NuvoxSoundRecognizerSheet(
-            hiddenSongIds = hiddenSongIds,
-            onPlayDetectedSong = { song ->
-                showSoundRecognizerSheet = false
-                playSongWithSmartMix(song)
+    openedCollection?.let { collection ->
+        SearchCollectionSheet(
+            item = collection,
+            onPlayTrack = { tracks, index ->
+                openedCollection = null
+                if (tracks.isNotEmpty()) onSongClick(tracks, index)
             },
-            onRemoveSong = { song ->
-                removeUnwantedSong(song)
-            },
-            onApplySearchQuery = { recognizedQuery ->
-                showSoundRecognizerSheet = false
-                searchQuery = recognizedQuery
-                selectedFilter = SearchFilterTab.ALL
-                isSearchActive = true
-            },
-            onSystemSpeechFallback = {
-                showSoundRecognizerSheet = false
-                runCatching {
-                    speechRecognizerLauncher.launch(
-                        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            val voiceTag = if (AppSettings.voiceLanguageCode == "EN") "en-US" else "es-AR"
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, voiceTag)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, voiceTag)
-                            putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf(voiceTag))
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(
-                                RecognizerIntent.EXTRA_PROMPT,
-                                if (AppSettings.voiceLanguageCode == "EN") "Sing or say part of the lyrics"
-                                else "Cantá o decí parte de la letra"
-                            )
-                        }
-                    )
-                }.onFailure {
-                    Toast.makeText(
-                        context,
-                        "Este celular no tiene reconocimiento de voz instalado",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            },
-            onDismiss = { showSoundRecognizerSheet = false }
+            onDismiss = { openedCollection = null }
         )
     }
 
@@ -1420,594 +1585,6 @@ fun SearchScreen(
 
     songForPlaylistDialog?.let { song ->
         AddToPlaylistDialog(songs = listOf(song), onDismiss = { songForPlaylistDialog = null })
-    }
-}
-
-@SuppressLint("MissingPermission")
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NuvoxSoundRecognizerSheet(
-    hiddenSongIds: List<String>,
-    onPlayDetectedSong: (SearchResult) -> Unit,
-    onRemoveSong: (SearchResult) -> Unit,
-    onApplySearchQuery: (String) -> Unit,
-    onSystemSpeechFallback: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val accentColor = Color(AppSettings.accentColorHex)
-
-    var mode by remember { mutableStateOf(SoundRecognizerMode.AMBIENT) }
-    var language by remember { mutableStateOf(if (AppSettings.voiceLanguageCode == "EN") SoundLanguage.EN else SoundLanguage.ES) }
-    LaunchedEffect(language) { AppSettings.updateVoiceLanguageCode(language.name) }
-    var isListening by remember { mutableStateOf(true) }
-    var isSearchingMatches by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Escuchando...") }
-    var liveTranscript by remember { mutableStateOf("") }
-    var manualHint by remember { mutableStateOf("") }
-    var estimatedBpm by remember { mutableIntStateOf(0) }
-    var matchedSongs by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
-
-    val waveBars = remember { mutableStateListOf(0.25f, 0.45f, 0.7f, 0.35f, 0.85f, 0.55f, 0.4f, 0.75f, 0.3f) }
-
-    val visibleMatchedSongs = remember(matchedSongs, hiddenSongIds.size) {
-        matchedSongs.filter { it.videoId !in hiddenSongIds }
-    }
-
-    val runMatchQuery: (String) -> Unit = { rawQuery ->
-        val cleaned = rawQuery.trim()
-        if (cleaned.isNotBlank()) {
-            isListening = false
-            isSearchingMatches = true
-            statusText = "Buscando en Nuvox: \"$cleaned\"..."
-            coroutineScope.launch {
-                val found = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val plain = YTMusicApi.searchSongs(cleaned)
-                        val withLyrics = YTMusicApi.searchSongs("$cleaned ${language.lyricsWord}")
-                        (plain + withLyrics)
-                            .distinctBy { it.videoId }
-                            .filter { it.videoId !in hiddenSongIds }
-                            .take(6)
-                    }.getOrDefault(emptyList())
-                }
-                matchedSongs = found
-                isSearchingMatches = false
-                statusText = if (found.isNotEmpty()) {
-                    "¡Canción encontrada en Nuvox! Tocá para reproducir"
-                } else {
-                    "No encontramos esa letra exacta. Probá cantando otra frase o escribí una pista abajo."
-                }
-            }
-        }
-    }
-
-    // SpeechRecognizer 100% interno en Nuvox (sin abrir actividades ni navegadores externos)
-    DisposableEffect(isListening, mode, language) {
-        var speechRecognizer: SpeechRecognizer? = null
-        if (isListening && !SpeechRecognizer.isRecognitionAvailable(context)) {
-            isListening = false
-            statusText = "El reconocedor interno no está disponible. Abriendo el de voz del sistema..."
-            onSystemSpeechFallback()
-        }
-        if (isListening && SpeechRecognizer.isRecognitionAvailable(context)) {
-            runCatching {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {
-                            statusText = if (mode == SoundRecognizerMode.AMBIENT) {
-                                if (language == SoundLanguage.EN) "Listening for English lyrics..."
-                                else "Escuchando música o letra cercana..."
-                            } else {
-                                if (language == SoundLanguage.EN) "Sing or say part of the song in English..."
-                                else "Cantá, tarareá o decí una parte de la canción..."
-                            }
-                        }
-
-                        override fun onBeginningOfSpeech() {}
-
-                        override fun onRmsChanged(rmsdB: Float) {
-                            val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.15f, 1f)
-                            for (i in waveBars.indices) {
-                                val factor = ((i * 37 + System.currentTimeMillis() / 90) % 10) / 10f
-                                waveBars[i] = (normalized * 0.65f + factor * 0.35f).coerceIn(0.15f, 1f)
-                            }
-                        }
-
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-
-                        override fun onEndOfSpeech() {
-                            statusText = "Procesando..."
-                        }
-
-                        override fun onError(error: Int) {
-                            if (liveTranscript.isNotBlank()) {
-                                runMatchQuery(liveTranscript)
-                                return
-                            }
-                            isListening = false
-                            statusText = when (error) {
-                                SpeechRecognizer.ERROR_NO_MATCH,
-                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                                    "No se detectó letra clara. Acercá el celular o cantá más fuerte y tocá el círculo para reintentar."
-                                SpeechRecognizer.ERROR_NETWORK,
-                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-                                SpeechRecognizer.ERROR_SERVER ->
-                                    "Sin conexión con el reconocedor de voz de Google. Revisá internet y reintentá."
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
-                                    "El reconocedor de voz está ocupado. Esperá un segundo y reintentá."
-                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                                    "Falta el permiso de micrófono."
-                                SpeechRecognizer.ERROR_AUDIO ->
-                                    "No se pudo usar el micrófono. Cerrá otras apps que lo usen y reintentá."
-                                else ->
-                                    "No se pudo reconocer (código $error). Tocá el círculo para reintentar o escribí una pista."
-                            }
-                        }
-
-                        override fun onResults(results: Bundle?) {
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            val best = matches?.firstOrNull { it.isNotBlank() }.orEmpty()
-                            if (best.isNotBlank()) {
-                                liveTranscript = best
-                                runMatchQuery(best)
-                            } else {
-                                isListening = false
-                                statusText = "No se entendió nada. Tocá el círculo para reintentar."
-                            }
-                        }
-
-                        override fun onPartialResults(partialResults: Bundle?) {
-                            val partial = partialResults
-                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                ?.firstOrNull()
-                                .orEmpty()
-                            if (partial.isNotBlank()) {
-                                liveTranscript = partial
-                                statusText = "Procesando..."
-                            }
-                        }
-
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
-
-                    val recognizerIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.tag)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, language.tag)
-                        putExtra("android.speech.extra.EXTRA_ADDITIONAL_LANGUAGES", arrayOf(language.tag))
-                        putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
-                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
-                    }
-                    startListening(recognizerIntent)
-                }
-            }
-        }
-
-        onDispose {
-            runCatching {
-                speechRecognizer?.stopListening()
-                speechRecognizer?.destroy()
-            }
-        }
-    }
-
-    // Atajo de velocidad: si ya hay texto detectado y no cambia durante un instante,
-    // se busca de una vez en lugar de esperar a que el reconocedor cierre solo.
-    LaunchedEffect(liveTranscript, isListening) {
-        if (!isListening) return@LaunchedEffect
-        val words = liveTranscript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-        val minWords = if (language == SoundLanguage.EN) 6 else 8
-        if (words >= minWords) {
-            delay(if (words >= 11) 500L else 1300L)
-            runMatchQuery(liveTranscript)
-        }
-    }
-
-    val pulseTransition = rememberInfiniteTransition(label = "shazam_pulse")
-    val ringScale by pulseTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "ring_scale"
-    )
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF151515)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF242424))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SoundRecognizerMode.entries.forEach { item ->
-                    val selected = mode == item
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (selected) accentColor else Color.Transparent)
-                            .clickable {
-                                mode = item
-                                matchedSongs = emptyList()
-                                liveTranscript = ""
-                                isListening = true
-                            }
-                            .padding(vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = item.label,
-                            color = if (selected) Color.Black else Color.White,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Idioma de la canción:", color = Color(0xFFA7A7A7), fontSize = 12.sp)
-                SoundLanguage.entries.forEach { lang ->
-                    val selected = language == lang
-                    Text(
-                        text = lang.label,
-                        color = if (selected) Color.Black else Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (selected) accentColor else Color(0xFF242424))
-                            .clickable {
-                                language = lang
-                                matchedSongs = emptyList()
-                                liveTranscript = ""
-                                isListening = true
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(136.dp)
-            ) {
-                if (isListening) {
-                    Box(
-                        modifier = Modifier
-                            .size(132.dp)
-                            .scale(ringScale)
-                            .clip(CircleShape)
-                            .background(accentColor.copy(alpha = 0.16f))
-                            .border(2.dp, accentColor.copy(alpha = 0.45f), CircleShape)
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(96.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(accentColor, accentColor.copy(alpha = 0.75f))
-                            )
-                        )
-                        .clickable {
-                            if (isListening) {
-                                if (liveTranscript.isNotBlank()) {
-                                    runMatchQuery(liveTranscript)
-                                } else {
-                                    isListening = false
-                                    statusText = "Escucha en pausa. Tocá para volver a escuchar."
-                                }
-                            } else {
-                                matchedSongs = emptyList()
-                                liveTranscript = ""
-                                isListening = true
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Refresh,
-                        contentDescription = "Reconocer",
-                        tint = Color.Black,
-                        modifier = Modifier.size(44.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            if (isListening) {
-                Row(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    waveBars.forEach { level ->
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 3.dp)
-                                .width(6.dp)
-                                .fillMaxHeight(level.coerceIn(0.18f, 1f))
-                                .clip(RoundedCornerShape(50))
-                                .background(accentColor)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-
-            Text(
-                text = statusText,
-                color = Color.White,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
-                text = if (liveTranscript.isNotBlank()) {
-                    "Detectado: \"$liveTranscript\""
-                } else if (estimatedBpm > 0 && mode == SoundRecognizerMode.HUMMING) {
-                    "${mode.hint} • Pulso estimado: ~$estimatedBpm BPM"
-                } else {
-                    mode.hint
-                },
-                color = if (liveTranscript.isNotBlank()) accentColor else Color(0xFFA7A7A7),
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Buscador interno asistido: NUNCA abre navegador ni sale de Nuvox
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = manualHint,
-                    onValueChange = { manualHint = it },
-                    placeholder = {
-                        Text(
-                            text = if (language == SoundLanguage.EN) "Type a phrase or chorus in English..."
-                            else "Escribí una frase o coro que recuerdes...",
-                            color = Color.Gray,
-                            fontSize = 13.sp
-                        )
-                    },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = accentColor,
-                        unfocusedBorderColor = Color(0xFF333333),
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        cursorColor = accentColor
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                )
-
-                Button(
-                    onClick = {
-                        val queryToUse = manualHint.trim().ifBlank { liveTranscript.trim() }
-                        if (queryToUse.isNotBlank()) {
-                            runMatchQuery(queryToUse)
-                        } else {
-                            isListening = true
-                            statusText = "Escuchando... Cantá una frase o escribí una palabra clave."
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = accentColor,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("Buscar", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                }
-            }
-
-            if (isSearchingMatches || (isListening && liveTranscript.isNotBlank())) {
-                Spacer(modifier = Modifier.height(18.dp))
-                CircularProgressIndicator(color = accentColor, modifier = Modifier.size(32.dp))
-            }
-
-            if (visibleMatchedSongs.isNotEmpty()) {
-                val topMatch = visibleMatchedSongs.first()
-                Spacer(modifier = Modifier.height(18.dp))
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF202020))
-                        .border(1.dp, accentColor.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                        .clickable { onPlayDetectedSong(topMatch) }
-                        .padding(14.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AsyncImage(
-                            model = topMatch.thumbnail,
-                            contentDescription = topMatch.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.DarkGray)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "MEJOR COINCIDENCIA EN NUVOX",
-                                color = accentColor,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = topMatch.title,
-                                color = Color.White,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = topMatch.artist,
-                                color = Color(0xFFB3B3B3),
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = { onRemoveSong(topMatch) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Quitar canción",
-                                tint = Color.Gray
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { onPlayDetectedSong(topMatch) },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = accentColor,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reproducir en Nuvox", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                onApplySearchQuery("${topMatch.title} ${topMatch.artist}")
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(50),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF3E3E3E))
-                        ) {
-                            Text("Ver más resultados", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                if (visibleMatchedSongs.size > 1) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Otras coincidencias (tocá para reproducir en Nuvox):",
-                        color = Color(0xFFA7A7A7),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.align(Alignment.Start)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    visibleMatchedSongs.drop(1).take(3).forEach { alt ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onPlayDetectedSong(alt) }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = alt.thumbnail,
-                                contentDescription = alt.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color.DarkGray)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = alt.title,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = alt.artist,
-                                    color = Color.Gray,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(
-                                onClick = { onRemoveSong(alt) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Quitar esta canción",
-                                    tint = Color.Gray,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { onPlayDetectedSong(alt) },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Reproducir",
-                                    tint = accentColor
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -2141,7 +1718,7 @@ private fun LiveSessionsDiscoverySheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             AsyncImage(
-                                model = session.thumbnail,
+                                model = ytThumb(session.thumbnail, 56),
                                 contentDescription = session.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -2226,7 +1803,7 @@ private fun SpotifyTopSongResultCard(
             ) {
                 Box {
                     AsyncImage(
-                        model = song.thumbnail,
+                        model = ytThumb(song.thumbnail, 88),
                         contentDescription = song.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -2354,7 +1931,7 @@ private fun SpotifyFastSongRow(
     ) {
         Box {
             AsyncImage(
-                model = song.thumbnail,
+                model = ytThumb(song.thumbnail, 52),
                 contentDescription = song.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -2451,7 +2028,7 @@ private fun GeneratedMixPreviewSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 AsyncImage(
-                    model = preview.seedSong.thumbnail,
+                    model = ytThumb(preview.seedSong.thumbnail, 64),
                     contentDescription = preview.playlistName,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -2522,7 +2099,7 @@ private fun GeneratedMixPreviewSheet(
                             modifier = Modifier.width(26.dp)
                         )
                         AsyncImage(
-                            model = track.thumbnail,
+                            model = ytThumb(track.thumbnail, 44),
                             contentDescription = track.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -2692,7 +2269,7 @@ private fun SpotifyQuickBrowseTile(
         ) {
             if (coverUrl.isNotBlank()) {
                 AsyncImage(
-                    model = coverUrl,
+                    model = ytThumb(coverUrl, 18),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -2784,8 +2361,7 @@ fun NuvoxSearchBar(
     focusRequester: FocusRequester,
     onActiveChange: (Boolean) -> Unit,
     onBackClick: () -> Unit,
-    onMicClick: () -> Unit,
-    onAudioSearchClick: () -> Unit
+    onSearch: () -> Unit = {}
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -2829,20 +2405,7 @@ fun NuvoxSearchBar(
                         Icon(Icons.Rounded.Clear, contentDescription = "Limpiar", tint = Color.White)
                     }
                 }
-                IconButton(onClick = onMicClick) {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = "Micrófono",
-                        tint = if (isActive) Color.White else Color(0xFF535353)
-                    )
-                }
-                IconButton(onClick = onAudioSearchClick) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "Reconocer canción o tarareo",
-                        tint = if (isActive) accentColor else Color(0xFF15883E)
-                    )
-                }
+                GoogleSongSearchButton(tint = if (isActive) accentColor else Color(0xFF15883E))
             }
         },
         colors = TextFieldDefaults.colors(
@@ -2856,6 +2419,8 @@ fun NuvoxSearchBar(
         ),
         shape = RoundedCornerShape(8.dp),
         singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -2879,7 +2444,7 @@ fun RecentSearchItemRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsyncImage(
-            model = song.thumbnail,
+            model = ytThumb(song.thumbnail, 54),
             contentDescription = "Portada",
             contentScale = ContentScale.Crop,
             modifier = Modifier
@@ -2970,19 +2535,69 @@ fun MoodGenreGrid(
     }
 }
 
+/**
+ * Caché de portadas de Buscar (memoria + SharedPreferences, vence a los 3 días).
+ * Evita volver a pedir a la red la misma portada y permite mostrarla al instante al reabrir la app.
+ */
+internal object CoverCache {
+    private const val PREFS_NAME = "nuvox_cover_cache"
+    private const val TTL_MS = 3L * 24 * 60 * 60 * 1000
+    private val memory = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var prefs: android.content.SharedPreferences? = null
+
+    private fun prefs(context: android.content.Context): android.content.SharedPreferences =
+        prefs ?: context.applicationContext
+            .getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            .also { prefs = it }
+
+    /** null = no hay una portada vigente guardada. */
+    fun get(context: android.content.Context, key: String): String? {
+        memory[key]?.let { return it }
+        val raw = prefs(context).getString(key, null) ?: return null
+        val sep = raw.indexOf('|')
+        if (sep <= 0) return null
+        val savedAt = raw.substring(0, sep).toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - savedAt > TTL_MS) return null
+        val url = raw.substring(sep + 1)
+        if (url.isBlank()) return null
+        memory[key] = url
+        return url
+    }
+
+    fun put(context: android.content.Context, key: String, url: String) {
+        if (url.isBlank()) return
+        memory[key] = url
+        prefs(context).edit().putString(key, "${System.currentTimeMillis()}|$url").apply()
+    }
+
+    /** Máximo de pedidos de portada en simultáneo: no satura la red ni compite con las imágenes visibles. */
+    val fetchLimiter = kotlinx.coroutines.sync.Semaphore(4)
+}
+
 @Composable
 fun MoodGenreCard(category: MoodGenreCategory, onClick: () -> Unit) {
-    var thumbnail by remember(category.params) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val coverKey = "mood:" + category.params
+    // Arranca con la portada guardada (si hay): no parpadea al volver a entrar en pantalla ni al reabrir la app.
+    var thumbnail by remember(category.params) { mutableStateOf<String?>(CoverCache.get(context, coverKey)) }
     val cornerRadius = AppSettings.artworkCornerRadiusDp.dp
 
     LaunchedEffect(category.params) {
+        if (!thumbnail.isNullOrBlank()) return@LaunchedEffect
         try {
-            val loadedThumb = withContext(Dispatchers.IO) {
-                YTMusicApi.getMoodCategoryPlaylists(category.params)
-                    .firstOrNull { it.thumbnail.isNotBlank() }
-                    ?.thumbnail
+            val loadedThumb = CoverCache.fetchLimiter.withPermit {
+                withContext(Dispatchers.IO) {
+                    YTMusicApi.getMoodCategoryPlaylists(category.params)
+                        .firstOrNull { it.thumbnail.isNotBlank() }
+                        ?.thumbnail
+                }
             }
-            thumbnail = loadedThumb
+            if (!loadedThumb.isNullOrBlank()) {
+                CoverCache.put(context, coverKey, loadedThumb)
+                thumbnail = loadedThumb
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -3354,4 +2969,323 @@ private object SearchStateCache {
     var shows: List<PodcastResult> = emptyList()
     var episodes: List<SearchResult> = emptyList()
     var active: Boolean = false
+}
+
+// =============================================================================
+// BÚSQUEDA ESTILO SPOTIFY: filas mezcladas, sugerencias y hoja de álbum/playlist
+// =============================================================================
+
+private fun SearchResult.toMixedItem(): MixedSearchItem = MixedSearchItem(
+    kind = SearchKind.SONG,
+    id = videoId,
+    title = title,
+    subtitle = if (artist.isBlank()) "Canción" else "Canción • $artist",
+    thumbnail = thumbnail,
+    song = this
+)
+
+@Composable
+private fun SearchSuggestionRow(
+    text: String,
+    onClick: () -> Unit,
+    onFillClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = null,
+            tint = Color(0xFFB3B3B3),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        // Flecha ↖: pasa la sugerencia al cuadro de texto para seguir editándola.
+        IconButton(onClick = onFillClick, modifier = Modifier.size(40.dp)) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Usar sugerencia",
+                tint = Color(0xFFB3B3B3),
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(45f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchMixedRow(
+    item: MixedSearchItem,
+    onClick: () -> Unit,
+    onMixClick: () -> Unit,
+    onAddClick: () -> Unit,
+    onMoreClick: () -> Unit
+) {
+    val song = item.song
+    val nowPlaying = song != null && isNowPlaying(song.videoId)
+    val accentColor = Color(AppSettings.accentColorHex)
+    val cornerRadius = (AppSettings.artworkCornerRadiusDp / 2).coerceAtLeast(4).dp
+    val thumbShape = if (item.kind == SearchKind.ARTIST) CircleShape else RoundedCornerShape(cornerRadius)
+    val canAdd = song != null || item.kind == SearchKind.PLAYLIST || item.kind == SearchKind.ALBUM
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .nowPlayingBackground(nowPlaying)
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box {
+            AsyncImage(
+                model = ytThumb(item.thumbnail, 56),
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(thumbShape)
+                    .background(Color.DarkGray)
+            )
+            if (nowPlaying) NowPlayingCoverOverlay(cornerRadius)
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                color = if (nowPlaying) NowPlayingGreen else Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = item.subtitle,
+                color = Color(0xFFB3B3B3),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (item.metadataLine.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = item.metadataLine,
+                    color = Color(0xFF9E9E9E),
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (item.kind == SearchKind.SONG) {
+            IconButton(onClick = onMixClick, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "Crear playlist desde esta canción",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (canAdd) {
+            IconButton(onClick = onAddClick, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Guardar en playlist",
+                    tint = Color.LightGray,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        if (song != null) {
+            IconButton(onClick = onMoreClick, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Más opciones",
+                    tint = Color.Gray,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+/**
+ * Álbum o playlist abierto desde la búsqueda. Se usa solo si MainScreen no pasa `onPlaylistClick`
+ * (con ese callback se abre la pantalla real de detalle).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchCollectionSheet(
+    item: MixedSearchItem,
+    onPlayTrack: (List<SearchResult>, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val accentColor = Color(AppSettings.accentColorHex)
+    var details by remember(item.id) { mutableStateOf<AlbumOrPlaylistDetails?>(null) }
+    var failed by remember(item.id) { mutableStateOf(false) }
+
+    LaunchedEffect(item.id) {
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                YTMusicApi.getAlbumOrPlaylistDetails(item.id, item.subtitle.substringAfter(" • ", ""))
+            }
+            details = loaded
+            if (loaded.tracks.isEmpty()) failed = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+        }
+    }
+    val tracks = details?.tracks.orEmpty()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF161616)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AsyncImage(
+                    model = ytThumb(item.thumbnail, 64),
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.DarkGray)
+                )
+                Spacer(modifier = Modifier.width(14.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = item.subtitle,
+                        color = Color(0xFFB3B3B3),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Button(
+                    onClick = { onPlayTrack(tracks, 0) },
+                    enabled = tracks.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accentColor,
+                        contentColor = Color.Black
+                    ),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Reproducir", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (tracks.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                ) {
+                    itemsIndexed(
+                        items = tracks,
+                        key = { idx, t -> "collection_${idx}_${t.videoId}" }
+                    ) { idx, track ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayTrack(tracks, idx) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                color = Color.Gray,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.width(26.dp)
+                            )
+                            AsyncImage(
+                                model = ytThumb(track.thumbnail, 44),
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color.DarkGray)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = track.title,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = track.artist,
+                                    color = Color(0xFFB3B3B3),
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (failed) {
+                Text(
+                    text = "No se pudieron cargar las canciones de esta lista.",
+                    color = Color.Gray,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = accentColor)
+                }
+            }
+        }
+    }
 }

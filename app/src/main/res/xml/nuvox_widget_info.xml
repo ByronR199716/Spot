@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:initialLayout="@layout/nuvox_app_widget"
     android:minWidth="250dp"
-    android:minHeight="64dp"
-    android:previewImage="@mipmap/ic_launcher"
-    android:resizeMode="horizontal|vertical"
-    android:updatePeriodMillis="1800000"
+    android:minHeight="70dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="1"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/nuvox_app_widget"
+    android:resizeMode="horizontal"
     android:widgetCategory="home_screen" />

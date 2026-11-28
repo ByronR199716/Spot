@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.marco.nuvox.data.RecentsStore
 import com.marco.nuvox.data.SearchResult
+import com.marco.nuvox.data.songArtworkUri
 
 /**
  * Historial de reproducción local: lo que guarda RecentsStore (el mismo que
@@ -65,7 +66,7 @@ fun HistoryScreen(
                 title = recent.title,
                 artist = recent.artist,
                 duration = 0,
-                thumbnail = recent.thumbnail,
+                thumbnail = songArtworkUri(context, recent.videoId, recent.thumbnail)?.toString().orEmpty(),
                 views = "",
                 durationText = "",
                 publishedTime = ""

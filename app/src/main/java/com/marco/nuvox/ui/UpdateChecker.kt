@@ -105,11 +105,32 @@ object UpdateChecker {
 
     fun openRelease(context: Context, info: UpdateInfo) {
         val target = info.apkUrl ?: info.releaseUrl
+        // Solo abrir enlaces https de GitHub: si el JSON de la release viniera
+        // manipulado, no se debe lanzar un ACTION_VIEW a cualquier host (S-13).
+        if (!isTrustedReleaseUrl(target)) return
         runCatching {
             context.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }
+    }
+
+    private val TRUSTED_RELEASE_HOSTS = listOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+
+    private fun isTrustedReleaseUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return runCatching {
+            val uri = Uri.parse(url)
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            val host = uri.host?.lowercase() ?: return false
+            TRUSTED_RELEASE_HOSTS.any { trusted ->
+                host == trusted || host.endsWith(".$trusted")
+            }
+        }.getOrDefault(false)
     }
 
     /**

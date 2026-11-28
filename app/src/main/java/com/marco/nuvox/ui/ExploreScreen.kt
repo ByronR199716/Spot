@@ -193,7 +193,7 @@ fun ExploreScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(reloadCounter) {
+    LaunchedEffect(reloadCounter, AppSettings.catalogCountry) {
         isLoadingFeed = true
         try {
             feed = YTMusicApi.getExploreFeedCached(forceRefresh = reloadCounter > 0)

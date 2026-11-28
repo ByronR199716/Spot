@@ -133,15 +133,18 @@ object RecentsStore {
         dsForProfile(context, activeProfile.value).edit { prefs ->
             prefs.remove(RECENTS_KEY)
         }
+        SearchRecentsStore.clearProfile(context, activeProfile.value)
     }
 
     /** Vacía el historial del modo invitado (se llama al entrar y al salir del modo). */
     suspend fun clearGuestRecents(context: Any) {
         dsFor(context, null).edit { prefs -> prefs.remove(RECENTS_KEY) }
+        SearchRecentsStore.clearProfile(context, ProfileKey(null))
     }
 
     /** Borra el historial de una cuenta que se elimina de la app. */
     suspend fun clearAccountRecents(context: Any, accountId: String) {
         dsFor(context, accountId).edit { prefs -> prefs.remove(RECENTS_KEY) }
+        SearchRecentsStore.clearProfile(context, ProfileKey(accountId))
     }
 }

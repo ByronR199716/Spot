@@ -1,4 +1,4 @@
-﻿package com.marco.nuvox.data
+package com.marco.nuvox.data
 
 import android.content.Context
 import android.content.ContextWrapper
@@ -44,7 +44,7 @@ object AppSettings {
     }
 
     enum class StreamingQuality(val label: String) {
-        HIGH("Alta (256 kbps)"),
+        HIGH("Alta (máxima disponible)"),
         NORMAL("Normal (128 kbps)"),
         DATA_SAVER("Ahorro de datos (64 kbps)")
     }
@@ -70,7 +70,6 @@ object AppSettings {
     private const val K_ACCENT_COLOR_HEX = "accent_color_hex"
     private const val K_PURE_BLACK_AMOLED = "pure_black_amoled"
     private const val K_SPONSORBLOCK_ENABLED = "sponsorblock_enabled"
-    private const val K_VOICE_LANGUAGE = "voice_language"
     private const val K_ONBOARDING_COMPLETED = "onboarding_completed_v1"
 
     // Nuevas claves de apariencia, reproductor, letras, audio y privacidad
@@ -90,6 +89,8 @@ object AppSettings {
     private const val K_ACCOUNTS_JSON = "accounts_list_json"
     private const val K_ACTIVE_ACCOUNT_ID = "active_account_id"
     private const val K_SNAPSHOT_PREFIX = "session_snapshot_"
+    private const val K_PENDING_NEW_ACCOUNT = "pending_new_account"
+    private const val K_PREVIOUS_ACTIVE_ACCOUNT = "previous_active_account_id"
 
     private val ACCOUNT_COLORS = listOf(
         0xFF1ED760L,
@@ -190,9 +191,6 @@ object AppSettings {
     var sponsorBlockEnabled by mutableStateOf(true)
         private set
 
-    var voiceLanguageCode by mutableStateOf("ES")
-        private set
-
     var dynamicArtworkColor by mutableStateOf(true)
         private set
 
@@ -202,7 +200,7 @@ object AppSettings {
     var gridColumnsMode by mutableIntStateOf(2)
         private set
 
-    var keepScreenOnLyrics by mutableStateOf(true)
+    var keepScreenOnLyrics by mutableStateOf(false)
         private set
 
     var lyricsFontSizeSp by mutableIntStateOf(22)
@@ -244,6 +242,9 @@ object AppSettings {
     var hasPendingNewAccount by mutableStateOf(false)
         private set
 
+    /** Cuenta que estaba activa antes de tocar "Agregar cuenta". */
+    private var previousActiveAccountId: String? = null
+
     val activeAccount: GoogleAccountProfile?
         get() = googleAccounts.firstOrNull { it.id == activeAccountId }
 
@@ -282,17 +283,17 @@ object AppSettings {
                 p.getString(K_PLAYER_LAYOUT_STYLE, null) ?: PlayerLayoutStyle.CLASSIC.name
             )
         }.getOrDefault(PlayerLayoutStyle.CLASSIC)
-        catalogCountry = p.getString(K_CATALOG_COUNTRY, "AR") ?: "AR"
+        catalogCountry = catalogCountryCode(p.getString(K_CATALOG_COUNTRY, "AR").orEmpty())
+        YTMusicApi.updateCatalogCountry(catalogCountry)
         accentColorHex = p.getLong(K_ACCENT_COLOR_HEX, 0xFF1ED760L)
         pureBlackAmoled = p.getBoolean(K_PURE_BLACK_AMOLED, false)
         sponsorBlockEnabled = p.getBoolean(K_SPONSORBLOCK_ENABLED, true)
-        voiceLanguageCode = p.getString(K_VOICE_LANGUAGE, "ES") ?: "ES"
         hasCompletedOnboarding = p.getBoolean(K_ONBOARDING_COMPLETED, false)
 
         dynamicArtworkColor = p.getBoolean(K_DYNAMIC_ARTWORK_COLOR, true)
         artworkCornerRadiusDp = p.getInt(K_ARTWORK_CORNER_RADIUS, 12)
         gridColumnsMode = p.getInt(K_GRID_COLUMNS_MODE, 2).coerceIn(2, 3)
-        keepScreenOnLyrics = p.getBoolean(K_KEEP_SCREEN_ON_LYRICS, true)
+        keepScreenOnLyrics = p.getBoolean(K_KEEP_SCREEN_ON_LYRICS, false)
         lyricsFontSizeSp = p.getInt(K_LYRICS_FONT_SIZE, 22).coerceIn(16, 32)
         lyricsCentered = p.getBoolean(K_LYRICS_CENTERED, false)
         defaultLyricsOffsetMs = p.getLong(K_DEFAULT_LYRICS_OFFSET, 0L)
@@ -346,9 +347,10 @@ object AppSettings {
     }
 
     fun updateCatalogCountry(countryCode: String) {
-        val clean = countryCode.uppercase().trim().ifBlank { "AR" }
+        val clean = catalogCountryCode(countryCode)
         if (catalogCountry == clean) return
         catalogCountry = clean
+        YTMusicApi.updateCatalogCountry(clean)
         prefs?.edit()?.putString(K_CATALOG_COUNTRY, clean)?.apply()
         notifyChanged()
     }
@@ -371,13 +373,6 @@ object AppSettings {
         if (sponsorBlockEnabled == value) return
         sponsorBlockEnabled = value
         prefs?.edit()?.putBoolean(K_SPONSORBLOCK_ENABLED, value)?.apply()
-        notifyChanged()
-    }
-
-    fun updateVoiceLanguageCode(code: String) {
-        if (voiceLanguageCode == code) return
-        voiceLanguageCode = code
-        prefs?.edit()?.putString(K_VOICE_LANGUAGE, code)?.apply()
         notifyChanged()
     }
 
@@ -487,33 +482,33 @@ object AppSettings {
     fun syncAccountsState(context: Context) {
         val loggedIn = YTMusicApi.isLoggedIn()
         if (loggedIn) {
-            if (googleAccounts.isEmpty()) {
-                val photo = YTMusicApi.getProfilePhotoUrl().orEmpty()
-                val defaultProfile = GoogleAccountProfile(
-                    id = "acc_${System.currentTimeMillis()}",
-                    name = "Cuenta Principal",
-                    email = "Sesión de Google vinculada",
-                    colorHex = ACCOUNT_COLORS[0],
-                    photoUrl = photo
-                )
-                googleAccounts = listOf(defaultProfile)
-                activeAccountId = defaultProfile.id
-                saveAccountsToPrefs()
-                saveSessionSnapshot(context, defaultProfile.id)
-            } else if (activeAccountId == null) {
-                val first = googleAccounts.first()
-                activeAccountId = first.id
-                saveAccountsToPrefs()
-                if (!hasSnapshot(first.id)) {
-                    saveSessionSnapshot(context, first.id)
-                }
-            } else {
-                val activeId = activeAccountId!!
-                if (!hasSnapshot(activeId)) {
-                    saveSessionSnapshot(context, activeId)
-                }
+            if (hasPendingNewAccount) {
+                // El login terminó (la cookie ya está guardada) pero la app se
+                // cerró antes de registrar la cuenta. onLoginDetected() es el
+                // único punto de creación.
+                onLoginDetected(context)
+                return
             }
-        } else if (!hasPendingNewAccount) {
+
+            val activeId = activeAccountId
+            if (activeId == null || googleAccounts.none { it.id == activeId }) {
+                // Hay sesión de Google pero ninguna cuenta activa válida: la
+                // registra onLoginDetected() (punto único de creación).
+                onLoginDetected(context)
+            } else if (!hasSnapshot(activeId)) {
+                saveSessionSnapshot(context, activeId)
+            }
+        } else if (hasPendingNewAccount) {
+            // Quedó un alta pendiente (se cerró la app en medio del login).
+            // Si la sesión nueva sobrevivió, se registra; si no, se cancela y
+            // se vuelve a la cuenta que estaba activa antes.
+            runCatching { YTMusicApi.restoreSession(context.applicationContext) }
+            if (YTMusicApi.isLoggedIn()) {
+                onLoginDetected(context)
+            } else {
+                cancelPendingAddAccount(context)
+            }
+        } else {
             val currentId = activeAccountId
             if (currentId != null && hasSnapshot(currentId)) {
                 val restored = restoreSessionSnapshot(context, currentId)
@@ -528,19 +523,78 @@ object AppSettings {
         }
     }
 
+    /**
+     * Persiste si hay un alta de cuenta en curso y cuál era la cuenta activa
+     * antes de empezarla. Se guarda en disco para poder recuperar el estado
+     * después de que Android mate el proceso durante el login.
+     */
+    private fun persistPendingAddState(pending: Boolean, previousId: String?) {
+        hasPendingNewAccount = pending
+        previousActiveAccountId = if (pending) previousId else null
+        accountPrefs?.edit()
+            ?.putBoolean(K_PENDING_NEW_ACCOUNT, pending)
+            ?.putString(K_PREVIOUS_ACTIVE_ACCOUNT, if (pending) previousId else null)
+            ?.commit()
+    }
+
     fun prepareForAddAccount(context: Context) {
-        activeAccountId?.let { currentId ->
+        val previousId = activeAccountId
+        previousId?.let { currentId ->
             if (YTMusicApi.isLoggedIn()) {
                 saveSessionSnapshot(context, currentId)
             }
         }
-        hasPendingNewAccount = true
-        activeAccountId = null
-        saveAccountsToPrefs()
 
+        // Cerrar la sesión ANTES de marcar el alta como pendiente: si el proceso
+        // muere justo después, la próxima apertura no confunde la sesión vieja
+        // con una cuenta nueva ni duplica la cuenta anterior.
         runCatching { YTMusicApi.logout(context) }
         clearWebViewCookies()
+
+        persistPendingAddState(pending = true, previousId = previousId)
+        activeAccountId = null
+        saveAccountsToPrefs()
         notifyChanged()
+    }
+
+    /**
+     * Se llama al cerrar la pantalla de login sin haber completado el alta.
+     * Si el login sí terminó, registra la cuenta nueva; si no, descarta el
+     * estado pendiente y restaura la cuenta que estaba activa antes.
+     */
+    fun cancelPendingAddAccount(context: Context) {
+        if (!hasPendingNewAccount) return
+
+        if (YTMusicApi.isLoggedIn()) {
+            onLoginDetected(context)
+            return
+        }
+
+        val previousId = previousActiveAccountId
+        persistPendingAddState(pending = false, previousId = null)
+        activeAccountId = null
+        saveAccountsToPrefs()
+        runCatching { YTMusicApi.logout(context) }
+        clearWebViewCookies()
+
+        if (previousId != null && googleAccounts.any { it.id == previousId }) {
+            switchToAccount(context, previousId)
+        } else {
+            notifyChanged()
+        }
+    }
+
+    /**
+     * Nombre para una cuenta nueva. La primera es "Cuenta Principal" y las
+     * siguientes "Cuenta 2", "Cuenta 3"... sin repetir nombres ya usados
+     * (antes, al borrar cuentas, se volvía a generar "Cuenta 2").
+     */
+    private fun nextAccountName(): String {
+        if (googleAccounts.isEmpty()) return "Cuenta Principal"
+        val used = googleAccounts.map { it.name }.toSet()
+        var n = 2
+        while (used.contains("Cuenta $n")) n++
+        return "Cuenta $n"
     }
 
     fun onLoginDetected(context: Context): GoogleAccountProfile? {
@@ -548,14 +602,11 @@ object AppSettings {
 
         val currentPhoto = YTMusicApi.getProfilePhotoUrl().orEmpty()
         if (hasPendingNewAccount || activeAccountId == null || googleAccounts.isEmpty()) {
-            hasPendingNewAccount = false
-            val nextNumber = googleAccounts.size + 1
-            val color = ACCOUNT_COLORS[(nextNumber - 1) % ACCOUNT_COLORS.size]
             val newProfile = GoogleAccountProfile(
                 id = "acc_${System.currentTimeMillis()}",
-                name = if (nextNumber == 1) "Cuenta Principal" else "Cuenta $nextNumber",
+                name = nextAccountName(),
                 email = "Tocá el lápiz para agregar tu correo o alias",
-                colorHex = color,
+                colorHex = ACCOUNT_COLORS[googleAccounts.size % ACCOUNT_COLORS.size],
                 photoUrl = currentPhoto
             )
             googleAccounts = googleAccounts + newProfile
@@ -563,6 +614,11 @@ object AppSettings {
             activeAccountId = newProfile.id
             saveAccountsToPrefs()
             saveSessionSnapshot(context, newProfile.id)
+            // Se limpia el estado pendiente al final: si el proceso muere antes,
+            // el próximo arranque ve la sesión y vuelve a registrar la cuenta
+            // (saveAccountsToPrefs ya dejó activeAccountId, así que load() lo
+            // repara sin duplicar).
+            persistPendingAddState(pending = false, previousId = null)
             notifyChanged()
             return newProfile
         } else {
@@ -602,13 +658,14 @@ object AppSettings {
             saveSessionSnapshot(context, currentId)
         }
 
-        hasPendingNewAccount = false
+        persistPendingAddState(pending = false, previousId = null)
 
         runCatching { YTMusicApi.logout(context) }
         clearWebViewCookies()
 
         val restored = restoreSessionSnapshot(context, target.id)
-        if (restored) {
+        val ok = restored && YTMusicApi.isLoggedIn()
+        if (ok) {
             clearGuestRecentsAsync(context)
             activeAccountId = target.id
             if (target.photoUrl.isNotBlank()) {
@@ -616,8 +673,17 @@ object AppSettings {
             }
             saveAccountsToPrefs()
             notifyChanged()
+        } else {
+            // No dejar un activeAccountId apuntando a una cuenta cuya sesión
+            // no se pudo restaurar: en el próximo arranque intentaría restaurar
+            // una sesión vieja o mostraría la cuenta equivocada.
+            activeAccountId = null
+            saveAccountsToPrefs()
+            runCatching { YTMusicApi.logout(context) }
+            clearWebViewCookies()
+            notifyChanged()
         }
-        return restored && YTMusicApi.isLoggedIn()
+        return ok
     }
 
     fun switchToGuestMode(context: Context) {
@@ -626,7 +692,7 @@ object AppSettings {
                 saveSessionSnapshot(context, currentId)
             }
         }
-        hasPendingNewAccount = false
+        persistPendingAddState(pending = false, previousId = null)
         clearGuestRecentsAsync(context)
         activeAccountId = null
         saveAccountsToPrefs()
@@ -651,8 +717,21 @@ object AppSettings {
 
     fun removeAccount(context: Context, accountId: String) {
         val wasActive = (activeAccountId == accountId)
+
+        // Importante: cortar la referencia ANTES de cambiar de cuenta. Si no,
+        // switchToAccount() guardaba un snapshot de la cuenta que se estaba
+        // borrando (y ese snapshot podía resucitar la sesión más adelante).
+        if (wasActive) {
+            activeAccountId = null
+        }
         googleAccounts = googleAccounts.filterNot { it.id == accountId }
-        accountPrefs?.edit()?.remove(K_SNAPSHOT_PREFIX + accountId)?.apply()
+        // Una sola escritura síncrona: lista + borrado del snapshot. Si el
+        // proceso muere a mitad, no queda una cuenta sin sesión ni un snapshot
+        // huérfano capaz de resucitar la cuenta borrada.
+        saveAccountsToPrefs(
+            synchronous = true,
+            removeKeys = listOf(K_SNAPSHOT_PREFIX + accountId)
+        )
         val appCtx = context.applicationContext
         ioScope.launch { runCatching { RecentsStore.clearAccountRecents(appCtx, accountId) } }
 
@@ -661,13 +740,9 @@ object AppSettings {
             if (nextAccount != null) {
                 switchToAccount(context, nextAccount.id)
             } else {
-                activeAccountId = null
-                saveAccountsToPrefs()
                 runCatching { YTMusicApi.logout(context) }
                 clearWebViewCookies()
             }
-        } else {
-            saveAccountsToPrefs()
         }
         notifyChanged()
     }
@@ -677,28 +752,17 @@ object AppSettings {
         return !raw.isNullOrBlank()
     }
 
-    private fun discoverSessionPrefNames(context: Context): Set<String> {
+    /**
+     * Solo se respaldan preferencias de sesión (cookies, cuenta activa y las que
+     * YTMusicApi pida expresamente a través de [SessionTrackingContext]).
+     * Antes se recorrían TODOS los shared_prefs, lo que metía ajustes de UI,
+     * widget y caché dentro del snapshot y hacía que restore() borrara datos
+     * ajenos a la cuenta. Ver hallazgo S-07.
+     */
+    private fun discoverSessionPrefNames(): Set<String> {
         val names = LinkedHashSet<String>()
         names.add(YTMusicApi.PREFS_NAME)
         names.addAll(trackedSessionPrefNames)
-
-        runCatching {
-            val dir = File(context.applicationContext.applicationInfo.dataDir, "shared_prefs")
-            dir.listFiles()?.forEach { file ->
-                if (file.extension == "xml") {
-                    val baseName = file.nameWithoutExtension
-                    val isExcluded = baseName == PREFS ||
-                            baseName == ACCOUNTS_PREFS ||
-                            baseName.startsWith("WebView") ||
-                            baseName.startsWith("org.chromium") ||
-                            baseName.startsWith("com.google.android.gms") ||
-                            baseName.contains("episode_progress", ignoreCase = true)
-                    if (!isExcluded) {
-                        names.add(baseName)
-                    }
-                }
-            }
-        }
         return names
     }
 
@@ -706,7 +770,7 @@ object AppSettings {
         val root = JSONObject()
 
         val prefsObj = JSONObject()
-        val prefNames = discoverSessionPrefNames(context)
+        val prefNames = discoverSessionPrefNames()
         prefNames.forEach { prefName ->
             val sp = context.applicationContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
             val all = sp.all
@@ -783,7 +847,7 @@ object AppSettings {
         }
         root.put("api_fields", apiFieldsObj)
 
-        val encryptedSnapshot = AppSecurity.encrypt(root.toString()) ?: root.toString()
+        val encryptedSnapshot = AppSecurity.encrypt(root.toString()) ?: return
         accountPrefs?.edit()?.putString(K_SNAPSHOT_PREFIX + accountId, encryptedSnapshot)?.apply()
     }
 
@@ -810,7 +874,7 @@ object AppSettings {
                             when (item.optString("type")) {
                                 "string" -> {
                                     val plain = item.optString("value")
-                                    editor.putString(k, AppSecurity.encrypt(plain) ?: plain)
+                                    AppSecurity.encrypt(plain)?.let { editor.putString(k, it) }
                                 }
                                 "bool" -> editor.putBoolean(k, item.optBoolean("value"))
                                 "int" -> editor.putInt(k, item.optInt("value"))
@@ -852,7 +916,13 @@ object AppSettings {
                     savedWebViewCookie.split(";").forEach { part ->
                         val trimmed = part.trim()
                         if (trimmed.isNotBlank()) {
-                            cm.setCookie("https://music.youtube.com", trimmed)
+                            // getCookie() devuelve solo "name=value": al reponerlas hay que
+                            // volver a marcar Secure/HttpOnly/SameSite o quedan más débiles
+                            // que las originales (hallazgo S-06).
+                            cm.setCookie(
+                                "https://music.youtube.com",
+                                "$trimmed; Path=/; Secure; HttpOnly; SameSite=Lax"
+                            )
                         }
                     }
                     cm.flush()
@@ -868,14 +938,39 @@ object AppSettings {
     private fun clearWebViewCookies() {
         runCatching {
             val cookieManager = CookieManager.getInstance()
-            cookieManager.removeAllCookies(null)
-            cookieManager.flush()
+            // removeAllCookies es asíncrono: hay que esperar el callback antes de
+            // flush() o la limpieza puede quedar solo en memoria (hallazgo S-20).
+            cookieManager.removeAllCookies { cookieManager.flush() }
         }
     }
 
     private fun loadAccountsFromPrefs() {
         val p = accountPrefs ?: return
         activeAccountId = p.getString(K_ACTIVE_ACCOUNT_ID, null)
+
+        val storedPending = p.getBoolean(K_PENDING_NEW_ACCOUNT, false)
+        val storedPrevious = p.getString(K_PREVIOUS_ACTIVE_ACCOUNT, null)
+        var pending = storedPending
+        var previous = storedPrevious
+
+        // Estado inconsistente: la app murió entre marcar el alta pendiente y
+        // guardar activeAccountId = null. Como todavía hay una cuenta activa,
+        // se descarta el alta y se restaura esa cuenta.
+        if (pending && activeAccountId != null) {
+            pending = false
+            previous = null
+        }
+        if (!pending) previous = null
+
+        hasPendingNewAccount = pending
+        previousActiveAccountId = previous
+        if (pending != storedPending || previous != storedPrevious) {
+            p.edit()
+                .putBoolean(K_PENDING_NEW_ACCOUNT, pending)
+                .putString(K_PREVIOUS_ACTIVE_ACCOUNT, previous)
+                .commit()
+        }
+
         val rawStored = p.getString(K_ACCOUNTS_JSON, null)
         val raw = AppSecurity.decrypt(rawStored)
         if (raw.isNullOrBlank()) {
@@ -902,7 +997,10 @@ object AppSettings {
         googleAccounts = list
     }
 
-    private fun saveAccountsToPrefs() {
+    private fun saveAccountsToPrefs(
+        synchronous: Boolean = false,
+        removeKeys: List<String> = emptyList()
+    ) {
         publishActiveProfile()
         val p = accountPrefs ?: return
         val arr = JSONArray()
@@ -917,11 +1015,12 @@ object AppSettings {
             }
             arr.put(obj)
         }
-        val encryptedList = AppSecurity.encrypt(arr.toString()) ?: arr.toString()
-        p.edit()
+        val encryptedList = AppSecurity.encrypt(arr.toString()) ?: return
+        val editor = p.edit()
             .putString(K_ACCOUNTS_JSON, encryptedList)
             .putString(K_ACTIVE_ACCOUNT_ID, activeAccountId)
-            .apply()
+        removeKeys.forEach { editor.remove(it) }
+        if (synchronous) editor.commit() else editor.apply()
     }
 
     fun updateVideoOpenMode(value: VideoOpenMode) {
@@ -1048,3 +1147,4 @@ fun formatBytes(bytes: Long): String {
     if (mb < 1024) return "%.1f MB".format(mb)
     return "%.2f GB".format(mb / 1024.0)
 }
+

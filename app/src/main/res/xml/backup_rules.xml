@@ -1,18 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    Reglas de backup de Nuvox (API 31+).
-    Se excluye el DataStore completo porque contiene las cookies de sesión
-    cifradas con Android Keystore — la clave NO viaja en el backup, pero
-    reducir la superficie de ataque es siempre mejor.
-    Ver: https://developer.android.com/guide/topics/data/autobackup
--->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- DataStore: cookies de sesión y preferencias de usuario cifradas -->
+        <exclude domain="sharedpref" path="nuvox_session.xml"/>
+        <exclude domain="sharedpref" path="nuvox_accounts_store.xml"/>
+        <exclude domain="root" path="app_webview/"/>
         <exclude domain="file" path="datastore/"/>
     </cloud-backup>
     <device-transfer>
-        <!-- Igual para transferencias dispositivo-a-dispositivo -->
+        <exclude domain="sharedpref" path="nuvox_session.xml"/>
+        <exclude domain="sharedpref" path="nuvox_accounts_store.xml"/>
+        <exclude domain="root" path="app_webview/"/>
         <exclude domain="file" path="datastore/"/>
     </device-transfer>
 </data-extraction-rules>

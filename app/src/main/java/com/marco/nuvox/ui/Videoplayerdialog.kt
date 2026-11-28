@@ -136,11 +136,16 @@ private enum class SettingsSubMenu {
     DOWNLOAD
 }
 
-private data class SponsorSegment(
+internal data class SponsorSegment(
     val startMs: Long,
     val endMs: Long,
     val category: String
-)
+) {
+    fun contains(positionMs: Long): Boolean = positionMs in startMs..(endMs - 400L)
+
+    fun skipTarget(positionMs: Long, enabled: Boolean, playing: Boolean): Long? =
+        endMs.takeIf { enabled && playing && contains(positionMs) }
+}
 
 private suspend fun fetchSponsorBlockSegments(videoId: String): List<SponsorSegment> =
     withContext(Dispatchers.IO) {
@@ -340,7 +345,6 @@ fun VideoPlayerDialog(
     onQueueItemClick: (Int) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val view = LocalView.current
     val activity = context as? Activity
     val coroutineScope = rememberCoroutineScope()
 
@@ -393,7 +397,7 @@ fun VideoPlayerDialog(
 
     // SponsorBlock
     var sponsorSegments by remember(video.videoId) { mutableStateOf<List<SponsorSegment>>(emptyList()) }
-    var autoSkipSegments by remember { mutableStateOf(true) }
+    val autoSkipSegments = AppSettings.sponsorBlockEnabled
     var activeSegment by remember { mutableStateOf<SponsorSegment?>(null) }
 
     // HUD de gestos (doble tap -10s/+10s, brillo y volumen)
@@ -446,11 +450,6 @@ fun VideoPlayerDialog(
     val swipeThresholdPx = with(density) { 80.dp.toPx() }
     var horizontalDragAccum by remember { mutableFloatStateOf(0f) }
 
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
-
     DisposableEffect(player) {
         val unbindSettings = bindPlayerSettings(player)
         var triedProgressiveFallback = false
@@ -498,8 +497,10 @@ fun VideoPlayerDialog(
         }
     }
 
-    LaunchedEffect(video.videoId) {
-        sponsorSegments = fetchSponsorBlockSegments(video.videoId)
+    LaunchedEffect(video.videoId, autoSkipSegments) {
+        if (autoSkipSegments && sponsorSegments.isEmpty()) {
+            sponsorSegments = fetchSponsorBlockSegments(video.videoId)
+        }
     }
 
     LaunchedEffect(video.videoId, reloadTrigger) {
@@ -559,11 +560,12 @@ fun VideoPlayerDialog(
                 val d = player.duration
                 if (d > 0) durationMs = d
 
-                val currentSeg = sponsorSegments.firstOrNull { pos in it.startMs..(it.endMs - 400L) }
+                val currentSeg = sponsorSegments.firstOrNull { it.contains(pos) }
                 activeSegment = currentSeg
-                if (currentSeg != null && autoSkipSegments && player.isPlaying) {
-                    player.seekTo(currentSeg.endMs)
-                    positionMs = currentSeg.endMs
+                val skipTo = currentSeg?.skipTarget(pos, autoSkipSegments, player.isPlaying)
+                if (currentSeg != null && skipTo != null) {
+                    player.seekTo(skipTo)
+                    positionMs = skipTo
                     val label = when (currentSeg.category) {
                         "music_offtopic" -> "Sección sin música omitida"
                         "sponsor" -> "Patrocinador omitido"
@@ -593,6 +595,11 @@ fun VideoPlayerDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = false }
+        }
         DialogImmersiveMode(immersive = isLandscape)
 
         Box(
@@ -890,10 +897,10 @@ fun VideoPlayerDialog(
                     // Escudo SponsorBlock
                     IconButton(
                         onClick = {
-                            autoSkipSegments = !autoSkipSegments
+                            AppSettings.updateSponsorBlockEnabled(!autoSkipSegments)
                             Toast.makeText(
                                 context,
-                                if (autoSkipSegments) "SponsorBlock activado" else "SponsorBlock desactivado",
+                                if (AppSettings.sponsorBlockEnabled) "SponsorBlock activado" else "SponsorBlock desactivado",
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
@@ -1262,7 +1269,7 @@ fun VideoPlayerDialog(
                                     icon = Icons.Rounded.VerifiedUser,
                                     title = "SponsorBlock",
                                     valueLabel = if (autoSkipSegments) "Activado" else "Desactivado",
-                                    onClick = { autoSkipSegments = !autoSkipSegments }
+                                    onClick = { AppSettings.updateSponsorBlockEnabled(!autoSkipSegments) }
                                 )
                             }
 

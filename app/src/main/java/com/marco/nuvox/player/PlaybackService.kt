@@ -2,6 +2,7 @@ package com.marco.nuvox.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.media3.common.AudioAttributes
@@ -10,6 +11,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -19,6 +21,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.metadata.id3.InternalFrame
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
+import androidx.media3.extractor.metadata.vorbis.VorbisComment
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.marco.nuvox.MainActivity
@@ -61,14 +66,7 @@ private const val STALL_TIMEOUT_MS = 15_000L
 private const val STALL_MAX_START_POSITION_MS = 1_000L
 private const val MAX_CONSECUTIVE_SKIPS = 3
 
-// Gapless y Crossfade (handoff 65):
-// - Pre-resolución de la siguiente pista cuando falta poco o al cambiar de canción.
-// - Fundido de salida (1f -> MIN_CROSSFADE_VOLUME) y de entrada (MIN_CROSSFADE_VOLUME -> 1f)
-//   solo para pistas musicales (>= 30 s y < 10 min, excluyendo episodios de podcast).
-private const val PREWARM_LOOKAHEAD_MS = 25_000L
-private const val MIN_CROSSFADE_TRACK_DURATION_MS = 30_000L
-private const val MAX_CROSSFADE_TRACK_DURATION_MS = 10 * 60 * 1_000L
-private const val MIN_CROSSFADE_VOLUME = 0.05f
+private const val NEXT_TRACK_PRELOAD_US = 2_000_000L
 private const val CROSSFADE_STEP_MS = 50L
 
 /** Foto de los ajustes de reproducción que el servicio aplica (viene de AppSettings). */
@@ -79,6 +77,7 @@ private data class AppliedPlayback(
     val autoplay: Boolean,
     val gaplessPlayback: Boolean,
     val crossfadeSeconds: Int,
+    val volumeNormalization: Boolean,
 )
 
 // Datos para la pantalla "Recientes" (handoff 55): título, canal y miniatura
@@ -113,13 +112,13 @@ class PlaybackService : MediaSessionService() {
     private var pendingResumePositionMs: Long = 0L
 
     // Gapless & Crossfade:
-    private var prewarmJob: Job? = null
-    private var lastPrewarmedNextId: String? = null
     private var fadeOutJob: Job? = null
     private var fadeInJob: Job? = null
-    private var crossfadingOutFromId: String? = null
-    private var triggeredByCrossfade: Boolean = false
+    private var resumeSaveJob: Job? = null
+    private var fadingOut = false
     private var pendingFadeInDurationMs: Long = 0L
+    private var fadeVolume = 1f
+    private var trackGain = 1f
 
     override fun onCreate() {
         super.onCreate()
@@ -204,27 +203,14 @@ class PlaybackService : MediaSessionService() {
                 val id = mediaItem?.mediaId
                 if (id.isNullOrEmpty()) return
 
-                // Manejo de entrada de Crossfade si venimos de un fundido de salida
-                // (por salto automático del crossfade o por transición natural al final).
-                val shouldFadeIn = AppSettings.crossfadeSeconds > 0 &&
-                        (triggeredByCrossfade ||
-                                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && crossfadingOutFromId != null))
-                val fadeInDuration = pendingFadeInDurationMs.takeIf { it > 0L }
-                    ?: ((AppSettings.crossfadeSeconds * 1000L) / 2L).coerceAtLeast(1_000L)
-
-                if (shouldFadeIn) {
-                    fadeOutJob?.cancel()
-                    fadeOutJob = null
-                    crossfadingOutFromId = null
-                    triggeredByCrossfade = false
-                    pendingFadeInDurationMs = 0L
-                    startCrossfadeIn(fadeInDuration)
-                } else {
-                    cancelCrossfadeAndRestoreVolume()
-                }
-
-                // Pre-calienta la siguiente canción de la cola para Gapless / Crossfade.
-                prewarmNextMediaItem(force = true)
+                val fadeInAfterTransition = pendingFadeInDurationMs.takeIf {
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && fadingOut
+                } ?: 0L
+                cancelCrossfadeAndRestoreVolume()
+                trackGain = 1f
+                pendingFadeInDurationMs = fadeInAfterTransition
+                fadeVolume = if (fadeInAfterTransition > 0) transitionVolume(0.0) else 1f
+                applyVolume()
 
                 var resumedFromSaved = false
                 val target = pendingResumeId
@@ -302,7 +288,7 @@ class PlaybackService : MediaSessionService() {
                 }
                 if (oldId.isNullOrEmpty()) return
                 if (oldId == newId) return
-                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION || triggeredByCrossfade) {
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                     EpisodeProgressStore.markFinished(this@PlaybackService, oldId)
                 } else {
                     val oldItem = oldPosition.mediaItem
@@ -319,13 +305,46 @@ class PlaybackService : MediaSessionService() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                // Al pausar o frenar se guarda el segundo exacto y se restaura el volumen
-                // si había un crossfade en curso.
-                if (!isPlaying) {
-                    cancelCrossfadeAndRestoreVolume()
-                    saveResumePosition()
-                } else {
-                    prewarmNextMediaItem(force = false)
+                resumeSaveJob?.cancel()
+                resumeSaveJob = if (isPlaying) serviceScope.launch {
+                    while (isActive) {
+                        delay(RESUME_SAVE_INTERVAL_MS)
+                        saveResumePosition()
+                    }
+                } else null
+                if (!isPlaying) saveResumePosition()
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val tag = tracks.groups.firstNotNullOfOrNull { group ->
+                    if (group.type != C.TRACK_TYPE_AUDIO) return@firstNotNullOfOrNull null
+                    (0 until group.length).firstNotNullOfOrNull { i ->
+                        group.getTrackFormat(i).metadata?.takeIf { group.isTrackSelected(i) }?.let { metadata ->
+                            (0 until metadata.length()).firstNotNullOfOrNull { index ->
+                                val entry = metadata[index]
+                                when (entry) {
+                                    is VorbisComment -> entry.value.takeIf { entry.key.equals("REPLAYGAIN_TRACK_GAIN", true) }
+                                    is TextInformationFrame -> entry.values.firstOrNull()
+                                        ?.takeIf { entry.description.equals("REPLAYGAIN_TRACK_GAIN", true) }
+                                    is InternalFrame -> entry.text.takeIf { entry.description.equals("REPLAYGAIN_TRACK_GAIN", true) }
+                                    else -> null
+                                }
+                            }
+                        }
+                    }
+                }
+                trackGain = replayGainVolume(tag)
+                applyVolume()
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(
+                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
+                        Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED
+                    )) {
+                    updateTransitions()
                 }
             }
         })
@@ -369,8 +388,6 @@ class PlaybackService : MediaSessionService() {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                 if (exoPlayer.isCurrentMediaItemLive) {
                     skipUnplayable("transmisión en vivo")
-                } else {
-                    prewarmNextMediaItem(force = false)
                 }
             }
         })
@@ -402,18 +419,6 @@ class PlaybackService : MediaSessionService() {
             EqualizerSettingsRepository.get(this@PlaybackService).flow.collect { equalizer.apply(it) }
         }
 
-        // Guarda la posición cada 5 s mientras suena (por si el sistema mata
-        // el proceso sin pasar por onDestroy).
-        serviceScope.launch {
-            while (isActive) {
-                delay(RESUME_SAVE_INTERVAL_MS)
-                if (exoPlayer.isPlaying) saveResumePosition()
-            }
-        }
-
-        // Monitor continuo de Gapless lookahead y Crossfade.
-        startCrossfadeAndGaplessMonitor()
-
         val sessionActivityIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -429,146 +434,66 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    /**
-     * Pre-resuelve la URL de audio de la siguiente canción en segundo plano
-     * cuando Gapless o Crossfade están activos. Así ExoPlayer no tiene que
-     * esperar a YTMusicApi al momento de cambiar de pista.
-     */
-    private fun prewarmNextMediaItem(force: Boolean) {
-        if (!AppSettings.gaplessPlayback && AppSettings.crossfadeSeconds <= 0) return
-        val nextIndex = exoPlayer.nextMediaItemIndex
-        if (nextIndex == C.INDEX_UNSET || nextIndex < 0 || nextIndex >= exoPlayer.mediaItemCount) {
-            return
+    private fun updateTransitions() {
+        val preload = if (AppSettings.gaplessPlayback && exoPlayer.isPlaying) NEXT_TRACK_PRELOAD_US else C.TIME_UNSET
+        if (exoPlayer.preloadConfiguration.targetPreloadDurationUs != preload) {
+            exoPlayer.preloadConfiguration = ExoPlayer.PreloadConfiguration(preload)
         }
-        val nextItem = exoPlayer.getMediaItemAt(nextIndex)
-        val nextVideoId = nextItem.mediaId.takeIf { it.isNotBlank() }
-            ?: nextItem.localConfiguration?.uri?.lastPathSegment
-            ?: return
-
-        if (!force && nextVideoId == lastPrewarmedNextId) return
-        lastPrewarmedNextId = nextVideoId
-
-        prewarmJob?.cancel()
-        prewarmJob = serviceScope.launch(Dispatchers.IO) {
-            runCatching {
-                PlaybackQueue.resolveStreamUri(nextVideoId)
-            }.onFailure { e ->
-                NuvoxLog.d(TAG, "prewarm falló para id=$nextVideoId:${e.message}")
-            }
-        }
-    }
-
-    /**
-     * Monitorea la posición de reproducción para:
-     * 1. Asegurar que la siguiente canción esté pre-resuelta al entrar en los últimos 25 s.
-     * 2. Ejecutar el fundido de salida (Crossfade) cuando quedan `crossfadeSeconds / 2`
-     *    antes del final del tema y enlazar con el fundido de entrada del siguiente.
-     */
-    private fun startCrossfadeAndGaplessMonitor() {
-        serviceScope.launch {
-            while (isActive) {
-                delay(200L)
-                if (!exoPlayer.isPlaying || exoPlayer.playbackState != Player.STATE_READY) {
-                    continue
-                }
-                val duration = exoPlayer.duration
-                if (duration == C.TIME_UNSET || duration <= 0L) continue
-                val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val remaining = duration - position
-                if (remaining <= 0L) continue
-
-                // Pre-calentar cuando se acerca el final del tema (por si cambió la cola).
-                if (remaining <= PREWARM_LOOKAHEAD_MS) {
-                    prewarmNextMediaItem(force = false)
-                }
-
-                val crossfadeSec = AppSettings.crossfadeSeconds
-                if (crossfadeSec <= 0) continue
-
-                // Solo aplica crossfade a canciones musicales (entre 30 s y 10 min),
-                // cuando hay siguiente pista y no está en repetición de una sola canción.
-                val eligibleForCrossfade = !exoPlayer.isCurrentMediaItemLive &&
-                        exoPlayer.repeatMode != Player.REPEAT_MODE_ONE &&
-                        exoPlayer.hasNextMediaItem() &&
-                        duration in MIN_CROSSFADE_TRACK_DURATION_MS until MAX_CROSSFADE_TRACK_DURATION_MS
-
-                if (!eligibleForCrossfade) continue
-
-                val totalCrossfadeMs = crossfadeSec * 1_000L
-                val fadeOutMs = (totalCrossfadeMs / 2L).coerceAtLeast(1_000L)
-                val fadeInMs = (totalCrossfadeMs - fadeOutMs).coerceAtLeast(1_000L)
-
-                val currentId = exoPlayer.currentMediaItem?.mediaId ?: continue
-                if (remaining <= fadeOutMs + 150L &&
-                    crossfadingOutFromId != currentId &&
-                    fadeOutJob?.isActive != true &&
-                    fadeInJob?.isActive != true
-                ) {
-                    startCrossfadeOut(
-                        trackId = currentId,
-                        fadeOutDurationMs = remaining.coerceAtMost(fadeOutMs).coerceAtLeast(600L),
-                        fadeInDurationMs = fadeInMs
-                    )
-                }
-            }
-        }
-    }
-
-    private fun startCrossfadeOut(
-        trackId: String,
-        fadeOutDurationMs: Long,
-        fadeInDurationMs: Long
-    ) {
-        fadeInJob?.cancel()
-        fadeInJob = null
-        fadeOutJob?.cancel()
-        crossfadingOutFromId = trackId
-        pendingFadeInDurationMs = fadeInDurationMs
-
-        fadeOutJob = serviceScope.launch {
-            val steps = (fadeOutDurationMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(8)
-            val startVolume = exoPlayer.volume.coerceIn(MIN_CROSSFADE_VOLUME, 1f)
-            for (step in 1..steps) {
-                if (!isActive || !exoPlayer.isPlaying) break
-                if (exoPlayer.currentMediaItem?.mediaId != trackId) break
-                val fraction = step.toFloat() / steps.toFloat()
-                val targetVol = startVolume - (startVolume - MIN_CROSSFADE_VOLUME) * fraction
-                exoPlayer.volume = targetVol.coerceIn(MIN_CROSSFADE_VOLUME, 1f)
-                delay(CROSSFADE_STEP_MS)
-            }
-            // Si sigue en la misma canción al terminar la rampa de salida,
-            // salta inmediatamente a la siguiente (que ya está pre-cargada) y hace fade-in.
-            if (isActive &&
-                exoPlayer.isPlaying &&
-                exoPlayer.currentMediaItem?.mediaId == trackId &&
-                exoPlayer.hasNextMediaItem()
-            ) {
-                triggeredByCrossfade = true
-                exoPlayer.seekToNextMediaItem()
-            }
-        }
-    }
-
-    private fun startCrossfadeIn(fadeInDurationMs: Long) {
         fadeOutJob?.cancel()
         fadeOutJob = null
-        fadeInJob?.cancel()
+        if (!exoPlayer.isPlaying) {
+            if (!exoPlayer.playWhenReady) cancelCrossfadeAndRestoreVolume()
+            return
+        }
+        if (pendingFadeInDurationMs > 0 && !fadingOut) startFadeIn()
 
-        fadeInJob = serviceScope.launch {
-            try {
-                exoPlayer.volume = MIN_CROSSFADE_VOLUME
-                val steps = (fadeInDurationMs / CROSSFADE_STEP_MS).toInt().coerceAtLeast(8)
-                for (step in 1..steps) {
-                    if (!isActive || !exoPlayer.isPlaying) break
-                    val fraction = step.toFloat() / steps.toFloat()
-                    val targetVol = MIN_CROSSFADE_VOLUME + (1f - MIN_CROSSFADE_VOLUME) * fraction
-                    exoPlayer.volume = targetVol.coerceIn(MIN_CROSSFADE_VOLUME, 1f)
-                    delay(CROSSFADE_STEP_MS)
+        val duration = exoPlayer.duration
+        val half = transitionHalfMillis(AppSettings.crossfadeSeconds, duration,
+            exoPlayer.isCurrentMediaItemLive, exoPlayer.repeatMode == Player.REPEAT_MODE_ONE)
+        if (half == 0L || !exoPlayer.hasNextMediaItem()) {
+            if (fadingOut) cancelCrossfadeAndRestoreVolume()
+            return
+        }
+
+        val index = exoPlayer.currentMediaItemIndex
+        val speed = exoPlayer.playbackParameters.speed.toDouble()
+        fadeOutJob = serviceScope.launch {
+            val untilFade = ((duration - exoPlayer.currentPosition) / speed).toLong() - half
+            if (untilFade > 0) delay(untilFade)
+            while (isActive && exoPlayer.isPlaying && exoPlayer.currentMediaItemIndex == index) {
+                val remaining = (exoPlayer.duration - exoPlayer.currentPosition) / speed
+                if (remaining <= half) {
+                    fadingOut = true
+                    pendingFadeInDurationMs = half
+                    fadeVolume = transitionVolume(remaining / half)
+                    applyVolume()
                 }
-            } finally {
-                exoPlayer.volume = 1f
+                delay(CROSSFADE_STEP_MS)
             }
         }
+    }
+
+    private fun startFadeIn() {
+        if (fadeInJob?.isActive == true) return
+        val duration = pendingFadeInDurationMs
+        fadeInJob = serviceScope.launch {
+            val startedAt = SystemClock.elapsedRealtime()
+            while (isActive && exoPlayer.isPlaying) {
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                fadeVolume = transitionVolume(elapsed.toDouble() / duration)
+                applyVolume()
+                if (elapsed >= duration) {
+                    pendingFadeInDurationMs = 0
+                    break
+                }
+                delay(CROSSFADE_STEP_MS)
+            }
+        }
+    }
+
+    private fun applyVolume() {
+        val base = if (AppSettings.volumeNormalization) trackGain else 1f
+        exoPlayer.volume = base * fadeVolume
     }
 
     private fun cancelCrossfadeAndRestoreVolume() {
@@ -576,13 +501,12 @@ class PlaybackService : MediaSessionService() {
         fadeOutJob = null
         fadeInJob?.cancel()
         fadeInJob = null
-        crossfadingOutFromId = null
-        triggeredByCrossfade = false
-        pendingFadeInDurationMs = 0L
-        if (::exoPlayer.isInitialized && exoPlayer.volume != 1f) {
-            exoPlayer.volume = 1f
-        }
+        fadingOut = false
+        pendingFadeInDurationMs = 0
+        fadeVolume = 1f
+        applyVolume()
     }
+
 
     /**
      * Omite el ítem actual cuando no puede sonar: avisa con un Toast y pasa al
@@ -650,6 +574,7 @@ class PlaybackService : MediaSessionService() {
         autoplay = AppSettings.autoplay,
         gaplessPlayback = AppSettings.gaplessPlayback,
         crossfadeSeconds = AppSettings.crossfadeSeconds,
+        volumeNormalization = AppSettings.volumeNormalization,
     )
 
     /** Solo toca lo que cambió, para no pisar cambios hechos desde otro lado. */
@@ -667,13 +592,12 @@ class PlaybackService : MediaSessionService() {
         if (s.crossfadeSeconds <= 0 && (prev == null || prev.crossfadeSeconds > 0)) {
             cancelCrossfadeAndRestoreVolume()
         }
-        if ((s.gaplessPlayback && (prev == null || !prev.gaplessPlayback)) ||
-            (s.crossfadeSeconds > 0 && (prev == null || prev.crossfadeSeconds <= 0))
-        ) {
-            prewarmNextMediaItem(force = true)
-        }
         headphonesResume.enabled = s.resumeOnHeadphones
         appliedSettings = s
+        if (prev?.volumeNormalization != s.volumeNormalization) applyVolume()
+        if (prev?.gaplessPlayback != s.gaplessPlayback || prev?.crossfadeSeconds != s.crossfadeSeconds) {
+            updateTransitions()
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -690,8 +614,6 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         saveResumePosition()
         cancelCrossfadeAndRestoreVolume()
-        prewarmJob?.cancel()
-        prewarmJob = null
         removeSettingsListener?.invoke()
         removeSettingsListener = null
         headphonesResume.release()

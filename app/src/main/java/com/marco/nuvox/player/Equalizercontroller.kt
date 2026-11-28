@@ -24,6 +24,10 @@ data class EqualizerInfo(
     val bandCount: Int get() = centerFreqsHz.size
 }
 
+internal fun EqualizerSettings.levelsFor(info: EqualizerInfo): List<Int> =
+    mapEqualizerBands(bandLevels, bandFrequencies, info.centerFreqsHz)
+        .map { it.coerceIn(info.minLevel, info.maxLevel) }
+
 /** Puente servicio -> UI. null = todavía no hay efecto creado (o no soportado). */
 object EqualizerInfoHolder {
     private val _info = MutableStateFlow<EqualizerInfo?>(null)
@@ -41,15 +45,24 @@ class EqualizerController {
     private var bassBoost: BassBoost? = null
     private var info: EqualizerInfo? = null
     private var lastSettings = EqualizerSettings()
+    private var attachedSession: Int? = null
 
     /** Llamar al arrancar y en cada onAudioSessionIdChanged. */
     @OptIn(UnstableApi::class)
     fun attach(sessionId: Int) {
+        if (sessionId == attachedSession) return
         releaseEffects()
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET) return
+        info = null
+        if (sessionId <= 0 || sessionId == C.AUDIO_SESSION_ID_UNSET) {
+            EqualizerInfoHolder.publish(null)
+            return
+        }
+        attachedSession = sessionId
 
         try {
             val eq = Equalizer(0, sessionId)
+            equalizer = eq
+            eq.enabled = false
             val range = eq.bandLevelRange
             val bands = eq.numberOfBands.toInt()
             val presets = eq.numberOfPresets.toInt()
@@ -68,9 +81,9 @@ class EqualizerController {
                 presetLevels = presetLevels,
                 bassBoostSupported = false, // se completa abajo
             )
-            equalizer = eq
-        } catch (t: Throwable) {
+        } catch (t: RuntimeException) {
             Log.e(TAG, "Equalizer no disponible en este dispositivo: ${t.message}")
+            runCatching { equalizer?.release() }
             equalizer = null
             info = null
         }
@@ -78,9 +91,12 @@ class EqualizerController {
         try {
             val bb = BassBoost(0, sessionId)
             bassBoost = bb
-            info = info?.copy(bassBoostSupported = bb.strengthSupported)
-        } catch (t: Throwable) {
+            val supported = bb.strengthSupported
+            info = info?.copy(bassBoostSupported = supported)
+                ?: if (supported) EqualizerInfo(0, 0, emptyList(), emptyList(), emptyList(), true) else null
+        } catch (t: RuntimeException) {
             Log.e(TAG, "BassBoost no disponible: ${t.message}")
+            runCatching { bassBoost?.release() }
             bassBoost = null
         }
 
@@ -95,9 +111,8 @@ class EqualizerController {
         equalizer?.let { eq ->
             try {
                 if (i != null && settings.enabled) {
-                    for (band in 0 until i.bandCount) {
-                        val wanted = settings.bandLevels.getOrNull(band) ?: 0
-                        eq.setBandLevel(band.toShort(), wanted.coerceIn(i.minLevel, i.maxLevel).toShort())
+                    settings.levelsFor(i).forEachIndexed { band, level ->
+                        eq.setBandLevel(band.toShort(), level.toShort())
                     }
                 }
                 eq.setEnabled(settings.enabled)
@@ -125,6 +140,7 @@ class EqualizerController {
         try { bassBoost?.release() } catch (_: Throwable) {}
         equalizer = null
         bassBoost = null
+        attachedSession = null
     }
 
     /** Llamar en onDestroy ANTES de liberar el player. */

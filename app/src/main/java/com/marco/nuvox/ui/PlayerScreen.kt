@@ -105,6 +105,10 @@ import com.marco.nuvox.data.downloadSong
 import com.marco.nuvox.player.LyricLine
 import com.marco.nuvox.player.LyricsRepository
 import com.marco.nuvox.player.LyricsResult
+import com.marco.nuvox.player.LyricsDisplayMode
+import com.marco.nuvox.player.LyricsTranslationResult
+import com.marco.nuvox.player.TranslatedLyrics
+import com.marco.nuvox.player.androidLyricsTranslator
 import com.marco.nuvox.player.PlaybackQueue
 import com.marco.nuvox.player.SimilarSongsEngine
 import com.marco.nuvox.player.SleepTimer
@@ -157,8 +161,10 @@ fun PlayerScreen(
     onQueueClick: () -> Unit = {},
     onArtistClick: (String) -> Unit = {},
     onAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onPlaylistClick: (String, String?, String?, String?) -> Unit = { _, _, _, _ -> },
     onSleepTimerClick: () -> Unit = {}
 ) {
+    val sourcePlaylist by PlaybackQueue.sourcePlaylistFlow.collectAsState()
     val context = LocalContext.current
     AppSettings.init(context)
     val accentColor = Color(AppSettings.accentColorHex)
@@ -302,13 +308,9 @@ fun PlayerScreen(
             )
             Toast.makeText(context, "Armando mix con ${seedResult.title}...", Toast.LENGTH_SHORT).show()
             val generated = withContext(Dispatchers.IO) {
-                val related = YTMusicApi.getRelatedSongs(seedResult.videoId, maxPerArtist = 2)
-                if (related.isNotEmpty()) {
-                    listOf(seedResult) + related.take(22)
-                } else {
-                    val fallback = SimilarSongsEngine.generate(context, seedResult)
-                    if (fallback.isNotEmpty()) listOf(seedResult) + fallback else emptyList()
-                }
+                val related = SimilarSongsEngine.generate(context, seedResult, limit = 22,
+                    useHistory = !AppSettings.incognitoMode)
+                if (related.isNotEmpty()) listOf(seedResult) + related else emptyList()
             }
             if (generated.isEmpty()) {
                 Toast.makeText(context, "No se pudo armar el mix ahora", Toast.LENGTH_SHORT).show()
@@ -351,12 +353,8 @@ fun PlayerScreen(
             )
             Toast.makeText(context, "Generando playlist desde ${seedResult.title}...", Toast.LENGTH_SHORT).show()
             val related = withContext(Dispatchers.IO) {
-                val primary = YTMusicApi.getRelatedSongs(seedResult.videoId, maxPerArtist = 2)
-                val tracks = if (primary.isNotEmpty()) {
-                    primary.take(22)
-                } else {
-                    SimilarSongsEngine.generate(context, seedResult)
-                }
+                val tracks = SimilarSongsEngine.generate(context, seedResult, limit = 22,
+                    useHistory = !AppSettings.incognitoMode)
                 if (tracks.isNotEmpty()) {
                     PlaylistsStore.generatePlaylistFromSong(context, seedResult, tracks)
                 }
@@ -423,6 +421,18 @@ fun PlayerScreen(
     val sheetMaxHeightPx = screenHeightPx * 0.92f
     val sheetMaxHeightDp = with(density) { sheetMaxHeightPx.toDp() }
 
+    val lyricsVisible by remember {
+        derivedStateOf { selectedTab == PlayerSheetTab.LYRICS && sheetProgress.value > 0.02f }
+    }
+    // Plegar la hoja la desplaza fuera de pantalla sin quitarla de la composición.
+    if (lyricsVisible && AppSettings.keepScreenOnLyrics) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            view.keepScreenOn = true
+            onDispose { view.keepScreenOn = false }
+        }
+    }
+
 
     var similarSongs by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
     var isLoadingSimilar by remember { mutableStateOf(false) }
@@ -445,12 +455,7 @@ fun PlayerScreen(
             views = ""
         )
         similarSongs = withContext(Dispatchers.IO) {
-            val primary = YTMusicApi.getRelatedSongs(seed.videoId, maxPerArtist = 2)
-            if (primary.isNotEmpty()) {
-                primary.take(22)
-            } else {
-                SimilarSongsEngine.generate(context, seed)
-            }
+            SimilarSongsEngine.generate(context, seed, limit = 22, useHistory = !AppSettings.incognitoMode)
         }
         similarLoadedForVideoId = item.mediaId
         isLoadingSimilar = false
@@ -474,29 +479,25 @@ fun PlayerScreen(
     }
 
     var lyricsResult by remember { mutableStateOf<LyricsResult?>(null) }
-    var lyricsLoadedForVideoId by remember { mutableStateOf<String?>(null) }
+    var lyricsLoadedFor by remember { mutableStateOf<Pair<String?, Int?>?>(null) }
     var lyricsRetryKey by remember { mutableIntStateOf(0) }
+    val lyricsDuration = (duration / 1_000).toInt().takeIf { it > 0 }
+    val lyricsTrack = currentVideoId to lyricsDuration
 
-    LaunchedEffect(currentVideoId, selectedTab, lyricsRetryKey) {
+    LaunchedEffect(lyricsTrack, selectedTab, lyricsRetryKey) {
         val item = currentMediaItem
         if (selectedTab != PlayerSheetTab.LYRICS || item == null) return@LaunchedEffect
-        if (lyricsLoadedForVideoId == item.mediaId && lyricsResult !is LyricsResult.Error) {
-            return@LaunchedEffect
-        }
 
-        lyricsResult = null
-        val rawTitle = item.mediaMetadata.title?.toString() ?: ""
-        val rawArtist = item.mediaMetadata.artist?.toString() ?: ""
-        val durationSeconds = if (duration > 0) (duration / 1000).toInt() else null
-        val result = LyricsRepository.fetchLyrics(
-            title = cleanLyricsTitle(rawTitle),
-            artist = cleanLyricsArtist(rawArtist),
-            durationSeconds = durationSeconds
+        if (lyricsLoadedFor != lyricsTrack || lyricsResult is LyricsResult.Error) lyricsResult = null
+        lyricsResult = LyricsRepository.fetchLyrics(
+            title = item.mediaMetadata.title?.toString().orEmpty(),
+            artist = item.mediaMetadata.artist?.toString().orEmpty(),
+            album = item.mediaMetadata.albumTitle?.toString(),
+            durationSeconds = lyricsDuration
         )
-        lyricsResult = result
-        lyricsLoadedForVideoId = item.mediaId
+        lyricsLoadedFor = lyricsTrack
     }
-    val lyricsForCurrentSong = if (lyricsLoadedForVideoId == currentVideoId) lyricsResult else null
+    val lyricsForCurrentSong = if (lyricsLoadedFor == lyricsTrack) lyricsResult else null
 
     fun snapSheet(target: Float) {
         coroutineScope.launch {
@@ -536,6 +537,7 @@ fun PlayerScreen(
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 currentMediaItem = mediaItem
+                duration = controller.duration.coerceAtLeast(0L)
                 // Registrar en historial de recientes al cambiar de canción (salvo en Modo Incógnito)
                 if (AppSettings.incognitoMode) return
                 val item = mediaItem ?: return
@@ -569,9 +571,6 @@ fun PlayerScreen(
     //  - En pausa no hace polling: duerme hasta que isPlaying vuelva a ser true.
     //  - 100 ms solo si la pestaña Letra está a la vista; 250 ms en el resto de los casos.
     val lifecycleOwner = LocalLifecycleOwner.current
-    val needsFastTick by remember {
-        derivedStateOf { selectedTab == PlayerSheetTab.LYRICS && sheetProgress.value > 0.02f }
-    }
     LaunchedEffect(controller, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
@@ -580,7 +579,7 @@ fun PlayerScreen(
                 if (d > 0) duration = d
 
                 if (isPlaying) {
-                    delay(if (needsFastTick) LYRICS_TICK_MS else PROGRESS_TICK_MS)
+                    delay(if (lyricsVisible) LYRICS_TICK_MS else PROGRESS_TICK_MS)
                 } else {
                     snapshotFlow { isPlaying }.first { it }
                 }
@@ -1228,7 +1227,11 @@ fun PlayerScreen(
                         onSaveQueueClick = { saveCurrentQueueAsPlaylist() },
                         onMoveItem = { from, to -> PlaybackQueue.moveItem(from, to) },
                         autoplayEnabled = autoplayEnabled,
-                        onAutoplayToggle = { PlaybackQueue.setAutoplayEnabled(it) }
+                        onAutoplayToggle = { PlaybackQueue.setAutoplayEnabled(it) },
+                        sourceTitle = sourcePlaylist?.title,
+                        onSourceClick = sourcePlaylist?.let { src ->
+                            { onPlaylistClick(src.playlistId, src.title, src.artist, src.thumbnail) }
+                        }
                     )
                     PlayerSheetTab.LYRICS -> LyricsTabContent(
                         mediaItem = currentMediaItem,
@@ -1360,6 +1363,12 @@ fun PlayerScreen(
                                     )
                                 )
                             }
+                        }
+                    },
+                    hasSourcePlaylist = sourcePlaylist != null,
+                    onGoToPlaylist = {
+                        sourcePlaylist?.let { src ->
+                            onPlaylistClick(src.playlistId, src.title, src.artist, src.thumbnail)
                         }
                     },
                     onGoToArtist = { currentArtistName?.let { onArtistClick(it) } },
@@ -2072,6 +2081,8 @@ private fun SongOverflowSheetContent(
     onStartMix: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleDownload: () -> Unit,
+    hasSourcePlaylist: Boolean = false,
+    onGoToPlaylist: () -> Unit = {},
     onGoToArtist: () -> Unit,
     onGoToAlbum: () -> Unit,
     onShowCredits: () -> Unit,
@@ -2207,6 +2218,13 @@ private fun SongOverflowSheetContent(
             OverflowGroupDivider()
 
             // Grupo 3: navegación e info
+            if (hasSourcePlaylist) {
+                OverflowMenuItem(
+                    icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                    label = "Ir a la playlist",
+                    onClick = { onGoToPlaylist(); onDismiss() }
+                )
+            }
             OverflowMenuItem(
                 icon = Icons.Rounded.Album,
                 label = "Ir al álbum",
@@ -2323,7 +2341,9 @@ private fun UpNextTabContent(
     onSaveQueueClick: () -> Unit,
     onMoveItem: (from: Int, to: Int) -> Unit,
     autoplayEnabled: Boolean,
-    onAutoplayToggle: (Boolean) -> Unit
+    onAutoplayToggle: (Boolean) -> Unit,
+    sourceTitle: String? = null,
+    onSourceClick: (() -> Unit)? = null
 ) {
     if (queueSongs.isEmpty()) {
         Text(
@@ -2358,18 +2378,41 @@ private fun UpNextTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .then(if (onSourceClick != null) Modifier.clickable(onClick = onSourceClick) else Modifier)
+                ) {
                     Text(
                         text = "Reproduciendo desde",
                         color = Color(0xFFB3B3B3),
                         fontSize = 12.sp
                     )
-                    Text(
-                        text = "Tu cola",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (onSourceClick != null) {
+                                sourceTitle?.takeIf { it.isNotBlank() } ?: "Playlist"
+                            } else {
+                                "Tu cola"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (onSourceClick != null) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Ir a la playlist",
+                                tint = Color(0xFFB3B3B3),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2633,18 +2676,6 @@ private fun LyricsTabContent(
     onRetry: () -> Unit,
     onShare: () -> Unit
 ) {
-    val view = LocalView.current
-    val keepScreenOn = AppSettings.keepScreenOnLyrics
-    DisposableEffect(keepScreenOn) {
-        val previous = view.keepScreenOn
-        if (keepScreenOn) {
-            view.keepScreenOn = true
-        }
-        onDispose {
-            view.keepScreenOn = previous
-        }
-    }
-
     val defaultOffset = AppSettings.defaultLyricsOffsetMs
     var lyricsOffsetMs by remember(mediaItem?.mediaId, defaultOffset) {
         mutableLongStateOf(defaultOffset)
@@ -2653,6 +2684,19 @@ private fun LyricsTabContent(
     val fontSizeSp = AppSettings.lyricsFontSizeSp
     val centered = AppSettings.lyricsCentered
     val accentColor = Color(AppSettings.accentColorHex)
+
+    val context = LocalContext.current
+    val translator = remember(context) { androidLyricsTranslator(context) }
+    val trackId = mediaItem?.mediaId
+    var mode by remember(trackId) { mutableStateOf(LyricsDisplayMode.ORIGINAL) }
+    var source by remember(trackId) { mutableStateOf<String?>(null) }
+    var target by rememberSaveable { mutableStateOf("es") }
+    var retryTranslation by remember(trackId) { mutableIntStateOf(0) }
+    val hasLyrics = result is LyricsResult.Synced || result is LyricsResult.PlainOnly
+    val requested = hasLyrics && mode != LyricsDisplayMode.ORIGINAL
+    val translationResult =
+        rememberLyricsTranslationResult(translator, trackId, result, source, target, requested, retryTranslation)
+    val translation = (translationResult as? LyricsTranslationResult.Ready)?.translation
 
     Box(modifier = Modifier.fillMaxSize()) {
         AsyncImage(
@@ -2670,73 +2714,16 @@ private fun LyricsTabContent(
                 .background(Color.Black.copy(alpha = 0.55f))
         )
 
-        when (result) {
-            null -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = Color(0xFF1ED760))
-                }
-            }
-            is LyricsResult.Synced -> {
-                SyncedLyrics(
-                    lines = result.lines,
-                    positionMs = adjustedPosition,
-                    fontSizeSp = fontSizeSp,
-                    centered = centered,
-                    onSeek = onSeek
+        Column(Modifier.fillMaxSize()) {
+            if (hasLyrics) {
+                LyricsTranslationControls(
+                    translator.languages, mode, source, target, translationResult,
+                    onMode = { mode = it }, onSource = { source = it }, onTarget = { target = it },
+                    onRetry = { retryTranslation++ }
                 )
             }
-            is LyricsResult.PlainOnly -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 120.dp),
-                    horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
-                ) {
-                    Text(
-                        text = result.text,
-                        color = Color.White,
-                        fontSize = fontSizeSp.sp,
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = (fontSizeSp + 8).sp,
-                        textAlign = if (centered) TextAlign.Center else TextAlign.Start
-                    )
-                }
-            }
-            is LyricsResult.NotFound -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No se encontró letra para esta canción.",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-            is LyricsResult.Error -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = "No se pudo cargar la letra. Revisá tu conexión.",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    TextButton(onClick = onRetry) {
-                        Text(text = "Reintentar", color = Color(0xFF1ED760), fontWeight = FontWeight.Bold)
-                    }
-                }
+            Box(Modifier.weight(1f)) {
+                LyricsBody(result, adjustedPosition, fontSizeSp, centered, mode, translation, onSeek, onRetry)
             }
         }
 
@@ -2815,20 +2802,104 @@ private fun LyricsTabContent(
 }
 
 @Composable
+private fun LyricsBody(
+    result: LyricsResult?,
+    positionMs: Long,
+    fontSizeSp: Int,
+    centered: Boolean,
+    mode: LyricsDisplayMode,
+    translation: TranslatedLyrics?,
+    onSeek: (Long) -> Unit,
+    onRetry: () -> Unit
+) {
+    when (result) {
+        null -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = Color(0xFF1ED760))
+            }
+        }
+        is LyricsResult.Synced -> {
+            SyncedLyrics(
+                lines = result.lines,
+                positionMs = positionMs,
+                fontSizeSp = fontSizeSp,
+                centered = centered,
+                onSeek = onSeek, mode = mode, translation = translation
+            )
+        }
+        is LyricsResult.PlainOnly -> {
+            val text = remember(result, translation, mode) { translation?.displayPlain(result.text, mode) ?: result.text }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 28.dp, end = 28.dp, top = 24.dp, bottom = 120.dp),
+                horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start
+            ) {
+                Text(
+                    text = text,
+                    color = Color.White,
+                    fontSize = fontSizeSp.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = (fontSizeSp + 8).sp,
+                    textAlign = if (centered) TextAlign.Center else TextAlign.Start
+                )
+            }
+        }
+        is LyricsResult.NotFound -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "No se encontró letra para esta canción.",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        is LyricsResult.Error -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = "No se pudo cargar la letra. Revisá tu conexión.",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                TextButton(onClick = onRetry) {
+                    Text(text = "Reintentar", color = Color(0xFF1ED760), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SyncedLyrics(
     lines: List<LyricLine>,
     positionMs: Long,
     fontSizeSp: Int,
     centered: Boolean,
-    onSeek: (Long) -> Unit
+    onSeek: (Long) -> Unit,
+    mode: LyricsDisplayMode,
+    translation: TranslatedLyrics?
 ) {
     val listState = rememberLazyListState()
     // Modifier.blur usa RenderEffect: solo funciona en Android 12 (API 31) o superior.
     // En versiones anteriores se omite y el foco queda solo con la opacidad reducida.
     val canBlur = remember { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S }
     // Look-ahead de 350ms para compensar la latencia visual del scroll
-    val lookaheadMs = 350L
-    val currentIndex = LyricsRepository.currentLineIndex(lines, positionMs + lookaheadMs)
+    val currentIndex = LyricsRepository.currentLineIndex(lines, positionMs)
 
     LaunchedEffect(lines) {
         listState.scrollToItem(0)
@@ -2840,7 +2911,7 @@ private fun SyncedLyrics(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 96.dp, bottom = 220.dp)
+        contentPadding = PaddingValues(start = 28.dp, end = 28.dp, top = 40.dp, bottom = 220.dp)
     ) {
         itemsIndexed(lines) { index, line ->
             val isCurrent = index == currentIndex
@@ -2859,7 +2930,7 @@ private fun SyncedLyrics(
             val activeSize = (fontSizeSp + 2).coerceIn(18, 34).sp
             val inactiveSize = (fontSizeSp - 2).coerceIn(14, 28).sp
             Text(
-                text = line.text.ifBlank { "♪" },
+                text = (translation?.displayLine(line.text, index, mode) ?: line.text).ifBlank { "♪" },
                 color = Color.White,
                 fontSize = if (isCurrent) activeSize else inactiveSize,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,

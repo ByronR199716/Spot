@@ -4,14 +4,31 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.res.loadImageBitmap
 import androidx.compose.ui.res.useResource
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import com.marco.nuvox.player.SmartPlaylistsProvider
+import com.marco.nuvox.player.SimilarSongsEngine
+import com.marco.nuvox.data.PlayStatsStore
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,6 +39,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -34,6 +52,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
@@ -66,6 +85,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Podcasts
@@ -83,14 +103,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -104,6 +121,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -117,6 +135,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -128,8 +147,13 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -167,6 +191,9 @@ import com.marco.nuvox.data.toSearchResult
 import com.marco.nuvox.player.LyricLine
 import com.marco.nuvox.player.LyricsRepository
 import com.marco.nuvox.player.LyricsResult
+import com.marco.nuvox.player.LyricsDisplayMode
+import com.marco.nuvox.player.LyricsTranslationResult
+import com.marco.nuvox.player.TranslatedLyrics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -190,17 +217,19 @@ import org.json.JSONObject
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
+import androidx.compose.material.icons.filled.Settings
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
-// Paleta tomada de la app Android: casi negro, verde, píldora blanca en el ítem activo.
-private val Bg = Color(0xFF121212)
-private val RailBg = Color(0xFF0B0B0B)
-private val CardBg = Color(0xFF1E1E1E)
-private val Green = Color(0xFF1ED760)
-private val Muted = Color(0xFFB3B3B3)
+private val Bg @Composable get() = LocalDesktopPalette.current.bg
+private val RailBg @Composable get() = LocalDesktopPalette.current.rail
+private val CardBg @Composable get() = LocalDesktopPalette.current.card
+private val Green @Composable get() = LocalDesktopPalette.current.accent
+private val Muted @Composable get() = LocalDesktopPalette.current.muted
 private val ErrorRed = Color(0xFFFF6B6B)
 // Texto principal: blanco. Se fija como color por defecto de TODA la app (ver NuvoxTheme).
 private val TextMain = Color.White
@@ -214,20 +243,43 @@ private val dataDir: File by lazy {
     File(appData, "Nuvox/datastore").apply { mkdirs() }
 }
 
-// Guarda la sesión (cookie, foto) en %APPDATA%\Nuvox\session.json.
-// En Android esto lo hace SharedPreferences; en PC hay que decírselo a YTMusicApi.
+// Guarda la sesión (cookie, foto) en %APPDATA%\Nuvox\session.json, cifrada con
+// DPAPI (Windows). En Android esto lo hace SharedPreferences; en PC hay que
+// decírselo a YTMusicApi.
+//
+// Los archivos viejos en texto plano se migran solos: al leerlos se detecta que
+// no tienen la cabecera DPAPI, se cargan y se reescriben cifrados.
 private class FileSessionStorage(private val file: File) : SessionStorage {
     private val data = HashMap<String, String>()
 
     init {
-        try {
-            if (file.exists()) {
-                val o = JSONObject(file.readText())
-                for (k in o.keys()) data[k] = o.getString(k)
-            }
-        } catch (e: Exception) {
-            // archivo ilegible: se empieza sin sesión
-        }
+        load()
+    }
+
+    private fun load() {
+        val raw = runCatching { if (file.exists()) file.readBytes() else null }
+            .getOrNull() ?: return
+
+        val encrypted = raw.hasSessionMagic()
+        val jsonBytes = if (encrypted) {
+            SessionCrypto.unprotect(raw.copyOfRange(SessionCrypto.MAGIC.size, raw.size))
+        } else {
+            // Formato viejo: JSON en claro. Se acepta para migrar, nunca para escribir.
+            raw
+        } ?: return
+
+        val parsed = runCatching {
+            val o = JSONObject(String(jsonBytes, Charsets.UTF_8))
+            val loaded = HashMap<String, String>()
+            for (k in o.keys()) loaded[k] = o.getString(k)
+            loaded
+        }.getOrNull() ?: return
+
+        data.clear()
+        data.putAll(parsed)
+
+        // Migración transparente: reescribir el archivo en claro como DPAPI.
+        if (!encrypted && data.isNotEmpty()) save()
     }
 
     @Synchronized
@@ -246,10 +298,34 @@ private class FileSessionStorage(private val file: File) : SessionStorage {
     }
 
     private fun save() {
+        val tmp = File(file.parentFile, file.name + ".tmp")
         try {
             file.parentFile?.mkdirs()
-            file.writeText(JSONObject(data).toString())
+            val json = JSONObject(data).toString().toByteArray(Charsets.UTF_8)
+            val encrypted = SessionCrypto.protect(json)
+            if (encrypted == null) {
+                // Fail-closed: si DPAPI falla NO se guardan cookies en texto plano.
+                // La sesión sigue viva en memoria, pero no se persiste.
+                System.err.println(
+                    "Nuvox: no se pudo cifrar session.json con DPAPI; no se guardó la sesión."
+                )
+                return
+            }
+            tmp.writeBytes(SessionCrypto.MAGIC + encrypted)
+            runCatching {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            }.onFailure {
+                // Algunos filesystems no soportan ATOMIC_MOVE: reemplazo simple.
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
         } catch (e: Exception) {
+            System.err.println("Nuvox: no se pudo guardar session.json: ${e.message}")
+            runCatching { tmp.delete() }
         }
     }
 }
@@ -270,6 +346,11 @@ private data class Song(
     val description: String? = null,
     val publishedText: String? = null,
     val durationText: String? = null
+)
+
+private fun com.marco.nuvoxtube.TubeVideo.asDesktopSong() = Song(
+    id, title, channel, thumbnail, durationSeconds,
+    toFav = { FavoriteSong(id, title, channel, thumbnail, System.currentTimeMillis()) }
 )
 
 private enum class Loop { OFF, ALL, ONE }
@@ -791,6 +872,8 @@ private fun saveSongsAsNewPlaylist(name: String, songs: List<Song>) {
 }
 
 fun main() {
+    configureBundledVlc()
+    PlayStatsStore.init(File(dataDir.parentFile, "play_stats.json"))
     // Sin esto, YTMusicApi no sabe dónde guardar la sesión en PC y el login falla.
     YTMusicApi.sessionStorageFactory = { sessionStore }
 
@@ -812,6 +895,13 @@ fun main() {
         }
         val favs = remember { FavoritesController(scope) }
         val account = remember { AccountController(scope) }
+        val paletteFile = remember { File(dataDir.parentFile, "desktop_theme.txt") }
+        var palette by remember { mutableStateOf(readDesktopPalette(paletteFile)) }
+        var paletteError by remember { mutableStateOf(false) }
+        val logoFile = remember { File(dataDir.parentFile, "desktop_logo.txt") }
+        var logo by remember { mutableStateOf(readDesktopLogo(logoFile)) }
+        var logoError by remember { mutableStateOf(false) }
+        var partyMode by remember { mutableStateOf(false) }
         // Sube cada vez que se aprieta Ctrl+Espacio: el buscador global lo escucha y toma el foco.
         var focusSearchTick by remember { mutableStateOf(0) }
 
@@ -821,13 +911,18 @@ fun main() {
                 exitApplication()
             },
             title = "Nuvox",
-            icon = BitmapPainter(useResource("nuvox-icon.png", ::loadImageBitmap)),
-            state = rememberWindowState(size = DpSize(1180.dp, 760.dp)),
+            icon = BitmapPainter(useResource(logo.resource, ::loadImageBitmap)),
+            state = rememberWindowState(size = DpSize(1360.dp, 860.dp)),
             // Ctrl+Espacio = ir al buscador. Espacio solo = pausa/play (si hay un campo de texto
             // con foco, él se queda con la tecla).
             onKeyEvent = { ev ->
                 when {
+                    partyMode && ev.type == KeyEventType.KeyDown && ev.key == Key.Escape -> {
+                        partyMode = false
+                        true
+                    }
                     ev.type == KeyEventType.KeyDown && ev.key == Key.Spacebar && ev.isCtrlPressed -> {
+                        partyMode = false
                         focusSearchTick += 1
                         true
                     }
@@ -839,12 +934,31 @@ fun main() {
                 }
             }
         ) {
-            NuvoxTheme {
+            NuvoxTheme(palette) {
                 CompositionLocalProvider(
                     LocalDownloads provides downloads,
                     LocalPodcasts provides podcasts
                 ) {
-                    App(player, favs, account, focusSearchTick)
+                    App(
+                        player = player,
+                        favs = favs,
+                        account = account,
+                        selectedPalette = palette,
+                        paletteError = paletteError,
+                        selectedLogo = logo,
+                        logoError = logoError,
+                        onPalette = { selected ->
+                            paletteError = !saveDesktopPalette(paletteFile, selected)
+                            if (!paletteError) palette = selected
+                        },
+                        onLogo = { selected ->
+                            logoError = !saveDesktopLogo(logoFile, selected)
+                            if (!logoError) logo = selected
+                        },
+                        partyMode = partyMode,
+                        onPartyMode = { partyMode = it },
+                        focusSearchTick = focusSearchTick
+                    )
                 }
             }
         }
@@ -919,7 +1033,7 @@ private val downloadsDir: File by lazy {
 }
 
 // Se baja de a trozos de 8 MB: googlevideo frena los pedidos de archivos enteros.
-private const val DOWNLOAD_CHUNK = 8L * 1024 * 1024
+
 
 private class DownloadsController(private val scope: CoroutineScope) {
     /** Descargas que existen de verdad en el disco, las más nuevas primero. */
@@ -1006,12 +1120,12 @@ private class DownloadsController(private val scope: CoroutineScope) {
                 lastError = "no se pudo obtener el audio de esta canción."
                 break
             }
-            val tmp = File(downloadsDir, "${song.videoId}.part")
+            val tmp = File.createTempFile("audio-", ".part", downloadsDir)
             try {
-                val ext = downloadTo(url, tmp)
+                val mime = downloadMedia(http, url, tmp, 1024L * 1024 * 1024)
+                val ext = if (mime.contains("webm", ignoreCase = true)) "webm" else "m4a"
                 val dest = File(downloadsDir, "${song.videoId}.$ext")
-                if (dest.exists()) dest.delete()
-                if (!tmp.renameTo(dest)) return "no se pudo guardar el archivo en ${downloadsDir.absolutePath}."
+                java.nio.file.Files.move(tmp.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 DownloadsStore.addDownload(
                     dataDir,
                     DownloadedSong(
@@ -1037,51 +1151,11 @@ private class DownloadsController(private val scope: CoroutineScope) {
         return lastError
     }
 
-    /** Baja [url] a [tmp] en trozos con el encabezado Range. Devuelve la extensión (m4a o webm). */
-    private fun downloadTo(url: String, tmp: File): String {
-        var ext = "m4a"
-        var start = 0L
-        var total = -1L
-        tmp.outputStream().use { out ->
-            while (total < 0L || start < total) {
-                val req = Request.Builder()
-                    .url(url)
-                    .header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-                    )
-                    .header("Range", "bytes=$start-${start + DOWNLOAD_CHUNK - 1}")
-                    .build()
-                val written = http.newCall(req).execute().use { r ->
-                    if (!r.isSuccessful) throw java.io.IOException("el servidor rechazó la descarga (HTTP ${r.code}).")
-                    val body = r.body ?: throw java.io.IOException("el servidor devolvió una respuesta vacía.")
-                    if (start == 0L) {
-                        ext = if ((r.header("Content-Type") ?: "").contains("webm")) "webm" else "m4a"
-                    }
-                    val range = r.header("Content-Range")
-                    // -2 = el servidor ignoró Range y mandó el archivo entero.
-                    total = if (range != null) range.substringAfter('/').toLongOrNull() ?: -1L else -2L
-                    body.byteStream().use { input -> input.copyTo(out) }
-                }
-                if (written <= 0L) break
-                start += written
-                if (total == -2L) total = start
-                else if (total < 0L && written < DOWNLOAD_CHUNK) total = start
-            }
-        }
-        if (start <= 0L) throw java.io.IOException("el archivo bajó vacío.")
-        return ext
-    }
-
     fun remove(videoId: String) {
-        val path = localPathOf(videoId)
-        appScope.launch {
-            try {
-                if (path != null) File(path).delete()
-                DownloadsStore.removeDownload(dataDir, videoId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
+        val song = items.firstOrNull { it.videoId == videoId } ?: return
+        scope.launch {
+            if (!DownloadsStore.deleteDownloadedFile(dataDir, song)) {
+                notice = Notice("No se pudo eliminar ${song.title}", true)
             }
         }
     }
@@ -1157,8 +1231,33 @@ private fun parseCookiesBundle(rawMusic: String, rawAccounts: String): ParsedCoo
     return ParsedCookiesInput(
         musicCookie = music,
         accountsCookie = acc.takeIf { it.isNotBlank() },
-        detectedAccountsHost = host
+        detectedAccountsHost = host?.let { sanitizeAccountsHost(it) }
     )
+}
+
+private val REGIONAL_ACCOUNTS_HOST = Regex(
+    """^accounts\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * Solo se acepta `accounts.google.com` o una variante regional conocida
+ * (`accounts.google.com.ar`, `accounts.google.co.uk`, ...). Evita que un host
+ * pegado a mano mande las cookies de cuentas a un dominio de terceros.
+ */
+private fun sanitizeAccountsHost(raw: String?, fallback: String = "accounts.google.com"): String {
+    val clean = raw.orEmpty()
+        .trim()
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .substringBefore('/')
+        .trim()
+        .lowercase()
+    return when {
+        clean == "accounts.google.com" -> clean
+        REGIONAL_ACCOUNTS_HOST.matches(clean) -> clean
+        else -> fallback
+    }
 }
 
 private class AccountController(private val scope: CoroutineScope) {
@@ -1223,7 +1322,7 @@ private class AccountController(private val scope: CoroutineScope) {
         val host = sessionStore.getString("accounts_host") ?: "accounts.google.com"
         hasMusicSapisid = music?.contains("SAPISID") == true || music?.contains("__Secure-3PAPISID") == true
         hasAccountsCookie = !acc.isNullOrBlank()
-        savedAccountsHost = host
+        savedAccountsHost = sanitizeAccountsHost(host, "accounts.google.com")
     }
 
     private suspend fun refresh() {
@@ -1262,8 +1361,10 @@ private class AccountController(private val scope: CoroutineScope) {
             error = "Esa cookie no parece de una sesión iniciada (falta SAPISID). Copiala del encabezado cookie de una petición a music.youtube.com."
             return
         }
-        val finalHost = bundle.detectedAccountsHost
-            ?: accountsHostInput.trim().removePrefix("https://").trimEnd('/').ifBlank { "accounts.google.com" }
+        val finalHost = sanitizeAccountsHost(
+            bundle.detectedAccountsHost ?: accountsHostInput,
+            "accounts.google.com"
+        )
 
         scope.launch {
             busy = true
@@ -1322,7 +1423,10 @@ private class AccountController(private val scope: CoroutineScope) {
                 error = "No hay cookie de música guardada."
                 return@launch
             }
-            val cleanHost = accountsHostInput.trim().removePrefix("https://").trimEnd('/').ifBlank { savedAccountsHost }
+            val cleanHost = sanitizeAccountsHost(
+                accountsHostInput,
+                sanitizeAccountsHost(savedAccountsHost)
+            )
             val accCookie = extractCookie(rawAccountsCookie, "google.").ifBlank {
                 sessionStore.getString("accounts_cookie").orEmpty()
             }.takeIf { it.isNotBlank() }
@@ -1443,7 +1547,7 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     if (account.loggedIn && !account.photoUrl.isNullOrBlank()) {
                         RemoteImage(account.photoUrl!!, Modifier.fillMaxSize())
                     } else {
-                        Icon(
+                        DesktopIcon(
                             Icons.Filled.AccountCircle,
                             contentDescription = null,
                             tint = if (account.loggedIn) Color.Black else Muted
@@ -1497,7 +1601,7 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                             enabled = !account.busy,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
                         ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            DesktopIcon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Recargar feed personalizado", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
@@ -1648,6 +1752,23 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
     private val player: MediaPlayer? = factory?.mediaPlayers()?.newMediaPlayer()
 
+    private val audioSettings = com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_audio")
+    val equalizerPresets: List<String> = factory?.equalizer()?.presets().orEmpty()
+    var equalizerPreset by mutableStateOf(audioSettings.getString("equalizer")?.takeIf { it in equalizerPresets })
+        private set
+
+    fun selectEqualizer(name: String?) {
+        val preset = name?.takeIf { it in equalizerPresets }
+        try {
+            audioSettings.edit { if (preset == null) remove("equalizer") else putString("equalizer", preset) }
+            player?.audio()?.setEqualizer(preset?.let { factory?.equalizer()?.newEqualizer(it) })
+            equalizerPreset = preset
+        } catch (e: java.io.IOException) {
+            val error = "No se pudo guardar el ajuste del ecualizador."
+            if (message != error) message = error
+        }
+    }
+
     var current by mutableStateOf<Song?>(null)
         private set
     var isPlaying by mutableStateOf(false)
@@ -1733,8 +1854,10 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     init {
         if (player == null) message = NO_VLC
+        equalizerPreset?.let { selectEqualizer(it) }
         player?.events()?.addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
             override fun playing(mediaPlayer: MediaPlayer) {
+                trackListening(true)
                 isPlaying = true
                 loading = false
                 try {
@@ -1756,11 +1879,13 @@ private class PlayerController(private val scope: CoroutineScope) {
             }
 
             override fun paused(mediaPlayer: MediaPlayer) {
+                trackListening(false)
                 isPlaying = false
                 saveCurrentEpisodeProgress(force = true)
             }
 
             override fun stopped(mediaPlayer: MediaPlayer) {
+                trackListening(false)
                 isPlaying = false
                 saveCurrentEpisodeProgress(force = true)
             }
@@ -1776,12 +1901,16 @@ private class PlayerController(private val scope: CoroutineScope) {
 
             // VLC no permite llamarlo de vuelta desde su propio hilo de eventos: se pasa al scope.
             override fun finished(mediaPlayer: MediaPlayer) {
+                finishListening()
                 isPlaying = false
                 val doneSong = current
                 if (doneSong != null && doneSong.isPodcastEpisode) {
                     appScope.launch {
                         try {
                             EpisodeProgressStore.markFinished(dataDir, doneSong.videoId)
+                        } catch (e: java.io.IOException) {
+                            val error = "No se pudo guardar el progreso del episodio."
+                            if (message != error) message = error
                         } catch (e: Exception) {
                         }
                     }
@@ -1829,6 +1958,9 @@ private class PlayerController(private val scope: CoroutineScope) {
                     channel = song.artist,
                     thumbnailUrl = song.thumbnail
                 )
+            } catch (e: java.io.IOException) {
+                val error = "No se pudo guardar el progreso del episodio."
+                if (message != error) message = error
             } catch (e: Exception) {
             }
         }
@@ -1866,7 +1998,11 @@ private class PlayerController(private val scope: CoroutineScope) {
         playQueue(listOf(song), 0, PlaySource("Canciones relacionadas"))
         scope.launch {
             val related: List<Song> = try {
-                YTMusicApi.getRelatedSongs(song.videoId).map { r ->
+                val seed = com.marco.nuvox.data.SearchResult(
+                    videoId = song.videoId, title = song.title, artist = song.artist, duration = song.durationSec,
+                    thumbnail = song.thumbnail, views = "", durationText = "", publishedTime = ""
+                )
+                SimilarSongsEngine.generate(dataDir, seed, limit = 22).map { r ->
                     Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
                 }
             } catch (e: CancellationException) {
@@ -1897,7 +2033,30 @@ private class PlayerController(private val scope: CoroutineScope) {
         }
     }
 
+    private var heardMillis = 0L
+    private var segmentStart = 0L
+    var statsVersion by mutableStateOf(0)
+        private set
+
+    @Synchronized private fun trackListening(playing: Boolean) {
+        val now = System.nanoTime()
+        if (segmentStart != 0L) heardMillis += (now - segmentStart) / 1_000_000L
+        segmentStart = if (playing) now else 0L
+    }
+
+    @Synchronized private fun finishListening() {
+        trackListening(false)
+        val song = current
+        val threshold = if (lengthMs > 0L) minOf(30_000L, lengthMs / 2) else 30_000L
+        if (song != null && heardMillis >= threshold && heardMillis > 0) {
+            PlayStatsStore.recordPlay(song.videoId, song.title, song.artist, song.thumbnail, heardMillis)
+            statsVersion++
+        }
+        heardMillis = 0
+    }
+
     private fun startCurrent() {
+        finishListening()
         val song = queue.getOrNull(index) ?: return
         current = song
         if (attempts == 0) {
@@ -1944,7 +2103,7 @@ private class PlayerController(private val scope: CoroutineScope) {
                 }
                 local != null -> {
                     usingLocal = true
-                    p.media().play(File(local).toPath().toUri().toString())
+                    p.media().play(File(local).absolutePath)
                     p.audio().setVolume(volume.toInt())
                 }
                 url == null -> {
@@ -1979,6 +2138,12 @@ private class PlayerController(private val scope: CoroutineScope) {
             isPlaying = false
             message = "No se pudo reproducir «${song.title}»."
         }
+    }
+
+    fun pauseForVideo() {
+        job?.cancel()
+        loading = false
+        player?.controls()?.setPause(true)
     }
 
     fun togglePlay() {
@@ -2045,37 +2210,32 @@ private class PlayerController(private val scope: CoroutineScope) {
     /** Reordena un tema en la cola manteniendo `index` en el tema que está sonando. */
     fun moveQueueItem(from: Int, to: Int) {
         if (from !in queue.indices || to !in queue.indices || from == to) return
-        val mutable = queue.toMutableList()
-        val moved = mutable.removeAt(from)
-        mutable.add(to, moved)
-        index = when {
-            index == from -> to
-            from < index && to >= index -> index - 1
-            from > index && to <= index -> index + 1
-            else -> index
+        fun movedIndex(position: Int): Int = when {
+            position == from -> to
+            from < position && to >= position -> position - 1
+            from > position && to <= position -> position + 1
+            else -> position
         }
-        queue = mutable
+        index = movedIndex(index)
+        for (i in history.indices) history[i] = movedIndex(history[i])
+        queue = queue.toMutableList().apply { add(to, removeAt(from)) }
     }
 
     /** Quita un tema de la cola. Si era el que estaba sonando, pasa al siguiente o frena. */
     fun removeQueueItem(targetIdx: Int) {
         if (targetIdx !in queue.indices) return
-        val wasCurrent = targetIdx == index
-        val mutable = queue.toMutableList().also { it.removeAt(targetIdx) }
-        queue = mutable
-        if (mutable.isEmpty()) {
-            job?.cancel()
-            player?.controls()?.stop()
-            isPlaying = false
-            loading = false
-            current = null
-            index = -1
-            positionMs = 0L
-            lengthMs = 0L
+        if (queue.size == 1) {
+            clearQueue()
             return
         }
-        if (wasCurrent) {
-            index = targetIdx.coerceAtMost(mutable.lastIndex)
+        history.removeAll { it == targetIdx }
+        for (i in history.indices) {
+            if (history[i] > targetIdx) history[i] -= 1
+        }
+        queue = queue.toMutableList().apply { removeAt(targetIdx) }
+        if (targetIdx == index) {
+            saveCurrentEpisodeProgress(force = true)
+            index = targetIdx.coerceAtMost(queue.lastIndex)
             attempts = 0
             pendingStartSeekMs = 0L
             startCurrent()
@@ -2130,7 +2290,11 @@ private class PlayerController(private val scope: CoroutineScope) {
         if (queue.isEmpty()) {
             playQueue(listOf(song), 0, PlaySource("Cola"))
         } else {
-            queue = queue.toMutableList().also { it.add((index + 1).coerceIn(0, it.size), song) }
+            val insertAt = index + 1
+            for (i in history.indices) {
+                if (history[i] >= insertAt) history[i] += 1
+            }
+            queue = queue.toMutableList().apply { add(insertAt, song) }
         }
     }
 
@@ -2146,6 +2310,7 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
 
     fun release() {
+        finishListening()
         saveCurrentEpisodeProgress(force = true)
         try {
             player?.release()
@@ -2165,34 +2330,94 @@ private val imageCache = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, 
 }
 
 @Composable
-private fun RemoteImage(url: String, modifier: Modifier = Modifier) {
-    var bmp by remember(url) {
-        mutableStateOf<ImageBitmap?>(synchronized(imageCache) { imageCache[url] })
-    }
+private fun rememberRemoteImage(url: String): ImageBitmap? {
+    var bmp by remember(url) { mutableStateOf(synchronized(imageCache) { imageCache[url] }) }
     LaunchedEffect(url) {
         if (bmp == null && url.isNotBlank()) {
-            bmp = withContext(Dispatchers.IO) {
-                try {
-                    val fixed = if (url.startsWith("//")) "https:$url" else url
-                    val bytes = http.newCall(Request.Builder().url(fixed).build()).execute().use { r ->
-                        if (r.isSuccessful) r.body?.bytes() else null
-                    }
-                    bytes?.let { SkiaImage.makeFromEncoded(it).toComposeImageBitmap() }
-                        ?.also { synchronized(imageCache) { imageCache[url] = it } }
-                } catch (e: Exception) {
-                    null
-                }
-            }
+            bmp = withContext(Dispatchers.IO) { loadImage(url) }
         }
     }
-    Box(modifier.background(Color(0xFF2C2C2C))) {
-        bmp?.let {
+    return bmp
+}
+
+@Composable
+internal fun RemoteImage(url: String, modifier: Modifier = Modifier) {
+    val bmp = rememberRemoteImage(url)
+    Box(modifier.background(CardBg), contentAlignment = Alignment.Center) {
+        if (bmp != null) {
             Image(
-                bitmap = it,
+                bitmap = bmp,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            DesktopIcon(Icons.Filled.MusicNote, null, Modifier.size(20.dp), tint = Muted)
+        }
+    }
+}
+
+private data class PlaybackArtwork(val bitmap: ImageBitmap?, val title: String?)
+
+@Composable
+private fun rememberPlaybackArtwork(song: Song?): PlaybackArtwork {
+    val url = song?.thumbnail.orEmpty()
+    val title = song?.title
+    var artwork by remember {
+        mutableStateOf(PlaybackArtwork(synchronized(imageCache) { imageCache[url] }, title))
+    }
+    LaunchedEffect(url, title) {
+        val bitmap = if (url.isBlank()) null else withContext(Dispatchers.IO) { loadImage(url) }
+        artwork = PlaybackArtwork(bitmap, title)
+    }
+    return artwork
+}
+
+@Composable
+private fun PlaybackCover(
+    artwork: PlaybackArtwork,
+    modifier: Modifier,
+    panoramic: Boolean = false,
+    featured: Boolean = false
+) {
+    val palette = LocalDesktopPalette.current
+    val shape = if (featured) palette.panelShape else palette.artworkShape
+    AnimatedContent(
+        targetState = artwork,
+        modifier = modifier
+            .clip(shape)
+            .background(CardBg)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+        transitionSpec = {
+            when (palette) {
+                DesktopPalette.NIGHT ->
+                    (slideInHorizontally(tween(260)) { it / 4 } + fadeIn(tween(240))) togetherWith
+                        (slideOutHorizontally(tween(260)) { -it / 4 } + fadeOut(tween(210)))
+                DesktopPalette.VIOLET ->
+                    (scaleIn(tween(360), initialScale = 0.90f) + fadeIn(tween(340))) togetherWith fadeOut(tween(280))
+                DesktopPalette.OCEAN ->
+                    (slideInVertically(tween(330)) { it / 5 } + fadeIn(tween(300))) togetherWith
+                        (slideOutVertically(tween(300)) { -it / 5 } + fadeOut(tween(260)))
+            }
+        },
+        label = "Portada"
+    ) { frame ->
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val bitmap = frame.bitmap
+            if (bitmap == null) {
+                DesktopIcon(Icons.Filled.MusicNote, null, Modifier.size(if (featured) 64.dp else 24.dp), tint = Green)
+            } else {
+                if (panoramic) {
+                    Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = 0.32f)
+                    Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(Bg, Color.Transparent, Bg))))
+                }
+                Image(
+                    bitmap,
+                    contentDescription = frame.title?.let { "Portada de $it" },
+                    modifier = Modifier.fillMaxSize().padding(if (panoramic) 12.dp else 0.dp),
+                    contentScale = if (panoramic) ContentScale.Fit else ContentScale.Crop
+                )
+            }
         }
     }
 }
@@ -2240,42 +2465,59 @@ private fun dominantColor(bmp: ImageBitmap): Color {
 }
 
 @Composable
-private fun rememberCoverTint(url: String?, default: Color): Color {
-    var tint by remember { mutableStateOf(default) }
-    LaunchedEffect(url) {
-        if (!url.isNullOrBlank()) {
-            val c = withContext(Dispatchers.IO) { loadImage(url)?.let { dominantColor(it) } }
-            if (c != null) tint = c
+private fun rememberCoverTint(artwork: ImageBitmap?): Color {
+    var coverColor by remember(artwork) { mutableStateOf<Color?>(null) }
+    LaunchedEffect(artwork) {
+        if (artwork != null) {
+            coverColor = withContext(Dispatchers.Default) { dominantColor(artwork) }
         }
     }
-    val animated by animateColorAsState(tint, animationSpec = tween(700))
-    return animated
+    val base = lerp(CardBg, Green, 0.12f)
+    val tint by animateColorAsState(coverColor?.let { lerp(base, it, 0.5f) } ?: base, tween(500))
+    return tint
 }
 
 private fun clock(ms: Long): String = java.text.SimpleDateFormat("HH:mm").format(java.util.Date(ms))
 
 @Composable
-private fun NuvoxTheme(content: @Composable () -> Unit) {
+private fun NuvoxTheme(palette: DesktopPalette, content: @Composable () -> Unit) {
+    val accentSurface = lerp(palette.card, palette.accent, 0.20f)
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Green,
+            primary = palette.accent,
             onPrimary = Color.Black,
-            secondary = Green,
-            onSecondary = Color.Black,
-            background = Bg,
+            primaryContainer = accentSurface,
+            onPrimaryContainer = TextMain,
+            secondary = palette.muted,
+            onSecondary = palette.bg,
+            secondaryContainer = accentSurface,
+            onSecondaryContainer = TextMain,
+            background = palette.bg,
             onBackground = TextMain,
-            surface = Bg,
+            surface = palette.bg,
             onSurface = TextMain,
-            surfaceVariant = CardBg,
-            onSurfaceVariant = Muted,
-            outline = Color(0xFF6A6A6A),
-            outlineVariant = Color(0xFF333333)
+            surfaceVariant = palette.card,
+            onSurfaceVariant = palette.muted,
+            surfaceTint = palette.accent,
+            surfaceContainerLow = palette.rail,
+            surfaceContainer = palette.card,
+            surfaceContainerHigh = lerp(palette.card, palette.muted, 0.10f),
+            outline = lerp(palette.card, palette.muted, 0.58f),
+            outlineVariant = lerp(palette.card, palette.muted, 0.24f),
+            error = ErrorRed
+        ),
+        shapes = androidx.compose.material3.Shapes(
+            extraSmall = RoundedCornerShape(palette.artworkCorner / 2),
+            small = palette.artworkShape,
+            medium = palette.panelShape,
+            large = palette.panelShape,
+            extraLarge = RoundedCornerShape(palette.corner + 6.dp)
         )
     ) {
         // Antes los Text sin color propio salían NEGROS (el valor por defecto de Compose) sobre el
         // fondo casi negro: por eso no se leían los títulos ni los nombres de canciones.
         // Con esto, todo texto e ícono sin color explícito pasa a ser blanco.
-        CompositionLocalProvider(LocalContentColor provides TextMain) { content() }
+        CompositionLocalProvider(LocalDesktopPalette provides palette, LocalContentColor provides TextMain, content = content)
     }
 }
 
@@ -2309,7 +2551,7 @@ private fun fmt(ms: Long): String {
 private fun BackBar(title: String, onBack: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+            DesktopIcon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
         }
         Text(title, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -2328,8 +2570,17 @@ private fun MediaCard(
     player: PlayerController? = null,
     onClick: () -> Unit
 ) {
-    val w = if (wide) (if (big) 320.dp else 260.dp) else (if (big) 210.dp else 170.dp)
-    val h = if (wide) (if (big) 180.dp else 146.dp) else w
+    val palette = LocalDesktopPalette.current
+    val panoramic = palette == DesktopPalette.OCEAN && !round
+    val isWide = wide || panoramic
+    val framed = palette == DesktopPalette.VIOLET
+    val w = when {
+        panoramic -> if (big) 300.dp else 224.dp
+        isWide -> if (big) 304.dp else 240.dp
+        framed -> if (big) 218.dp else 172.dp
+        else -> if (big) 190.dp else 152.dp
+    }
+    val h = if (isWide) (w * 0.56f) else w
     val downloads = LocalDownloads.current
     var menu by remember { mutableStateOf(false) }
     var addDialog by remember { mutableStateOf(false) }
@@ -2337,12 +2588,29 @@ private fun MediaCard(
         AddToPlaylistDialog(songForMenu) { addDialog = false }
     }
 
-    Column(Modifier.width(w).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
-        Box(Modifier.width(w).height(h)) {
+    val shape = palette.panelShape
+    Column(
+        Modifier.width(w).clip(shape)
+            .background(if (framed) CardBg else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(if (framed) 9.dp else 0.dp)
+    ) {
+        Box(Modifier.fillMaxWidth().height(if (framed) h - 18.dp else h).clip(shape)) {
             RemoteImage(
                 thumbnail,
-                Modifier.fillMaxSize().clip(if (round) CircleShape else RoundedCornerShape(12.dp))
+                Modifier.fillMaxSize().clip(if (round) CircleShape else palette.artworkShape)
             )
+            if (panoramic) {
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xE7081720)), startY = 12f)
+                    )
+                )
+                Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
+                    Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(subtitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             if (songForMenu != null) {
                 Box(
                     Modifier
@@ -2354,7 +2622,7 @@ private fun MediaCard(
                         .clickable { menu = true },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Opciones", tint = Color.White, modifier = Modifier.size(18.dp))
+                    DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Opciones", tint = Color.White, modifier = Modifier.size(18.dp))
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         if (player != null) {
                             DropdownMenuItem(
@@ -2386,9 +2654,11 @@ private fun MediaCard(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(subtitle, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+        if (!panoramic) {
+            Spacer(Modifier.height(8.dp))
+            Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+        }
     }
 }
 
@@ -2406,19 +2676,22 @@ private fun SongRow(
     val downloads = LocalDownloads.current
     val podcasts = LocalPodcasts.current
     val epProgress = podcasts?.progressOf(song.videoId)
+    val palette = LocalDesktopPalette.current
     Column(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(CardBg)
+            .clip(palette.panelShape)
+            .background(if (isCurrent) MaterialTheme.colorScheme.primaryContainer else CardBg)
             .clickable(onClick = onClick)
-            .padding(10.dp)
+            .padding(if (palette == DesktopPalette.NIGHT) 7.dp else 11.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (number != null) {
                 Text("$number", color = Muted, modifier = Modifier.width(32.dp), fontSize = 14.sp)
             }
-            RemoteImage(song.thumbnail, Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)))
+            val coverSize = if (palette == DesktopPalette.NIGHT) 42.dp else 52.dp
+            val coverWidth = if (palette == DesktopPalette.OCEAN) 68.dp else coverSize
+            RemoteImage(song.thumbnail, Modifier.size(coverWidth, coverSize).clip(palette.artworkShape))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -2436,7 +2709,7 @@ private fun SongRow(
                 if (downloads.isDownloading(song.videoId)) {
                     CircularProgressIndicator(Modifier.padding(horizontal = 8.dp).size(16.dp), color = Green, strokeWidth = 2.dp)
                 } else if (downloads.isDownloaded(song.videoId)) {
-                    Icon(
+                    DesktopIcon(
                         Icons.Filled.DownloadDone,
                         contentDescription = "Descargada",
                         tint = Green,
@@ -2446,7 +2719,7 @@ private fun SongRow(
             }
             if (onToggleFav != null) {
                 IconButton(onClick = onToggleFav) {
-                    Icon(
+                    DesktopIcon(
                         if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = "Favorito",
                         tint = if (isFav) Green else Muted
@@ -2459,7 +2732,7 @@ private fun SongRow(
                 if (addDialog) AddToPlaylistDialog(song) { addDialog = false }
                 Box {
                     IconButton(onClick = { menu = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
+                        DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
@@ -2566,12 +2839,202 @@ private fun SongList(
 }
 
 @Composable
+private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
+    val artwork = rememberPlaybackArtwork(player.current)
+    val tint = rememberCoverTint(artwork.bitmap)
+    val palette = LocalDesktopPalette.current
+    val background = when (palette) {
+        DesktopPalette.NIGHT -> Brush.verticalGradient(listOf(tint, RailBg))
+        DesktopPalette.VIOLET -> Brush.radialGradient(listOf(tint, Bg, RailBg), radius = 1150f)
+        DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(RailBg, Bg, tint))
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .background(background)
+            .padding(20.dp)
+    ) {
+        val wide = maxWidth >= 760.dp
+        val queueWidth = (maxWidth * 0.34f).coerceIn(300.dp, 420.dp)
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DesktopIcon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Green)
+                Spacer(Modifier.width(10.dp))
+                Text("Modo Fiesta", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                OutlinedButton(onClick = onExit) {
+                    DesktopIcon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Salir de Fiesta")
+                }
+            }
+            if (wide) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    val queueModifier = Modifier.width(queueWidth).fillMaxHeight().clip(palette.panelShape)
+                    if (palette == DesktopPalette.OCEAN) QueuePanel(player, queueModifier)
+                    PartyNowPlaying(player, artwork, onExit, Modifier.weight(1f).fillMaxHeight())
+                    if (palette != DesktopPalette.OCEAN) QueuePanel(player, queueModifier)
+                }
+            } else {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    PartyNowPlaying(player, artwork, onExit, Modifier.fillMaxWidth().height(560.dp))
+                    QueuePanel(player, Modifier.fillMaxWidth().height(420.dp).clip(palette.panelShape))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyNowPlaying(
+    player: PlayerController,
+    artwork: PlaybackArtwork,
+    onExit: () -> Unit,
+    modifier: Modifier
+) {
+    val song = player.current
+    val palette = LocalDesktopPalette.current
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        if (song == null) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                DesktopIcon(Icons.Filled.MusicNote, contentDescription = null, tint = Green, modifier = Modifier.size(56.dp))
+                Text("Elegí una canción para empezar", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                Button(onClick = onExit) { Text("Volver a Nuvox") }
+            }
+        } else {
+            val panoramic = palette == DesktopPalette.OCEAN
+            val coverSize = minOf(maxWidth - 24.dp, (maxHeight - 312.dp).coerceAtLeast(144.dp), 392.dp)
+                .coerceAtLeast(0.dp)
+            val coverWidth = if (panoramic) (coverSize * 1.65f).coerceAtMost(maxWidth - 24.dp).coerceAtLeast(0.dp) else coverSize
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                PlaybackCover(artwork, Modifier.size(coverWidth, coverSize), panoramic = panoramic, featured = true)
+                Column(Modifier.widthIn(max = 580.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        song.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (song.artist.isNotBlank()) {
+                        Text(song.artist, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    player.message?.let { Text(it, color = ErrorRed) }
+                }
+                PlaybackProgress(player, Modifier.widthIn(max = 500.dp).fillMaxWidth())
+                PartyControls(player)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = player::toggleMute) {
+                        DesktopIcon(
+                            if (player.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (player.muted) "Activar sonido" else "Silenciar",
+                            tint = if (player.muted) Green else Muted
+                        )
+                    }
+                    Slider(
+                        value = player.volume,
+                        onValueChange = player::setVolumeLevel,
+                        valueRange = 0f..100f,
+                        modifier = Modifier.width(112.dp).semantics { contentDescription = "Volumen" }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyControls(player: PlayerController) {
+    val palette = LocalDesktopPalette.current
+    Row(
+        Modifier.clip(palette.panelShape).background(CardBg.copy(alpha = 0.72f)).padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = player::toggleShuffle) {
+            DesktopIcon(
+                Icons.Filled.Shuffle,
+                contentDescription = if (player.shuffle) "Desactivar aleatorio" else "Activar aleatorio",
+                tint = if (player.shuffle) Green else Muted
+            )
+        }
+        IconButton(onClick = player::previous, enabled = !player.loading) {
+            DesktopIcon(Icons.Filled.SkipPrevious, contentDescription = "Anterior", modifier = Modifier.size(30.dp))
+        }
+        Button(
+            onClick = player::togglePlay,
+            enabled = !player.loading,
+            modifier = Modifier.size(64.dp),
+            shape = palette.artworkShape,
+            contentPadding = PaddingValues(0.dp)
+        ) {
+            if (player.loading) {
+                CircularProgressIndicator(Modifier.size(26.dp), color = Green, strokeWidth = 2.dp)
+            } else {
+                DesktopIcon(
+                    if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (player.isPlaying) "Pausar" else "Reproducir",
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+        }
+        IconButton(onClick = { player.next() }) {
+            DesktopIcon(Icons.Filled.SkipNext, contentDescription = "Siguiente", modifier = Modifier.size(30.dp))
+        }
+        IconButton(onClick = player::cycleLoop) {
+            DesktopIcon(
+                if (player.loop == Loop.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                contentDescription = when (player.loop) {
+                    Loop.OFF -> "Repetición desactivada"
+                    Loop.ALL -> "Repetir cola"
+                    Loop.ONE -> "Repetir canción"
+                },
+                tint = if (player.loop == Loop.OFF) Muted else Green
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaybackProgress(player: PlayerController, modifier: Modifier = Modifier) {
+    val duration = player.lengthMs
+    val canSeek = duration > 0 && !player.loading && player.current != null
+    var drag by remember(player.current, player.index) { mutableStateOf<Float?>(null) }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        val elapsed = drag?.let { (it * duration).toLong() } ?: player.positionMs
+        Text(fmt(elapsed), fontSize = 12.sp, color = Muted)
+        Slider(
+            value = if (canSeek) drag ?: (player.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+            onValueChange = { drag = it },
+            onValueChangeFinished = {
+                if (canSeek) drag?.let { player.seekTo((it * duration).toLong()) }
+                drag = null
+            },
+            enabled = canSeek,
+            colors = SliderDefaults.colors(thumbColor = TextMain, activeTrackColor = Green),
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                .semantics { contentDescription = "Posición de reproducción" }
+        )
+        Text(if (duration > 0) fmt(duration) else "–:––", fontSize = 12.sp, color = Muted)
+    }
+}
+
+@Composable
 private fun PlayButton(text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
     ) {
-        Icon(Icons.Filled.PlayArrow, contentDescription = null)
+        DesktopIcon(Icons.Filled.PlayArrow, contentDescription = null)
         Spacer(Modifier.width(6.dp))
         Text(text, fontWeight = FontWeight.Bold)
     }
@@ -2584,6 +3047,14 @@ private fun App(
     player: PlayerController,
     favs: FavoritesController,
     account: AccountController,
+    selectedPalette: DesktopPalette,
+    paletteError: Boolean,
+    onPalette: (DesktopPalette) -> Unit,
+    selectedLogo: DesktopLogo,
+    logoError: Boolean,
+    onLogo: (DesktopLogo) -> Unit,
+    partyMode: Boolean,
+    onPartyMode: (Boolean) -> Unit,
     focusSearchTick: Int
 ) {
     var showAccount by remember { mutableStateOf(false) }
@@ -2593,7 +3064,6 @@ private fun App(
     var stack by remember { mutableStateOf<List<Route>>(emptyList()) }
     val open: (Route) -> Unit = { stack = stack + it }
     val back: () -> Unit = { stack = stack.dropLast(1) }
-    val tint = rememberCoverTint(player.current?.thumbnail, Color(0xFF1B2F28))
 
     // Buscador global (siempre arriba). Al buscar, se va a la sección Buscar y se ejecuta la búsqueda.
     val downloads = LocalDownloads.current
@@ -2602,6 +3072,9 @@ private fun App(
     val searchHistory by remember { SearchHistoryStore.getRecentSearches(dataDir) }.collectAsState(initial = emptyList())
     var pendingSearch by remember { mutableStateOf<PendingSearch?>(null) }
     var searchSeq by remember { mutableStateOf(0) }
+    var handledSearchFocus by remember { mutableIntStateOf(0) }
+    val tubeScope = rememberCoroutineScope()
+    val tubeState = remember { DesktopTubeState(dataDir, tubeScope) }
     val submitSearch: (String) -> Unit = { q ->
         val text = q.trim()
         if (text.isNotEmpty()) {
@@ -2614,85 +3087,148 @@ private fun App(
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Bg)) {
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            SideRail(
+    if (partyMode) {
+        PartyScreen(player, onExit = { onPartyMode(false) })
+        return
+    }
+
+    LaunchedEffect(focusSearchTick) {
+        if (focusSearchTick != handledSearchFocus && section == 4 && stack.isEmpty()) section = 1
+    }
+    val artwork = rememberPlaybackArtwork(player.current)
+    val tint = rememberCoverTint(artwork.bitmap)
+    val palette = LocalDesktopPalette.current
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
+        val verticalNav = palette == DesktopPalette.NIGHT && maxWidth >= 925.dp
+        val bottomNav = palette != DesktopPalette.OCEAN && !verticalNav
+        val libraryWidth = (maxWidth * 0.21f).coerceIn(150.dp, 264.dp)
+        val detailWidth = (maxWidth * 0.27f).coerceIn(220.dp, 355.dp)
+        val contentInset = if (maxWidth >= 1000.dp) 24.dp else 12.dp
+        val libraryVisible = showPlaylists && section != 4 && (panel == 0 || maxWidth >= 900.dp)
+        val navigation: @Composable () -> Unit = {
+            DesktopNavigation(
                 section,
                 account,
                 onAccount = { showAccount = true },
-                playlistsOpen = showPlaylists,
-                onPlaylists = { showPlaylists = !showPlaylists }
-            ) {
-                section = it
-                stack = emptyList()
-            }
-            if (showPlaylists) {
-                PlaylistsPanel(
-                    favs = favs,
-                    account = account,
-                    open = { route -> stack = listOf(route) },
-                    goLiked = {
-                        section = 2
-                        stack = emptyList()
-                    }
-                )
-            }
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(Brush.verticalGradient(listOf(tint, Bg), endY = 500f))
-            ) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
-                    GlobalSearchBar(searchState, focusSearchTick, submitSearch)
-                    downloads?.notice?.let { n -> NoticeBar(n) { downloads?.clearNotice() } }
-                    Spacer(Modifier.height(16.dp))
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        val route = stack.lastOrNull()
-                        if (route != null) {
-                            key(route) { DetailHost(route, player, favs, account, open, back, { showAccount = true }) }
-                        } else {
-                            when (section) {
-                                0 -> key(account.version) {
-                                    HomeScreen(player, favs, open) {
-                                        section = it
-                                        stack = emptyList()
+                playlistsOpen = libraryVisible,
+                onPlaylists = {
+                    if (showPlaylists && !libraryVisible && section != 4) panel = 0
+                    else showPlaylists = !showPlaylists
+                },
+                onParty = {
+                    searchState.listOpen = false
+                    onPartyMode(true)
+                },
+                onSelect = {
+                    section = it
+                    stack = emptyList()
+                },
+                vertical = verticalNav
+            )
+        }
+        Column(Modifier.fillMaxSize()) {
+            if (palette == DesktopPalette.OCEAN) navigation()
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (verticalNav) navigation()
+                if (libraryVisible) {
+                    PlaylistsPanel(
+                        favs = favs,
+                        account = account,
+                        modifier = Modifier.width(libraryWidth).fillMaxHeight(),
+                        open = { route -> stack = listOf(route) },
+                        goLiked = {
+                            section = 2
+                            stack = emptyList()
+                        }
+                    )
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(
+                            when (palette) {
+                                DesktopPalette.NIGHT -> Brush.verticalGradient(listOf(RailBg, Bg), endY = 340f)
+                                DesktopPalette.VIOLET -> Brush.radialGradient(listOf(tint, Bg), radius = 840f)
+                                DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(tint, Bg))
+                            }
+                        )
+                ) {
+                    Column(Modifier.fillMaxSize().padding(horizontal = contentInset, vertical = 16.dp)) {
+                        if (section != 4 || stack.isNotEmpty()) {
+                            GlobalSearchBar(
+                                searchState,
+                                focusSearchTick.takeIf { it != handledSearchFocus },
+                                onFocusHandled = { handledSearchFocus = it },
+                                onSubmit = submitSearch
+                            )
+                        }
+                        downloads?.notice?.let { n -> NoticeBar(n) { downloads.clearNotice() } }
+                        Spacer(Modifier.height(16.dp))
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            val route = stack.lastOrNull()
+                            if (route != null) {
+                                key(route) { DetailHost(route, player, favs, account, open, back, { showAccount = true }) }
+                            } else {
+                                when (section) {
+                                    0 -> key(account.version) {
+                                        HomeScreen(player, favs, open) {
+                                            section = it
+                                            stack = emptyList()
+                                        }
                                     }
+                                    1 -> SearchScreen(player, favs, open, pendingSearch) { pendingSearch = null }
+                                    5 -> DesktopSettings(
+                                        dataDir,
+                                        player.equalizerPresets,
+                                        player.equalizerPreset,
+                                        selectedPalette,
+                                        paletteError,
+                                        onPalette,
+                                        selectedLogo,
+                                        logoError,
+                                        onLogo,
+                                        player::selectEqualizer
+                                    )
+                                    4 -> TubeDesktop(tubeState, onVideo = player::pauseForVideo, onAudio = { video ->
+                                        player.playWithRelated(video.asDesktopSong())
+                                    }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) })
+                                    2 -> LibraryScreen(player, favs, open)
+                                    else -> key(account.version) { ExploreScreen(player, open) }
                                 }
-                                1 -> SearchScreen(player, favs, open, pendingSearch) { pendingSearch = null }
-                                2 -> LibraryScreen(player, favs, open)
-                                else -> key(account.version) { ExploreScreen(player, open) }
                             }
                         }
                     }
+                    // Desplegable del buscador: va DESPUÉS del contenido para dibujarse encima.
+                    SearchSuggestions(searchState, searchHistory) { q ->
+                        focusManager.clearFocus()
+                        submitSearch(q)
+                    }
                 }
-                // Desplegable del buscador: va DESPUÉS del contenido para dibujarse encima.
-                SearchSuggestions(searchState, searchHistory) { q ->
-                    focusManager.clearFocus()
-                    submitSearch(q)
-                }
-            }
-            when (panel) {
-                1 -> QueuePanel(player)
-                2 -> LyricsPanel(player)
-            }
-        }
-        if (showAccount) AccountDialog(account) { showAccount = false }
-        PlayerBar(
-            player = player,
-            favs = favs,
-            tint = tint,
-            panel = panel,
-            onPanel = { panel = if (panel == it) 0 else it },
-            onOpenRoute = { r -> stack = listOf(r) }
-        ) { src ->
-            when {
-                src.route != null -> stack = listOf(src.route)
-                src.section != null -> {
-                    section = src.section
-                    stack = emptyList()
+                when (panel) {
+                    1 -> QueuePanel(player, Modifier.width(detailWidth).fillMaxHeight())
+                    2 -> LyricsPanel(player, Modifier.width(detailWidth).fillMaxHeight())
                 }
             }
+            if (showAccount) AccountDialog(account) { showAccount = false }
+            PlayerBar(
+                player = player,
+                favs = favs,
+                artwork = artwork,
+                tint = tint,
+                panel = panel,
+                onPanel = { panel = if (panel == it) 0 else it },
+                onOpenRoute = { r -> stack = listOf(r) }
+            ) { src ->
+                when {
+                    src.route != null -> stack = listOf(src.route)
+                    src.section != null -> {
+                        section = src.section
+                        stack = emptyList()
+                    }
+                }
+            }
+            if (bottomNav) navigation()
         }
     }
 }
@@ -2703,6 +3239,7 @@ private fun App(
 private fun PlaylistsPanel(
     favs: FavoritesController,
     account: AccountController,
+    modifier: Modifier,
     open: (Route) -> Unit,
     goLiked: () -> Unit
 ) {
@@ -2717,7 +3254,7 @@ private fun PlaylistsPanel(
     var toRename by remember { mutableStateOf<Playlist?>(null) }
     var toDelete by remember { mutableStateOf<Playlist?>(null) }
 
-    Column(Modifier.width(268.dp).fillMaxHeight().background(RailBg).padding(12.dp)) {
+    Column(modifier.background(RailBg).padding(12.dp)) {
         // Pestañas Playlists | Álbumes (como en Zuno)
         Row(
             Modifier
@@ -2760,7 +3297,7 @@ private fun PlaylistsPanel(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                DesktopIcon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Nueva playlist", fontWeight = FontWeight.Bold)
             }
@@ -2956,7 +3493,7 @@ private fun YtLikedSongsScreen(
                     onClick = onOpenLogin,
                     colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.Black)
                 ) {
-                    Icon(Icons.Filled.AccountCircle, contentDescription = null)
+                    DesktopIcon(Icons.Filled.AccountCircle, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("Conectar cuenta", fontWeight = FontWeight.Bold)
                 }
@@ -2994,7 +3531,7 @@ private fun YtLikedSongsScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CardBg, contentColor = Color.White)
                     ) {
-                        Icon(Icons.Filled.Favorite, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
+                        DesktopIcon(Icons.Filled.Favorite, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(if (importedBanner) "Importadas a Favoritos" else "Importar a Favoritos", fontWeight = FontWeight.Bold)
                     }
@@ -3041,7 +3578,7 @@ private fun PlaylistPanelRow(
             if (!thumb.isNullOrBlank()) {
                 RemoteImage(thumb, Modifier.fillMaxSize())
             } else {
-                Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = Muted)
+                DesktopIcon(Icons.Filled.LibraryMusic, contentDescription = null, tint = Muted)
             }
         }
         Spacer(Modifier.width(10.dp))
@@ -3051,29 +3588,29 @@ private fun PlaylistPanelRow(
         }
         Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "Opciones de playlist", tint = Muted, modifier = Modifier.size(18.dp))
+                DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Opciones de playlist", tint = Muted, modifier = Modifier.size(18.dp))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
                     text = { Text("Renombrar") },
-                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                    leadingIcon = { DesktopIcon(Icons.Filled.Edit, contentDescription = null) },
                     onClick = { menu = false; onRename() }
                 )
                 DropdownMenuItem(
                     text = { Text("Subir") },
-                    leadingIcon = { Icon(Icons.Filled.ArrowUpward, contentDescription = null) },
+                    leadingIcon = { DesktopIcon(Icons.Filled.ArrowUpward, contentDescription = null) },
                     enabled = canMoveUp,
                     onClick = { menu = false; onMoveUp() }
                 )
                 DropdownMenuItem(
                     text = { Text("Bajar") },
-                    leadingIcon = { Icon(Icons.Filled.ArrowDownward, contentDescription = null) },
+                    leadingIcon = { DesktopIcon(Icons.Filled.ArrowDownward, contentDescription = null) },
                     enabled = canMoveDown,
                     onClick = { menu = false; onMoveDown() }
                 )
                 DropdownMenuItem(
                     text = { Text("Eliminar", color = ErrorRed) },
-                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = ErrorRed) },
+                    leadingIcon = { DesktopIcon(Icons.Filled.Delete, contentDescription = null, tint = ErrorRed) },
                     onClick = { menu = false; onDelete() }
                 )
             }
@@ -3107,7 +3644,7 @@ private fun PanelItem(
             if (!thumbnail.isNullOrBlank()) {
                 RemoteImage(thumbnail, Modifier.fillMaxSize())
             } else {
-                Icon(
+                DesktopIcon(
                     badgeIcon,
                     contentDescription = null,
                     tint = if (badgeColor == CardBg) Muted else badgeIconTint
@@ -3121,7 +3658,7 @@ private fun PanelItem(
         }
         if (onDelete != null) {
             IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = "Eliminar", tint = Muted, modifier = Modifier.size(18.dp))
+                DesktopIcon(Icons.Filled.Delete, contentDescription = "Eliminar", tint = Muted, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -3202,7 +3739,7 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
+                    DesktopIcon(Icons.Filled.Add, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Nueva playlist…", fontWeight = FontWeight.Bold, color = Green)
                 }
@@ -3265,7 +3802,7 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
                     Text("${pl.songs.size} canciones", color = Muted)
                 }
                 TextButton(onClick = { renaming = true }) {
-                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    DesktopIcon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Renombrar")
                 }
@@ -3304,123 +3841,102 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
 // ───────────────────────────── Cola de reproducción avanzada (Lote C) ─────────────────────────────
 
 @Composable
-private fun QueuePanel(player: PlayerController) {
+private fun QueuePanel(player: PlayerController, modifier: Modifier) {
     var saveAsPlaylistDialog by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
+    val queue = player.queue
+    val index = player.index
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    val palette = LocalDesktopPalette.current
+    val rowShape = palette.panelShape
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = index.coerceAtLeast(0))
 
-    Column(Modifier.width(340.dp).fillMaxHeight().background(RailBg).padding(14.dp)) {
+    Column(modifier.background(RailBg).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Cola de reproducción", fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
-                Text(
-                    if (player.queue.isEmpty()) "Sin canciones"
-                    else "${player.queue.size} temas" + (player.source?.let { " · ${it.label}" } ?: ""),
-                    color = Muted,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            DesktopIcon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Green)
+            Spacer(Modifier.width(8.dp))
+            Text("Cola de reproducción", style = MaterialTheme.typography.titleMedium)
         }
-        if (player.queue.isNotEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CardBg)
-                        .clickable { saveAsPlaylistDialog = true }
-                        .padding(vertical = 7.dp, horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        if (savedBanner) "✓ Guardada" else "+ Guardar como playlist",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (savedBanner) Green else Color.White,
-                        maxLines = 1
-                    )
-                }
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(CardBg)
-                        .clickable { player.clearQueue(keepCurrent = false) }
-                        .padding(vertical = 7.dp, horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("Vaciar", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ErrorRed)
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        if (player.queue.isEmpty()) {
-            Text("No hay nada en la cola.", color = Muted)
+        Spacer(Modifier.height(4.dp))
+        if (queue.isEmpty()) {
+            Text("La cola está vacía.", color = Muted)
         } else {
-            val listState = rememberLazyListState()
-            LaunchedEffect(player.index) {
-                if (player.index >= 0) listState.animateScrollToItem(player.index)
+            val count = if (queue.size == 1) "1 tema" else "${queue.size} temas"
+            Text(
+                count + (player.source?.let { " · ${it.label}" } ?: ""),
+                color = Muted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { saveAsPlaylistDialog = true }, modifier = Modifier.weight(1f)) {
+                    Text(if (savedBanner) "Playlist guardada" else "Guardar como playlist", fontSize = 12.sp)
+                }
+                TextButton(onClick = { player.clearQueue(keepCurrent = false) }) {
+                    Text("Vaciar", color = ErrorRed, fontSize = 12.sp)
+                }
             }
-            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                itemsIndexed(player.queue) { i, song ->
-                    val now = i == player.index
+            LaunchedEffect(index) {
+                if (index in queue.indices && listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                    listState.scrollToItem(index)
+                }
+            }
+            LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                itemsIndexed(queue) { i, song ->
+                    val current = i == index
                     Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (now) CardBg else Color.Transparent)
-                            .clickable { player.jumpTo(i) }
-                            .padding(6.dp),
+                        Modifier.fillMaxWidth().clip(rowShape)
+                            .background(if (current) MaterialTheme.colorScheme.primaryContainer else CardBg)
+                            .border(1.dp, if (current) Green.copy(alpha = 0.45f) else outline, rowShape),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RemoteImage(song.thumbnail, Modifier.size(38.dp).clip(RoundedCornerShape(6.dp)))
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                song.title,
-                                color = if (now) Green else Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(song.artist, color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier.weight(1f)
+                                .clickable(role = Role.Button, onClickLabel = "Reproducir") { player.jumpTo(i) }
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val coverWidth = if (palette == DesktopPalette.OCEAN) 52.dp else 40.dp
+                            RemoteImage(song.thumbnail, Modifier.size(coverWidth, 40.dp).clip(palette.artworkShape))
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    song.title,
+                                    color = if (current) Green else TextMain,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val detail = listOfNotNull("Tema actual".takeIf { current }, song.artist.takeIf { it.isNotBlank() })
+                                if (detail.isNotEmpty()) {
+                                    Text(
+                                        detail.joinToString(" · "),
+                                        color = Muted,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                         IconButton(
                             onClick = { player.moveQueueItem(i, i - 1) },
                             enabled = i > 0,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(
-                                Icons.Filled.ArrowUpward,
-                                contentDescription = "Subir",
-                                tint = if (i > 0) Muted else Color(0xFF3A3A3A),
-                                modifier = Modifier.size(15.dp)
-                            )
+                            DesktopIcon(Icons.Filled.ArrowUpward, "Subir en la cola", modifier = Modifier.size(16.dp))
                         }
                         IconButton(
                             onClick = { player.moveQueueItem(i, i + 1) },
-                            enabled = i < player.queue.lastIndex,
-                            modifier = Modifier.size(24.dp)
+                            enabled = i < queue.lastIndex,
+                            modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(
-                                Icons.Filled.ArrowDownward,
-                                contentDescription = "Bajar",
-                                tint = if (i < player.queue.lastIndex) Muted else Color(0xFF3A3A3A),
-                                modifier = Modifier.size(15.dp)
-                            )
+                            DesktopIcon(Icons.Filled.ArrowDownward, "Bajar en la cola", modifier = Modifier.size(16.dp))
                         }
-                        IconButton(
-                            onClick = { player.removeQueueItem(i) },
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = "Quitar de la cola",
-                                tint = Muted,
-                                modifier = Modifier.size(15.dp)
-                            )
+                        IconButton(onClick = { player.removeQueueItem(i) }, modifier = Modifier.size(32.dp)) {
+                            DesktopIcon(Icons.Filled.Close, "Quitar de la cola", modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -3445,9 +3961,10 @@ private fun QueuePanel(player: PlayerController) {
 }
 
 @Composable
-private fun LyricsPanel(player: PlayerController) {
+private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
     val song = player.current
-    Column(Modifier.width(360.dp).fillMaxHeight().background(RailBg).padding(16.dp)) {
+    var target by remember { mutableStateOf("es") }
+    Column(modifier.background(RailBg).padding(16.dp)) {
         Text("Letra", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
         if (song == null) {
             Spacer(Modifier.height(12.dp))
@@ -3461,21 +3978,50 @@ private fun LyricsPanel(player: PlayerController) {
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(12.dp))
-            Loader(song.videoId, {
+            val seconds = (player.lengthMs / 1_000).toInt().takeIf { it > 0 }
+            var retry by remember(song.videoId) { mutableIntStateOf(0) }
+            var mode by remember(song.videoId) { mutableStateOf(LyricsDisplayMode.ORIGINAL) }
+            var source by remember(song.videoId) { mutableStateOf<String?>(null) }
+            var retryTranslation by remember(song.videoId) { mutableIntStateOf(0) }
+            Loader(Triple(song.videoId, seconds, retry), {
                 LyricsRepository.fetchLyrics(
                     song.title,
                     song.artist,
                     null,
-                    if (song.durationSec > 0) song.durationSec else null
+                    seconds
                 )
             }) { res ->
+                val hasLyrics = res is LyricsResult.Synced || res is LyricsResult.PlainOnly
+                val requested = hasLyrics && mode != LyricsDisplayMode.ORIGINAL
+                var translated by remember(song.videoId, res, source, target, requested, retryTranslation) {
+                    mutableStateOf<LyricsTranslationResult?>(null)
+                }
+                LaunchedEffect(song.videoId, res, source, target, requested, retryTranslation) {
+                    if (requested) translated = desktopLyricsTranslator.translate(res, source, target)
+                }
+                val translation = (translated as? LyricsTranslationResult.Ready)?.translation
+                if (hasLyrics) {
+                    DesktopLyricsControls(
+                        desktopLyricsTranslator.languages, mode, source, target, translated,
+                        onMode = { mode = it }, onSource = { source = it }, onTarget = { target = it },
+                        onRetry = { retryTranslation++ }
+                    )
+                }
                 when (res) {
-                    is LyricsResult.Synced -> SyncedLyrics(res.lines, player)
+                    is LyricsResult.Synced -> SyncedLyrics(res.lines, player, mode, translation)
                     is LyricsResult.PlainOnly -> LazyColumn {
-                        item { Text(res.text, lineHeight = 26.sp) }
+                        item {
+                            val text = remember(res, translation, mode) {
+                                translation?.displayPlain(res.text, mode) ?: res.text
+                            }
+                            Text(text, lineHeight = 26.sp)
+                        }
                     }
                     is LyricsResult.NotFound -> Text("No se encontró la letra de esta canción.", color = Muted)
-                    is LyricsResult.Error -> Text("No se pudo cargar la letra: ${res.message}", color = ErrorRed)
+                    is LyricsResult.Error -> {
+                        Text(res.message, color = ErrorRed)
+                        TextButton(onClick = { retry++ }) { Text("Reintentar") }
+                    }
                 }
             }
         }
@@ -3483,7 +4029,9 @@ private fun LyricsPanel(player: PlayerController) {
 }
 
 @Composable
-private fun SyncedLyrics(lines: List<LyricLine>, player: PlayerController) {
+private fun SyncedLyrics(
+    lines: List<LyricLine>, player: PlayerController, mode: LyricsDisplayMode, translation: TranslatedLyrics?
+) {
     val active = LyricsRepository.currentLineIndex(lines, player.positionMs)
     val state = rememberLazyListState()
     LaunchedEffect(active) {
@@ -3492,7 +4040,7 @@ private fun SyncedLyrics(lines: List<LyricLine>, player: PlayerController) {
     LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         itemsIndexed(lines) { i, line ->
             Text(
-                line.text.ifBlank { "♪" },
+                (translation?.displayLine(line.text, i, mode) ?: line.text).ifBlank { "♪" },
                 fontSize = if (i == active) 20.sp else 16.sp,
                 fontWeight = if (i == active) FontWeight.ExtraBold else FontWeight.Normal,
                 color = if (i == active) Color.White else Muted,
@@ -3503,74 +4051,124 @@ private fun SyncedLyrics(lines: List<LyricLine>, player: PlayerController) {
 }
 
 @Composable
-private fun SideRail(
+private fun DesktopNavigation(
     selected: Int,
     account: AccountController,
     onAccount: () -> Unit,
     playlistsOpen: Boolean,
     onPlaylists: () -> Unit,
-    onSelect: (Int) -> Unit
+    onParty: () -> Unit,
+    onSelect: (Int) -> Unit,
+    vertical: Boolean,
+    modifier: Modifier = Modifier
 ) {
-    val items: List<Pair<String, ImageVector>> = listOf(
-        "Inicio" to Icons.Filled.Home,
-        "Buscar" to Icons.Filled.Search,
-        "Biblioteca" to Icons.Filled.LibraryMusic,
-        "Explorar" to Icons.Filled.Explore
+    val palette = LocalDesktopPalette.current
+    val shape = palette.panelShape
+    val border = MaterialTheme.colorScheme.outlineVariant
+    val destinations = listOf(
+        Triple(0, "Inicio", Icons.Filled.Home),
+        Triple(1, "Buscar", Icons.Filled.Search),
+        Triple(2, "Biblioteca", Icons.Filled.LibraryMusic),
+        Triple(3, "Explorar", Icons.Filled.Explore),
+        Triple(4, "Tube", Icons.Filled.PlayArrow),
+        Triple(null, "Fiesta", Icons.Filled.AutoAwesome),
+        Triple(5, "Ajustes", Icons.Filled.Settings)
     )
-    NavigationRail(containerColor = RailBg, modifier = Modifier.width(96.dp)) {
-        Spacer(Modifier.height(16.dp))
-        items.forEachIndexed { i, (label, icon) ->
-            NavigationRailItem(
-                selected = selected == i,
-                onClick = { onSelect(i) },
-                icon = { Icon(icon, contentDescription = label) },
-                label = { Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-                colors = NavigationRailItemDefaults.colors(
-                    indicatorColor = Color.White,
-                    selectedIconColor = Color.Black,
-                    selectedTextColor = Color.White,
-                    unselectedIconColor = Muted,
-                    unselectedTextColor = Muted
-                )
-            )
-        }
-        Spacer(Modifier.weight(1f))
-        IconButton(onClick = onPlaylists) {
-            Icon(
-                Icons.AutoMirrored.Filled.PlaylistPlay,
-                contentDescription = "Playlists",
-                tint = if (playlistsOpen) Green else Muted
-            )
-        }
-        Text("Playlists", color = Muted, fontSize = 11.sp)
-        Spacer(Modifier.height(12.dp))
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .background(CardBg)
-                .clickable(onClick = onAccount),
-            contentAlignment = Alignment.Center
-        ) {
-            val photo = account.photoUrl
-            if (account.loggedIn && !photo.isNullOrBlank()) {
-                RemoteImage(photo, Modifier.fillMaxSize())
-            } else {
-                Icon(
-                    Icons.Filled.AccountCircle,
-                    contentDescription = "Cuenta",
-                    tint = if (account.loggedIn) Green else Muted
-                )
+    val entries: @Composable () -> Unit = {
+        destinations.forEach { (section, label, icon) ->
+            DesktopNavigationItem(label, icon, selected == section, vertical) {
+                if (section == null) onParty() else onSelect(section)
             }
         }
-        Text(
-            if (account.loggedIn) "Cuenta" else "Conectar",
-            color = Muted,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+        DesktopNavigationItem("Playlists", Icons.AutoMirrored.Filled.PlaylistPlay, playlistsOpen, vertical, onClick = onPlaylists)
+        DesktopNavigationItem(
+            "Cuenta",
+            Icons.Filled.AccountCircle,
+            false,
+            vertical,
+            photo = account.photoUrl?.takeIf { account.loggedIn },
+            onClick = onAccount
         )
     }
+    val scroll = rememberScrollState()
+    if (vertical) {
+        Column(
+            modifier.width(142.dp).fillMaxHeight().background(RailBg)
+                .verticalScroll(scroll).padding(horizontal = 10.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text("Nuvox", Modifier.padding(start = 10.dp, bottom = 12.dp), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            entries()
+        }
+    } else {
+        val dock = palette == DesktopPalette.VIOLET
+        Box(
+            modifier.fillMaxWidth().padding(horizontal = if (dock) 16.dp else 10.dp, vertical = 6.dp),
+            contentAlignment = if (dock) Alignment.Center else Alignment.CenterStart
+        ) {
+            Row(
+                Modifier.clip(shape).background(if (dock) CardBg else RailBg)
+                    .border(1.dp, border, shape)
+                    .horizontalScroll(scroll)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (palette == DesktopPalette.OCEAN) {
+                    Text("Nuvox", Modifier.padding(horizontal = 12.dp), fontWeight = FontWeight.Bold, color = Green)
+                }
+                entries()
+            }
+        }
+    }
 }
+
+@Composable
+private fun DesktopNavigationItem(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    vertical: Boolean,
+    photo: String? = null,
+    onClick: () -> Unit
+) {
+    val palette = LocalDesktopPalette.current
+    val color = if (active) Green else Muted
+    val iconContent: @Composable () -> Unit = {
+        if (photo.isNullOrBlank()) {
+            DesktopIcon(icon, null, Modifier.size(21.dp), tint = color)
+        } else {
+            RemoteImage(photo, Modifier.size(22.dp).clip(CircleShape))
+        }
+    }
+    val target = Modifier
+        .clip(if (palette == DesktopPalette.VIOLET) CircleShape else palette.artworkShape)
+        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+        .semantics { selected = active }
+        .clickable(role = Role.Button, onClick = onClick)
+    if (palette == DesktopPalette.VIOLET) {
+        Column(
+            target.widthIn(min = 66.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            iconContent()
+            Text(label, color = color, fontSize = 11.sp, maxLines = 1)
+        }
+    } else {
+        Row(
+            (if (vertical) Modifier.fillMaxWidth() else Modifier).then(target)
+                .padding(horizontal = 9.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            iconContent()
+            Text(label, color = color, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, fontSize = 12.sp, maxLines = 1)
+        }
+    }
+}
+
+// ───────────────────────────── Detalle de la ruta activa ─────────────────────────────
 
 @Composable
 private fun DetailHost(
@@ -3638,7 +4236,12 @@ private fun cardSongOrNull(card: CardUi): Song? =
 // ───────────────────────────── Buscador global ─────────────────────────────
 
 @Composable
-private fun GlobalSearchBar(state: GlobalSearchState, focusTick: Int, onSubmit: (String) -> Unit) {
+private fun GlobalSearchBar(
+    state: GlobalSearchState,
+    focusTick: Int?,
+    onFocusHandled: (Int) -> Unit,
+    onSubmit: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -3646,25 +4249,28 @@ private fun GlobalSearchBar(state: GlobalSearchState, focusTick: Int, onSubmit: 
 
     // Ctrl+Espacio (lo detecta la ventana) sube focusTick: se toma el foco y se abre el desplegable.
     LaunchedEffect(focusTick) {
-        if (focusTick > 0) {
+        if (focusTick != null) {
             try {
                 focusRequester.requestFocus()
             } catch (e: Exception) {
             }
             state.listOpen = true
+            onFocusHandled(focusTick)
         }
     }
 
+    val searchShape = LocalDesktopPalette.current.panelShape
     Row(
         Modifier
             .fillMaxWidth()
             .height(46.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color(0xFF2A2A2A))
+            .clip(searchShape)
+            .background(CardBg)
+            .border(1.dp, if (focused) Green else MaterialTheme.colorScheme.outlineVariant, searchShape)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(Icons.Filled.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(20.dp))
+        DesktopIcon(Icons.Filled.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(10.dp))
         BasicTextField(
             value = state.text,
@@ -3716,7 +4322,7 @@ private fun GlobalSearchBar(state: GlobalSearchState, focusTick: Int, onSubmit: 
         )
         if (state.text.isNotEmpty()) {
             IconButton(onClick = { state.text = "" }, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = "Borrar", tint = Muted, modifier = Modifier.size(18.dp))
+                DesktopIcon(Icons.Filled.Close, contentDescription = "Borrar", tint = Muted, modifier = Modifier.size(18.dp))
             }
         } else {
             Text("Ctrl+Espacio", color = Muted, fontSize = 11.sp)
@@ -3737,7 +4343,7 @@ private fun SearchSuggestions(state: GlobalSearchState, history: List<String>, o
             .padding(start = 28.dp, end = 28.dp, top = 72.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF2A2A2A))
+            .background(CardBg)
             .padding(vertical = 6.dp)
     ) {
         if (typed.isNotEmpty()) SuggestionRow(Icons.Filled.Search, "Buscar «$typed»") { onPick(typed) }
@@ -3754,7 +4360,7 @@ private fun SuggestionRow(icon: ImageVector, text: String, onClick: () -> Unit) 
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, contentDescription = null, tint = Muted, modifier = Modifier.size(18.dp))
+        DesktopIcon(icon, contentDescription = null, tint = Muted, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(12.dp))
         Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -3775,7 +4381,7 @@ private fun NoticeBar(n: Notice, onClose: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
+        DesktopIcon(
             if (n.error) Icons.Filled.Close else Icons.Filled.DownloadDone,
             contentDescription = null,
             tint = if (n.error) ErrorRed else Green,
@@ -3784,7 +4390,7 @@ private fun NoticeBar(n: Notice, onClose: () -> Unit) {
         Spacer(Modifier.width(10.dp))
         Text(n.text, modifier = Modifier.weight(1f), fontSize = 13.sp)
         IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Filled.Close, contentDescription = "Cerrar", tint = Muted, modifier = Modifier.size(16.dp))
+            DesktopIcon(Icons.Filled.Close, contentDescription = "Cerrar", tint = Muted, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -3812,7 +4418,7 @@ private fun HomeScreen(
                 Text("Inicio", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = { podcasts?.refreshLatestEpisodes() }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Actualizar podcasts")
+                    DesktopIcon(Icons.Filled.Refresh, contentDescription = "Actualizar podcasts")
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -3828,7 +4434,7 @@ private fun HomeScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Inicio", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { reload++ }) { Icon(Icons.Filled.Refresh, contentDescription = "Actualizar") }
+                IconButton(onClick = { reload++ }) { DesktopIcon(Icons.Filled.Refresh, contentDescription = "Actualizar") }
             }
         }
         item { HomeChips(tab) { tab = it } }
@@ -3942,7 +4548,7 @@ private fun HomeChips(selected: Int, onSelect: (Int) -> Unit) {
             Box(
                 Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(if (on) Color.White else Color(0xFF2A2A2A))
+                    .background(if (on) Green else CardBg)
                     .clickable { onSelect(i) }
                     .padding(horizontal = 18.dp, vertical = 9.dp)
             ) {
@@ -4011,12 +4617,12 @@ private fun PodcastsHomeTab(
             }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = { open(Route.LaterEpisodes) }) {
-                Icon(Icons.Filled.Bookmark, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
+                DesktopIcon(Icons.Filled.Bookmark, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Más tarde (${podcasts.laterEpisodes.size})", color = Color.White)
             }
             TextButton(onClick = { open(Route.PodcastsExplore) }) {
-                Icon(Icons.Filled.Explore, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
+                DesktopIcon(Icons.Filled.Explore, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Categorías", color = Color.White)
             }
@@ -4045,7 +4651,7 @@ private fun PodcastsHomeTab(
                             onClick = { subTab = 2 },
                             colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.Black)
                         ) {
-                            Icon(Icons.Filled.Podcasts, contentDescription = null)
+                            DesktopIcon(Icons.Filled.Podcasts, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
                             Text("Descubrir podcasts", fontWeight = FontWeight.Bold)
                         }
@@ -4244,7 +4850,7 @@ private fun PodcastResultCard(pod: PodcastResult, onClick: () -> Unit) {
     val following = podcasts?.isFollowing(pod.browseId) == true
     Column(Modifier.width(175.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
         Box(Modifier.size(175.dp)) {
-            RemoteImage(pod.thumbnail, Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+            RemoteImage(pod.thumbnail, Modifier.fillMaxSize().clip(MaterialTheme.shapes.small))
             if (podcasts != null) {
                 Box(
                     Modifier
@@ -4302,7 +4908,7 @@ private fun PodcastEpisodeCard(
             .padding(14.dp)
     ) {
         Row(verticalAlignment = Alignment.Top) {
-            RemoteImage(song.thumbnail, Modifier.size(76.dp).clip(RoundedCornerShape(10.dp)))
+            RemoteImage(song.thumbnail, Modifier.size(76.dp).clip(MaterialTheme.shapes.small))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -4336,7 +4942,7 @@ private fun PodcastEpisodeCard(
             }
             Spacer(Modifier.width(10.dp))
             IconButton(onClick = { podcasts?.toggleLater(song) }) {
-                Icon(
+                DesktopIcon(
                     if (inLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
                     contentDescription = "Para más tarde",
                     tint = if (inLater) Green else Muted
@@ -4344,7 +4950,7 @@ private fun PodcastEpisodeCard(
             }
             Box {
                 IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
+                    DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
@@ -4407,7 +5013,7 @@ private fun PodcastEpisodeCard(
                 ),
                 modifier = Modifier.height(34.dp)
             ) {
-                Icon(
+                DesktopIcon(
                     if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
@@ -4440,7 +5046,7 @@ private fun PodcastEpisodeCard(
                 }
                 Spacer(Modifier.width(10.dp))
                 if (progress.isFinished) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Green, modifier = Modifier.size(16.dp))
+                    DesktopIcon(Icons.Filled.CheckCircle, contentDescription = null, tint = Green, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Terminado", color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 } else {
@@ -4489,7 +5095,7 @@ private fun PodcastChannelScreen(
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
                     item {
                         Row(Modifier.padding(bottom = 12.dp), verticalAlignment = Alignment.Bottom) {
-                            RemoteImage(thumb, Modifier.size(180.dp).clip(RoundedCornerShape(14.dp)))
+                            RemoteImage(thumb, Modifier.size(180.dp).clip(MaterialTheme.shapes.small))
                             Spacer(Modifier.width(24.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(title, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -4512,7 +5118,7 @@ private fun PodcastChannelScreen(
                                                 contentColor = if (following) Color.Black else Color.White
                                             )
                                         ) {
-                                            Icon(
+                                            DesktopIcon(
                                                 if (following) Icons.Filled.Check else Icons.Filled.Add,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(18.dp)
@@ -4796,76 +5402,77 @@ private fun MadeForYou(
             Text("Hecho para vos", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
             TextButton(onClick = onShowAll) { Text("Mostrar todo", color = Muted) }
             IconButton(onClick = { scope.launch { state.animateScrollBy(-800f) } }) {
-                Icon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
+                DesktopIcon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
             }
             IconButton(onClick = { scope.launch { state.animateScrollBy(800f) } }) {
-                Icon(Icons.Filled.ChevronRight, contentDescription = "Siguiente")
+                DesktopIcon(Icons.Filled.ChevronRight, contentDescription = "Siguiente")
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            LazyRow(
-                state = state,
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(18.dp)
-            ) {
-                items(section.cards) { card ->
-                    MediaCard(
-                        title = card.title,
-                        subtitle = card.subtitle,
-                        thumbnail = card.thumbnail,
-                        wide = card.wide,
-                        round = card.type == "ARTIST",
-                        big = true,
-                        songForMenu = cardSongOrNull(card),
-                        player = player
-                    ) { onCard(card) }
-                }
+        LazyRow(
+            state = state,
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item { SurpriseCard(onSurprise) }
+            items(section.cards) { card ->
+                MediaCard(
+                    title = card.title,
+                    subtitle = card.subtitle,
+                    thumbnail = card.thumbnail,
+                    wide = card.wide,
+                    round = card.type == "ARTIST",
+                    big = true,
+                    songForMenu = cardSongOrNull(card),
+                    player = player
+                ) { onCard(card) }
             }
-            Spacer(Modifier.width(18.dp))
-            SurpriseCard(onSurprise)
         }
     }
 }
 
 @Composable
 private fun SurpriseCard(onClick: () -> Unit) {
+    val palette = LocalDesktopPalette.current
+    val panoramic = palette == DesktopPalette.OCEAN
     Box(
         Modifier
-            .width(210.dp)
-            .height(210.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF1ED760), Color(0xFF0E6B3A), Color(0xFF14352A))))
+            .width(if (panoramic) 218.dp else 190.dp)
+            .height(if (panoramic) 168.dp else 190.dp)
+            .clip(palette.panelShape)
+            .background(Brush.linearGradient(listOf(lerp(Green, CardBg, 0.72f), CardBg)))
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, palette.panelShape)
             .clickable(onClick = onClick)
             .padding(18.dp)
     ) {
-        Icon(
+        DesktopIcon(
             Icons.Filled.AutoAwesome,
             contentDescription = null,
-            tint = Color.Black,
+            tint = Green,
             modifier = Modifier.size(34.dp).align(Alignment.TopStart)
         )
         Column(Modifier.align(Alignment.BottomStart)) {
-            Text("Sorprendeme", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = Color.Black)
-            Text("Una selección al azar para escuchar ya", fontSize = 12.sp, color = Color(0xFF0B2A1C))
+            Text("Sorprendeme", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+            Text("Escuchá una selección al azar", fontSize = 12.sp, color = Muted)
         }
     }
 }
 
 @Composable
 private fun QuickAccessRow(items: List<Access>) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val palette = LocalDesktopPalette.current
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items.forEach { a ->
             Row(
                 Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
+                    .width(if (palette == DesktopPalette.NIGHT) 158.dp else 178.dp)
+                    .clip(palette.panelShape)
                     .background(CardBg)
                     .clickable(onClick = a.onClick)
-                    .padding(16.dp),
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(a.icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                DesktopIcon(a.icon, contentDescription = null, tint = Green, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(a.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -4878,6 +5485,7 @@ private fun QuickAccessRow(items: List<Access>) {
 
 @Composable
 private fun RecentlyPlayed(recents: List<RecentSong>, player: PlayerController, onMore: () -> Unit) {
+    val palette = LocalDesktopPalette.current
     val songs = remember(recents) { recents.take(8).map { it.toSong() } }
     val from = PlaySource("Historial", route = Route.History)
     Column {
@@ -4896,19 +5504,20 @@ private fun RecentlyPlayed(recents: List<RecentSong>, player: PlayerController, 
                     Row(
                         Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(palette.panelShape)
                             .background(CardBg)
                             .clickable { player.playQueue(songs, i, from) }
                             .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RemoteImage(song.thumbnail, Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)))
+                        val width = if (palette == DesktopPalette.OCEAN) 64.dp else 46.dp
+                        RemoteImage(song.thumbnail, Modifier.size(width, 46.dp).clip(palette.artworkShape))
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(song.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(song.artist, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Icon(
+                        DesktopIcon(
                             Icons.Filled.PlayArrow,
                             contentDescription = "Reproducir",
                             tint = if (player.current?.videoId == song.videoId) Green else Color.White
@@ -4993,10 +5602,10 @@ private fun SectionRow(
                 TextButton(onClick = onShowAll) { Text("Mostrar todo", color = Muted) }
             }
             IconButton(onClick = { scope.launch { state.animateScrollBy(-700f) } }) {
-                Icon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
+                DesktopIcon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
             }
             IconButton(onClick = { scope.launch { state.animateScrollBy(700f) } }) {
-                Icon(Icons.Filled.ChevronRight, contentDescription = "Siguiente")
+                DesktopIcon(Icons.Filled.ChevronRight, contentDescription = "Siguiente")
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -5033,24 +5642,44 @@ private fun SearchScreen(
     var podcastResults by remember { mutableStateOf<List<PodcastResult>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
     val history by remember { SearchHistoryStore.getRecentSearches(dataDir) }.collectAsState(initial = emptyList())
 
     fun search() {
         val q = query.trim()
-        if (q.isEmpty() || loading) return
-        scope.launch {
+        if (q.isEmpty()) return
+        searchJob?.cancel()
+        val request = ++revision
+        val mode = searchMode
+        loading = true
+        error = null
+        results = emptyList()
+        podcastResults = emptyList()
+        searchJob = scope.launch {
             try {
                 SearchHistoryStore.addSearch(dataDir, q)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
             }
-            loading = true
-            error = null
             try {
-                if (searchMode == 0) {
-                    results = YTMusicApi.searchSongs(q).map { r ->
-                        Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
+                if (mode == 0) {
+                    val resolver = com.marco.nuvox.data.SpotifyLinkResolver
+                    if (resolver.looksLikeSpotifyTrack(q)) {
+                        results = listOfNotNull(resolver.resolve(q)).map { r ->
+                            Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
+                        }
+                    } else {
+                        YTMusicApi.searchUniversal(q, com.marco.nuvox.data.SearchKind.SONG).collect { update ->
+                            results = update.items.mapNotNull { it.song }.map { r ->
+                                Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
+                            }
+                            if (update.complete && update.failedSources > 0) {
+                                error = if (results.isEmpty()) "La búsqueda no pudo completarse."
+                                else "Algunas fuentes no respondieron."
+                            }
+                        }
                     }
                 } else {
                     podcastResults = PodcastDiscovery.searchPodcasts(q)
@@ -5060,7 +5689,7 @@ private fun SearchScreen(
             } catch (e: Exception) {
                 error = "No se pudo buscar: ${e.message}"
             } finally {
-                loading = false
+                if (request == revision) loading = false
             }
         }
     }
@@ -5119,9 +5748,15 @@ private fun SearchScreen(
         Spacer(Modifier.height(16.dp))
 
         val isEmptyResult = if (searchMode == 0) results.isEmpty() else podcastResults.isEmpty()
+        error?.let {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(it, color = ErrorRed)
+                TextButton(onClick = { search() }) { Text("Reintentar") }
+            }
+        }
         when {
-            loading -> CircularProgressIndicator(color = Green)
-            error != null -> Text(error!!, color = ErrorRed)
+            loading && isEmptyResult -> CircularProgressIndicator(color = Green)
+            error != null && isEmptyResult -> Unit
             isEmptyResult && history.isNotEmpty() -> SearchHistoryList(
                 history,
                 onPick = { query = it; search() },
@@ -5169,11 +5804,11 @@ private fun SearchHistoryList(
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.History, contentDescription = null, tint = Muted)
+                    DesktopIcon(Icons.Filled.History, contentDescription = null, tint = Muted)
                     Spacer(Modifier.width(12.dp))
                     Text(q, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton(onClick = { onRemove(q) }) {
-                        Icon(Icons.Filled.Close, contentDescription = "Quitar", tint = Muted)
+                        DesktopIcon(Icons.Filled.Close, contentDescription = "Quitar", tint = Muted)
                     }
                 }
             }
@@ -5182,6 +5817,41 @@ private fun SearchHistoryList(
 }
 
 // ───────────────────────────── Biblioteca (favoritos + álbumes + podcasts) ─────────────────────────────
+
+@Composable
+private fun SmartMusicLibrary(player: PlayerController, favs: FavoritesController) {
+    var selected by remember { mutableStateOf("smart:most_played") }
+    val recents by remember { RecentsStore.getRecents(dataDir) }.collectAsState(initial = emptyList())
+    val smart = SmartPlaylistsProvider
+    val songs = remember(selected, favs.songs, recents, player.statsVersion) {
+        val favorites = favs.songs.mapNotNull { it.toFav?.invoke() }
+        when (selected) {
+            "smart:recently_added" -> smart.recentlyAdded(favorites).map { it.toSong() }
+            "smart:recently_played" -> smart.recentlyPlayed(recents).map { it.toSong() }
+            "smart:not_played_recently" -> smart.notPlayedRecently(favorites).map { it.toSong() }
+            "smart:unplayed_favorites" -> smart.unplayedFavorites(favorites).map { it.toSong() }
+            "smart:hidden_gems" -> smart.hiddenGems(favorites).map { it.toSong() }
+            else -> {
+                val stats = PlayStatsStore.getAll()
+                val list = if (selected == "smart:weekly_heavy") smart.weeklyMostPlayed(stats) else smart.mostPlayed(stats)
+                list.map { Song(it.videoId, it.title, it.artist, it.thumbnail, 0) }
+            }
+        }
+    }
+    val label = if (selected == "smart:most_played") "Más escuchadas" else smart.labelFor(selected)
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { menu = true }) { Text("$label ▾") }
+        DropdownMenu(menu, { menu = false }) {
+            smart.SMART_PLAYLIST_IDS.forEach { id ->
+                DropdownMenuItem(text = { Text(if (id == "smart:most_played") "Más escuchadas" else smart.labelFor(id)) },
+                    onClick = { selected = id; menu = false })
+            }
+        }
+    }
+    if (songs.isEmpty()) Text("Todavía no hay canciones para esta lista.", color = Muted)
+    else SongList(songs, player, favs, PlaySource(label, section = 2), numbered = true)
+}
 
 @Composable
 private fun LibraryScreen(player: PlayerController, favs: FavoritesController, open: (Route) -> Unit) {
@@ -5199,11 +5869,12 @@ private fun LibraryScreen(player: PlayerController, favs: FavoritesController, o
             }
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 "Canciones favoritas (${favs.songs.size})",
                 "Álbumes (${savedAlbums.size})",
-                "Podcasts (${podcasts?.followed?.size ?: 0})"
+                "Podcasts (${podcasts?.followed?.size ?: 0})",
+                "Listas inteligentes"
             ).forEachIndexed { idx, label ->
                 val active = libTab == idx
                 Box(
@@ -5220,6 +5891,7 @@ private fun LibraryScreen(player: PlayerController, favs: FavoritesController, o
         Spacer(Modifier.height(14.dp))
 
         when (libTab) {
+            3 -> SmartMusicLibrary(player, favs)
             0 -> {
                 if (favs.songs.isEmpty()) {
                     Text(
@@ -5299,7 +5971,7 @@ private fun AlbumScreen(r: Route.Album, player: PlayerController, favs: Favorite
             LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
                     Row(Modifier.padding(bottom = 16.dp), verticalAlignment = Alignment.Bottom) {
-                        RemoteImage(r.thumbnail, Modifier.size(190.dp).clip(RoundedCornerShape(12.dp)))
+                        RemoteImage(r.thumbnail, Modifier.size(190.dp).clip(MaterialTheme.shapes.small))
                         Spacer(Modifier.width(24.dp))
                         Column {
                             Text(r.title, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -5336,7 +6008,7 @@ private fun AlbumScreen(r: Route.Album, player: PlayerController, favs: Favorite
                                         contentColor = if (isAlbumSaved) Color.Black else Color.White
                                     )
                                 ) {
-                                    Icon(
+                                    DesktopIcon(
                                         if (isAlbumSaved) Icons.Filled.Check else Icons.Filled.Add,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
@@ -5482,7 +6154,7 @@ private fun DownloadsScreen(player: PlayerController, favs: FavoritesController,
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    RemoteImage(s.thumbnail, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)))
+                    RemoteImage(s.thumbnail, Modifier.size(40.dp).clip(MaterialTheme.shapes.small))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(s.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -5668,6 +6340,7 @@ private fun formatSpeedPill(v: Float): String =
 private fun PlayerBar(
     player: PlayerController,
     favs: FavoritesController,
+    artwork: PlaybackArtwork,
     tint: Color,
     panel: Int,
     onPanel: (Int) -> Unit,
@@ -5677,171 +6350,131 @@ private fun PlayerBar(
     val song = player.current
     val toggleFav = song?.let { favs.toggleOf(it) }
     val isFav = song != null && favs.isFav(song.videoId)
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val len = player.lengthMs.coerceAtLeast(1L)
-
     var sleepMenu by remember { mutableStateOf(false) }
     var speedMenu by remember { mutableStateOf(false) }
-
-    Box(Modifier.fillMaxWidth().background(RailBg).padding(12.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Brush.horizontalGradient(listOf(tint, Color(0xFF16222B))))
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Izquierda: portada + título + artista/canal clickeable + origen + favorito
-            Row(Modifier.weight(1.1f), verticalAlignment = Alignment.CenterVertically) {
-                RemoteImage(
-                    song?.thumbnail ?: "",
-                    Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = song != null) {
-                            val s = song ?: return@clickable
-                            if (s.podcastBrowseId != null) {
-                                onOpenRoute(Route.Podcast(s.podcastBrowseId, s.artist, "", s.thumbnail))
-                            } else if (s.artist.isNotBlank()) {
-                                onOpenRoute(Route.Artist(s.artist))
+    val palette = LocalDesktopPalette.current
+    val nowPlaying: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            PlaybackCover(
+                artwork,
+                Modifier
+                    .size(if (palette == DesktopPalette.VIOLET) 58.dp else 48.dp)
+                    .clickable(enabled = song != null) {
+                        val s = song ?: return@clickable
+                        if (s.podcastBrowseId != null) {
+                            onOpenRoute(Route.Podcast(s.podcastBrowseId, s.artist, "", s.thumbnail))
+                        } else if (s.artist.isNotBlank()) {
+                            onOpenRoute(Route.Artist(s.artist))
+                        }
+                    }
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    song?.title ?: "Nada sonando",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val msg = player.message
+                Text(
+                    msg ?: song?.artist ?: "Elegí una canción",
+                    color = if (msg != null) Color(0xFFFF8A80) else Muted,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (msg == null && song != null && song.artist.isNotBlank()) {
+                        Modifier.clickable {
+                            if (song.podcastBrowseId != null) {
+                                onOpenRoute(Route.Podcast(song.podcastBrowseId, song.artist, "", song.thumbnail))
+                            } else {
+                                onOpenRoute(Route.Artist(song.artist))
                             }
                         }
+                    } else Modifier
                 )
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
+                val src = player.source
+                if (song != null && src != null) {
+                    val canOpen = src.route != null || src.section != null
                     Text(
-                        song?.title ?: "Nada sonando",
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val msg = player.message
-                    Text(
-                        msg ?: song?.artist ?: "Elegí una canción",
-                        color = if (msg != null) Color(0xFFFF8A80) else Muted,
-                        fontSize = 13.sp,
+                        "Reproduciendo desde: ${src.label}",
+                        color = if (canOpen) Green else Muted,
+                        fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = if (msg == null && song != null && song.artist.isNotBlank()) {
-                            Modifier.clickable {
-                                if (song.podcastBrowseId != null) {
-                                    onOpenRoute(Route.Podcast(song.podcastBrowseId, song.artist, "", song.thumbnail))
-                                } else {
-                                    onOpenRoute(Route.Artist(song.artist))
-                                }
-                            }
+                        modifier = if (canOpen) {
+                            Modifier.clip(RoundedCornerShape(4.dp)).clickable { onSourceClick(src) }
                         } else Modifier
                     )
-                    val src = player.source
-                    if (song != null && src != null) {
-                        val canOpen = src.route != null || src.section != null
-                        Text(
-                            "Reproduciendo desde: ${src.label}",
-                            color = if (canOpen) Green else Muted,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = if (canOpen) {
-                                Modifier.clip(RoundedCornerShape(4.dp)).clickable { onSourceClick(src) }
-                            } else Modifier
-                        )
-                    }
                 }
-                IconButton(onClick = { toggleFav?.invoke() }, enabled = toggleFav != null) {
-                    Icon(
-                        if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Favorito",
-                        tint = if (isFav) Green else Muted
+            }
+            IconButton(onClick = { toggleFav?.invoke() }, enabled = toggleFav != null) {
+                DesktopIcon(
+                    if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = "Favorito",
+                    tint = if (isFav) Green else Muted
+                )
+            }
+        }
+    }
+    val jump: @Composable (String, Long) -> Unit = { label, offset ->
+        Box(
+            Modifier.clip(palette.artworkShape).background(CardBg)
+                .clickable(enabled = song != null, role = Role.Button) { player.seekBy(offset) }
+                .padding(horizontal = 7.dp, vertical = 4.dp)
+        ) {
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Muted)
+        }
+    }
+    val transport: @Composable (Modifier, Boolean) -> Unit = { modifier, compact ->
+        Row(
+            modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!compact) jump("−10 s", -10_000L)
+            IconButton(onClick = player::previous, modifier = Modifier.size(36.dp)) {
+                DesktopIcon(Icons.Filled.SkipPrevious, contentDescription = "Anterior")
+            }
+            Box(
+                Modifier.size(42.dp).clip(palette.artworkShape).background(Green)
+                    .clickable(enabled = song != null && !player.loading, role = Role.Button) { player.togglePlay() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (player.loading) {
+                    CircularProgressIndicator(Modifier.size(22.dp), color = Color.Black, strokeWidth = 2.dp)
+                } else {
+                    DesktopIcon(
+                        if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (player.isPlaying) "Pausar" else "Reproducir",
+                        tint = Color.Black
                     )
                 }
             }
-
-            // Centro: controles + saltos -10s / +30s + barra de progreso
-            Column(Modifier.weight(1.5f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { player.toggleShuffle() }) {
-                        Icon(
-                            Icons.Filled.Shuffle,
-                            contentDescription = "Aleatorio",
-                            tint = if (player.shuffle) Green else Muted
-                        )
-                    }
-                    IconButton(onClick = { player.previous() }) {
-                        Icon(Icons.Filled.SkipPrevious, contentDescription = "Anterior")
-                    }
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0x33FFFFFF))
-                            .clickable(enabled = song != null) { player.seekBy(-10_000L) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("-10s", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Muted)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .clickable { player.togglePlay() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (player.loading) {
-                            CircularProgressIndicator(Modifier.size(22.dp), color = Color.Black, strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = "Reproducir o pausar",
-                                tint = Color.Black
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0x33FFFFFF))
-                            .clickable(enabled = song != null) { player.seekBy(30_000L) }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("+30s", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Muted)
-                    }
-                    IconButton(onClick = { player.next() }) {
-                        Icon(Icons.Filled.SkipNext, contentDescription = "Siguiente")
-                    }
-                    IconButton(onClick = { player.cycleLoop() }) {
-                        Icon(
-                            if (player.loop == Loop.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                            contentDescription = "Repetir",
-                            tint = if (player.loop == Loop.OFF) Muted else Green
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt(player.positionMs), fontSize = 12.sp, color = Muted)
-                    Slider(
-                        value = drag ?: (player.positionMs.toFloat() / len).coerceIn(0f, 1f),
-                        onValueChange = { drag = it },
-                        onValueChangeFinished = {
-                            drag?.let { player.seekTo((it * len).toLong()) }
-                            drag = null
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Green,
-                            inactiveTrackColor = Color(0x44FFFFFF)
-                        ),
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
-                    )
-                    Text(fmt(player.lengthMs), fontSize = 12.sp, color = Muted)
-                }
+            IconButton(onClick = { player.next() }, modifier = Modifier.size(36.dp)) {
+                DesktopIcon(Icons.Filled.SkipNext, contentDescription = "Siguiente")
             }
-
-            // Derecha: velocidad + sueño + volumen + descarga + letra + cola
+            if (!compact) jump("+30 s", 30_000L)
+            IconButton(onClick = player::toggleShuffle, modifier = Modifier.size(36.dp)) {
+                DesktopIcon(Icons.Filled.Shuffle, contentDescription = "Aleatorio", tint = if (player.shuffle) Green else Muted)
+            }
+            IconButton(onClick = player::cycleLoop, modifier = Modifier.size(36.dp)) {
+                DesktopIcon(
+                    if (player.loop == Loop.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                    contentDescription = "Repetir",
+                    tint = if (player.loop == Loop.OFF) Muted else Green
+                )
+            }
+            if (compact) {
+                jump("−10 s", -10_000L)
+                jump("+30 s", 30_000L)
+            }
+        }
+    }
+    val actions: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
             Row(
-                Modifier.weight(1.1f),
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -5872,7 +6505,7 @@ private fun PlayerBar(
                                     )
                                 },
                                 leadingIcon = {
-                                    Icon(
+                                    DesktopIcon(
                                         Icons.Filled.Speed,
                                         contentDescription = null,
                                         tint = if (player.playbackSpeed == sp) Green else Muted
@@ -5891,7 +6524,7 @@ private fun PlayerBar(
                 val sleepActive = player.sleepEndsAt != null || player.sleepStopAfterCurrent
                 Box {
                     IconButton(onClick = { sleepMenu = true }) {
-                        Icon(
+                        DesktopIcon(
                             Icons.Filled.Bedtime,
                             contentDescription = "Temporizador de sueño",
                             tint = if (sleepActive) Green else Muted
@@ -5937,7 +6570,7 @@ private fun PlayerBar(
                 }
 
                 IconButton(onClick = { player.toggleMute() }) {
-                    Icon(
+                    DesktopIcon(
                         if (player.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = "Silenciar",
                         tint = if (player.muted) Green else Muted
@@ -5966,7 +6599,7 @@ private fun PlayerBar(
                         if (busy) {
                             CircularProgressIndicator(Modifier.size(20.dp), color = Green, strokeWidth = 2.dp)
                         } else {
-                            Icon(
+                            DesktopIcon(
                                 if (done) Icons.Filled.DownloadDone else Icons.Filled.Download,
                                 contentDescription = if (done) "Quitar descarga" else "Descargar",
                                 tint = if (done) Green else Muted
@@ -5974,20 +6607,57 @@ private fun PlayerBar(
                         }
                     }
                 }
-                IconButton(onClick = { onPanel(2) }) {
-                    Icon(
-                        Icons.Filled.Mic,
-                        contentDescription = "Letra",
-                        tint = if (panel == 2) Green else Muted
-                    )
+            }
+            IconButton(onClick = { onPanel(2) }) {
+                DesktopIcon(
+                    Icons.Filled.Mic,
+                    contentDescription = "Letra",
+                    tint = if (panel == 2) Green else Muted
+                )
+            }
+            IconButton(onClick = { onPanel(1) }) {
+                DesktopIcon(
+                    Icons.AutoMirrored.Filled.QueueMusic,
+                    contentDescription = "Cola",
+                    tint = if (panel == 1) Green else Muted
+                )
+            }
+        }
+    }
+
+    val shape = palette.panelShape
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        val compact = maxWidth < 950.dp
+        val backdrop = when (palette) {
+            DesktopPalette.NIGHT -> Brush.horizontalGradient(listOf(RailBg, CardBg))
+            DesktopPalette.VIOLET -> Brush.horizontalGradient(listOf(CardBg, tint, CardBg))
+            DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(tint, RailBg))
+        }
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(backdrop)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            if (palette == DesktopPalette.OCEAN) PlaybackProgress(player, Modifier.fillMaxWidth())
+            if (compact) {
+                nowPlaying(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    transport(Modifier.weight(1.2f), true)
+                    actions(Modifier.weight(1f))
                 }
-                IconButton(onClick = { onPanel(1) }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.QueueMusic,
-                        contentDescription = "Cola",
-                        tint = if (panel == 1) Green else Muted
-                    )
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    nowPlaying(Modifier.weight(1.05f))
+                    Column(Modifier.weight(1.2f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        val controlShape = if (palette == DesktopPalette.VIOLET) CircleShape else shape
+                        transport(Modifier.clip(controlShape).background(Bg.copy(alpha = 0.58f)).padding(horizontal = 4.dp), false)
+                        if (palette == DesktopPalette.NIGHT) PlaybackProgress(player, Modifier.fillMaxWidth())
+                    }
+                    actions(Modifier.weight(1.25f))
                 }
+            }
+            if (palette == DesktopPalette.VIOLET || (compact && palette == DesktopPalette.NIGHT)) {
+                PlaybackProgress(player, Modifier.fillMaxWidth())
             }
         }
     }

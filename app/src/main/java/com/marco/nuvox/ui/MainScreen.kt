@@ -1,6 +1,7 @@
 package com.marco.nuvox.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,9 +24,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,12 +37,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
+import com.marco.nuvox.data.SpotifyLinkResolver
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -57,6 +60,8 @@ import com.marco.nuvox.data.RecentSong
 import com.marco.nuvox.data.RecentsStore
 import com.marco.nuvox.data.SavedAlbum
 import com.marco.nuvox.data.SearchResult
+import com.marco.nuvox.data.SharedSongSearch
+import com.marco.nuvox.data.songArtworkUri
 import com.marco.nuvox.player.MiniPlayer
 import com.marco.nuvox.player.PlaybackQueue
 import com.marco.nuvox.ui.components.SleepTimerSheet
@@ -78,14 +83,23 @@ private fun formatEpisodeDurationText(totalSeconds: Int): String {
 @Composable
 fun MainScreen(
     controller: MediaController?,
-    onSongClick: (List<SearchResult>, Int) -> Unit
+    onSongClick: (List<SearchResult>, Int) -> Unit,
+    // Texto recibido desde otra app (link de Spotify compartido o tocado). null = nada pendiente.
+    incomingLink: String? = null,
+    onIncomingLinkConsumed: () -> Unit = {},
+    incomingShortcut: PlaybackShortcut? = null,
+    onShortcutConsumed: () -> Unit = {},
+    sharedSong: SharedSongSearch? = null,
+    onSharedSongConsumed: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val items = listOf(Screen.Home, Screen.Search, Screen.Library, Screen.Explore)
 
     var showFullScreenPlayer by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
-    var activeSearchQuery by remember { mutableStateOf("") }
+    var showConnect by remember { mutableStateOf(false) }
+    var activeSearchQuery by rememberSaveable { mutableStateOf("") }
+    var searchSongsOnly by rememberSaveable { mutableStateOf(false) }
 
     var songsForPlaylistDialog by remember { mutableStateOf<List<SearchResult>?>(null) }
     var showAddPodcastDialog by remember { mutableStateOf(false) }
@@ -94,6 +108,39 @@ fun MainScreen(
     val context = LocalContext.current
     AppSettings.init(context)
     val accentColor = Color(AppSettings.accentColorHex)
+    if (showConnect) {
+        com.marco.nuvox.connect.AndroidConnectDialog(controller) { showConnect = false }
+    }
+
+    // Link de Spotify recibido (compartir → Nuvox, o tocar el link): se busca en YouTube Music y se reproduce.
+    LaunchedEffect(incomingLink, controller) {
+        val link = incomingLink ?: return@LaunchedEffect
+        // Si el reproductor todavía no está listo, esperamos: este efecto se reintenta cuando aparezca.
+        if (controller == null) return@LaunchedEffect
+        Toast.makeText(context, "Buscando la canción de Spotify...", Toast.LENGTH_SHORT).show()
+        val song: SearchResult? = SpotifyLinkResolver.resolve(link)
+        if (song != null) {
+            onSongClick(listOf(song), 0)
+        } else {
+            Toast.makeText(context, "No se pudo abrir ese link de Spotify", Toast.LENGTH_LONG).show()
+        }
+        onIncomingLinkConsumed()
+    }
+
+    LaunchedEffect(incomingShortcut, controller) {
+        when (val shortcut = incomingShortcut) {
+            is PlaybackShortcut.Song -> {
+                if (controller == null) return@LaunchedEffect
+                onSongClick(listOf(shortcut.track), 0)
+            }
+            is PlaybackShortcut.Playlist -> navController.navigate(
+                "playlist/${Uri.encode(shortcut.id)}?catalogTitle=${Uri.encode(shortcut.title)}" +
+                    "&catalogArtist=${Uri.encode(shortcut.subtitle)}&catalogThumbnail=${Uri.encode(shortcut.thumbnail)}"
+            )
+            null -> return@LaunchedEffect
+        }
+        onShortcutConsumed()
+    }
 
     val onArtistClick: (String) -> Unit = { artistName ->
         navController.navigate("artist/${Uri.encode(artistName)}")
@@ -232,14 +279,31 @@ fun MainScreen(
         )
     }
 
-    val onRequestSearch: (String) -> Unit = { query ->
+    fun openSearch(query: String, songsOnly: Boolean = false) {
         activeSearchQuery = query
+        searchSongsOnly = songsOnly
         navController.navigate(Screen.Search.route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
             }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    if (sharedSong != null) {
+        key(sharedSong) {
+            ContinueSharedSong(
+                song = sharedSong,
+                onSearch = { query ->
+                    showFullScreenPlayer = false
+                    showSleepTimerSheet = false
+                    showConnect = false
+                    openSearch(query, songsOnly = true)
+                    onSharedSongConsumed()
+                },
+                onCancel = onSharedSongConsumed
+            )
         }
     }
 
@@ -252,20 +316,14 @@ fun MainScreen(
                     .maxByOrNull { it.playedAt }
 
                 if (lastSong != null && controller.currentMediaItem == null) {
-                    val resolvableUri = Uri.Builder()
-                        .scheme(PlaybackQueue.NUVOX_URI_SCHEME)
-                        .authority("resolve")
-                        .appendPath(lastSong.videoId)
-                        .build()
-
                     val mediaItem = MediaItem.Builder()
                         .setMediaId(lastSong.videoId)
-                        .setUri(resolvableUri)
+                        .setUri(PlaybackQueue.playbackUri(lastSong.videoId))
                         .setMediaMetadata(
                             MediaMetadata.Builder()
                                 .setTitle(lastSong.title)
                                 .setArtist(lastSong.artist)
-                                .setArtworkUri(lastSong.thumbnail.toUri())
+                                .setArtworkUri(songArtworkUri(context, lastSong.videoId, lastSong.thumbnail))
                                 .build()
                         )
                         .build()
@@ -433,7 +491,7 @@ fun MainScreen(
                             onArtistClick = onArtistClick,
                             onCatalogAlbumClick = onCatalogAlbumClick,
                             onCatalogPlaylistClick = onCatalogPlaylistClick,
-                            onRequestSearch = onRequestSearch,
+                            onRequestSearch = { openSearch(it) },
                             onNavigateSettings = onNavigateSettings,
                             onPodcastClick = onHomePodcastClick,
                             onRecentEpisodesClick = onRecentEpisodesClick,
@@ -448,7 +506,11 @@ fun MainScreen(
                     composable(Screen.Search.route) {
                         SearchScreen(
                             initialQuery = activeSearchQuery,
-                            onQueryConsumed = { activeSearchQuery = "" },
+                            initialSongsOnly = searchSongsOnly,
+                            onQueryConsumed = {
+                                activeSearchQuery = ""
+                                searchSongsOnly = false
+                            },
                             onSongClick = { songs, index ->
                                 onSongClick(songs, index)
 
@@ -481,7 +543,12 @@ fun MainScreen(
                                 }
                             },
                             onAudiobooksClick = { navController.navigate("audiobooks") },
-                            onLiveEventsClick = { navController.navigate("liveevents") }
+                            onLiveEventsClick = { navController.navigate("liveevents") },
+                            onPlaylistClick = { browseId, title ->
+                                navController.navigate(
+                                    "playlist/${Uri.encode(browseId)}?catalogTitle=${Uri.encode(title)}"
+                                )
+                            }
                         )
                     }
 
@@ -508,7 +575,7 @@ fun MainScreen(
                             onArtistClick = onArtistClick,
                             onCatalogAlbumClick = onCatalogAlbumClick,
                             onCatalogPlaylistClick = onCatalogPlaylistClick,
-                            onSearchClick = { onRequestSearch("") },
+                            onSearchClick = { openSearch("") },
                             onChartsClick = { shortcut ->
                                 navController.navigate(
                                     "charts/${Uri.encode(shortcut.browseId)}" +
@@ -546,14 +613,32 @@ fun MainScreen(
                         val encodedCatalogArtist = backStackEntry.arguments?.getString("catalogArtist") ?: ""
                         val encodedCatalogThumbnail = backStackEntry.arguments?.getString("catalogThumbnail") ?: ""
 
+                        val decodedPlaylistId = Uri.decode(encodedId)
+                        val decodedCatalogTitle = Uri.decode(encodedCatalogTitle).ifBlank { null }
+                        val decodedCatalogArtist = Uri.decode(encodedCatalogArtist).ifBlank { null }
+                        val decodedCatalogThumbnail = Uri.decode(encodedCatalogThumbnail).ifBlank { null }
+
                         PlaylistDetailScreen(
-                            playlistId = Uri.decode(encodedId),
-                            catalogTitle = Uri.decode(encodedCatalogTitle).ifBlank { null },
-                            catalogArtist = Uri.decode(encodedCatalogArtist).ifBlank { null },
-                            catalogThumbnail = Uri.decode(encodedCatalogThumbnail).ifBlank { null },
+                            playlistId = decodedPlaylistId,
+                            catalogTitle = decodedCatalogTitle,
+                            catalogArtist = decodedCatalogArtist,
+                            catalogThumbnail = decodedCatalogThumbnail,
                             onBackClick = { navController.popBackStack() },
-                            onSongClick = onSongClick,
-                            onArtistClick = onArtistClick
+                            onSongClick = { songs, index ->
+                                PlaybackQueue.setSourcePlaylist(
+                                    playlistId = decodedPlaylistId,
+                                    title = decodedCatalogTitle,
+                                    artist = decodedCatalogArtist,
+                                    thumbnail = decodedCatalogThumbnail
+                                )
+                                onSongClick(songs, index)
+                            },
+                            onArtistClick = onArtistClick,
+                            onRelatedClick = { id, title ->
+                                navController.navigate(
+                                    "playlist/${Uri.encode(id)}?catalogTitle=${Uri.encode(title)}"
+                                )
+                            }
                         )
                     }
 
@@ -692,7 +777,8 @@ fun MainScreen(
                             onClearPlaybackHistory = {
                                 coroutineScope.launch { RecentsStore.clearRecents(context) }
                             },
-                            onSleepTimerClick = onSleepTimerClick
+                            onSleepTimerClick = onSleepTimerClick,
+                            onConnectClick = { showConnect = true }
                         )
                     }
 
@@ -726,6 +812,18 @@ fun MainScreen(
                 onQueueClick = {},
                 onArtistClick = onArtistClick,
                 onAlbumClick = onPlayerAlbumClick,
+                onPlaylistClick = { playlistId, title, artist, thumbnail ->
+                    showFullScreenPlayer = false
+                    val route = if (!title.isNullOrBlank() || !artist.isNullOrBlank() || !thumbnail.isNullOrBlank()) {
+                        "playlist/${Uri.encode(playlistId)}" +
+                                "?catalogTitle=${Uri.encode(title.orEmpty())}" +
+                                "&catalogArtist=${Uri.encode(artist.orEmpty())}" +
+                                "&catalogThumbnail=${Uri.encode(thumbnail.orEmpty())}"
+                    } else {
+                        "playlist/${Uri.encode(playlistId)}"
+                    }
+                    navController.navigate(route)
+                },
                 onSleepTimerClick = onSleepTimerClick
             )
         }

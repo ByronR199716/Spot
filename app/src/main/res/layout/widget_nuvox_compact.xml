@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="88dp"
+    android:background="@drawable/bg_widget_spotify_compact"
+    android:padding="12dp">
+
+    <!-- Isotipo Verde en la esquina superior derecha -->
+    <ImageView
+        android:id="@+id/widget_brand_icon"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_alignParentTop="true"
+        android:layout_alignParentEnd="true"
+        android:src="@drawable/ic_widget_nuvox_waves"
+        android:tint="#1DB954"
+        android:contentDescription="Nuvox" />
+
+    <!-- Portada del Álbum -->
+    <ImageView
+        android:id="@+id/widget_cover"
+        android:layout_width="60dp"
+        android:layout_height="60dp"
+        android:layout_alignParentStart="true"
+        android:layout_centerVertical="true"
+        android:scaleType="centerCrop"
+        android:src="@android:drawable/ic_media_play"
+        android:contentDescription="Portada" />
+
+    <!-- Textos: NUVOX MUSIC + Canción + Artista -->
+    <LinearLayout
+        android:id="@+id/widget_text_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_centerVertical="true"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="6dp"
+        android:layout_toEndOf="@id/widget_cover"
+        android:layout_toStartOf="@+id/widget_controls_row"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/widget_brand_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="NUVOX\nMUSIC"
+            android:lineSpacingMultiplier="0.88"
+            android:textColor="#1DB954"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:maxLines="2" />
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Nuvox Music"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Toc&#225; para escuchar"
+            android:textColor="#B3B3B3"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- Controles: Corazón | Prev | Play Circular Verde | Next -->
+    <LinearLayout
+        android:id="@+id/widget_controls_row"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentEnd="true"
+        android:layout_alignParentBottom="true"
+        android:layout_marginBottom="2dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/widget_fav"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@android:color/transparent"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_heart_outline"
+            android:contentDescription="Favorito" />
+
+        <ImageButton
+            android:id="@+id/widget_prev"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="2dp"
+            android:background="@android:color/transparent"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:tint="#FFFFFF"
+            android:src="@android:drawable/ic_media_previous"
+            android:contentDescription="Anterior" />
+
+        <ImageButton
+            android:id="@+id/widget_play_pause"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_btn_play_green_circle"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:tint="#000000"
+            android:src="@android:drawable/ic_media_play"
+            android:contentDescription="Play/Pausa" />
+
+        <ImageButton
+            android:id="@+id/widget_next"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@android:color/transparent"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:tint="#FFFFFF"
+            android:src="@android:drawable/ic_media_next"
+            android:contentDescription="Siguiente" />
+    </LinearLayout>
+
+</RelativeLayout>

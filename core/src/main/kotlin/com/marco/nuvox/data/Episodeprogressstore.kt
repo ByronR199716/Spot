@@ -125,17 +125,11 @@ object EpisodeProgressStore {
     fun registerPodcastEpisodes(context: Any, videoIds: Collection<String>) {
         ensureLoaded(context)
         synchronized(lock) {
-            var changed = false
-            for (id in videoIds) {
-                if (id.isNotEmpty() && podcastIds.add(id)) changed = true
-            }
-            if (!changed) return
-            while (podcastIds.size > MAX_REGISTERED) {
-                val oldest = podcastIds.iterator()
-                oldest.next()
-                oldest.remove()
-            }
-            registryPrefs?.edit { putString(K_IDS, podcastIds.joinToString(",")) }
+            if (videoIds.none { it.isNotEmpty() && it !in podcastIds }) return
+            val updated = (podcastIds + videoIds.filter { it.isNotEmpty() }).toList().takeLast(MAX_REGISTERED)
+            registryPrefs?.edit { putString(K_IDS, updated.joinToString(",")) }
+            podcastIds.clear()
+            podcastIds.addAll(updated)
         }
     }
 
@@ -258,11 +252,11 @@ object EpisodeProgressStore {
             removedKeys.addAll(toRemove)
             updated = updated - toRemove.toSet()
         }
-        _progress.value = updated
         sharedPrefs.edit {
             putString(videoId, serialize(entry))
             removedKeys.forEach { remove(it) }
         }
+        _progress.value = updated
     }
 
     private fun serialize(p: EpisodeProgress): String =

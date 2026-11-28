@@ -2,7 +2,19 @@ package com.marco.nuvox.data
 
 import com.marco.nuvox.util.PlatformLog
 import com.marco.nuvox.util.SynchronizedCache
+import com.marco.nuvox.player.AudioQuality
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.last
+import kotlinx.coroutines.sync.Semaphore
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -17,6 +29,8 @@ import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import org.schabi.newpipe.extractor.MediaFormat
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.localization.ContentCountry
+import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -225,8 +239,17 @@ object YTMusicApi {
     private const val CLIENT_NAME = "WEB_REMIX"
     private const val CLIENT_VERSION = "1.20250310.01.00"
 
-    private const val HL = "es"
-    private const val GL = "AR"
+    @Volatile
+    private var catalogCountry = "AR"
+
+    fun updateCatalogCountry(country: String) {
+        val code = catalogCountryCode(country)
+        if (catalogCountry == code) return
+        catalogCountry = code
+        currentVisitorData = null
+        cachedHomeChips = emptyList()
+        NewPipe.setupLocalization(Localization(catalogLanguage(code), code), ContentCountry(code))
+    }
 
     @Volatile
     private var currentVisitorData: String? = null
@@ -234,7 +257,7 @@ object YTMusicApi {
     @Volatile
     private var cachedHomeChips: List<HomeFilterChip> = emptyList()
 
-    private fun buildContext(visitorDataOverride: String? = currentVisitorData): String {
+    private fun buildContext(visitorDataOverride: String? = currentVisitorData, country: String = catalogCountry): String {
         val utcOffsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000
         val vdField = if (!visitorDataOverride.isNullOrBlank()) {
             """,
@@ -247,8 +270,8 @@ object YTMusicApi {
                 "client": {
                     "clientName": "$CLIENT_NAME",
                     "clientVersion": "$CLIENT_VERSION",
-                    "hl": "$HL",
-                    "gl": "$GL",
+                    "hl": "${catalogLanguage(country)}",
+                    "gl": "$country",
                     "platform": "DESKTOP",
                     "utcOffsetMinutes": $utcOffsetMinutes$vdField
                 }
@@ -258,6 +281,8 @@ object YTMusicApi {
 
     private const val ORIGIN = "https://music.youtube.com"
     private const val YOUTUBE_WEB_ORIGIN = "https://www.youtube.com"
+    private const val ACCOUNT_MENU_URL =
+        "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false"
 
     const val PREFS_NAME = "nuvox_session"
     private const val PREF_KEY_COOKIE = "cookie"
@@ -272,6 +297,17 @@ object YTMusicApi {
     val isLoggedInFlow: kotlinx.coroutines.flow.StateFlow<Boolean> = _isLoggedIn
 
     fun getProfilePhotoUrl(): String? = _profilePhotoUrl.value
+
+    /**
+     * Cookie de sesión de music.youtube.com (incluye SAPISID).
+     *
+     * La app la necesita para pedir la foto de perfil por el endpoint
+     * `account_menu`. Antes se intentaba obtener por reflexión con nombres
+     * inexistentes (`getCookies`, `getCookie`, `cookies`), por lo que siempre
+     * fallaba y dependía del cookie jar del WebView, que ahora se limpia por
+     * seguridad.
+     */
+    fun getSessionCookie(): String? = sessionCookie
 
     fun getHomeFilterChips(): List<HomeFilterChip> = cachedHomeChips
 
@@ -440,6 +476,53 @@ object YTMusicApi {
         }
     }
 
+    /**
+     * Obtiene la foto de perfil de la sesión activa y la deja cacheada.
+     *
+     * Orden:
+     *  1. `account_menu` con la cookie de sesión (la vía más confiable).
+     *  2. `ListAccounts` con la cookie de accounts.google (fallback).
+     *
+     * La usan LoginScreen (antes de navegar, para que la cuenta nueva ya tenga
+     * foto) y cualquier pantalla que quiera refrescar el avatar sin depender
+     * del cookie jar del WebView, que por seguridad se limpia tras el login.
+     */
+    suspend fun refreshProfilePhoto(context: Any): String? {
+        val photo = fetchProfilePhotoViaAccountMenu()
+            ?: runCatching { tryFetchProfilePhotoViaListAccounts() }.getOrNull()
+        if (!photo.isNullOrBlank()) {
+            cacheProfilePhotoUrl(context, photo)
+            return photo
+        }
+        return null
+    }
+
+    private suspend fun fetchProfilePhotoViaAccountMenu(): String? = withContext(Dispatchers.IO) {
+        if (sessionCookie.isNullOrBlank()) return@withContext null
+        try {
+            val payload = """{"context": ${buildContext()}}"""
+            val response = postJson(ACCOUNT_MENU_URL, payload, tag = "NuvoxProfilePhoto")
+                ?: return@withContext null
+            val match = Regex(
+                """https://yt3\.ggpht\.com/[^"\\\s]+|https://lh3\.googleusercontent\.com/[^"\\\s]+"""
+            ).find(response) ?: return@withContext null
+            normalizeProfilePhotoUrl(match.value)
+        } catch (e: Exception) {
+            PlatformLog.e("NuvoxProfilePhoto", "Fallo al pedir account_menu: ${e.message}", e)
+            null
+        }
+    }
+
+    private fun normalizeProfilePhotoUrl(raw: String): String {
+        var clean = raw
+            .replace("\\u003d", "=")
+            .replace("\\u0026", "&")
+            .replace("\\/", "/")
+            .trim('"', '\'', ' ')
+        if (clean.startsWith("//")) clean = "https:$clean"
+        return clean.replace(Regex("""=s\d+[^"'\s]*$"""), "=s256-c")
+    }
+
     private fun extractSapisid(cookie: String): String? {
         val pattern = Regex("""(?:^|;\s*)(?:__Secure-3PAPISID|SAPISID)=([^;]+)""")
         return pattern.find(cookie)?.groupValues?.get(1)
@@ -562,7 +645,7 @@ object YTMusicApi {
                         videoId = videoId,
                         title = title,
                         artist = artist,
-                        duration = 0,
+                        duration = durationTextToSeconds(extractDurationFromListItem(item)),
                         thumbnail = thumbnailUrl.replace(Regex("w\\d+-h\\d+"), "w800-h800"),
                         views = "",
                         durationText = extractDurationFromListItem(item),
@@ -635,6 +718,596 @@ object YTMusicApi {
         results.distinctBy { it.browseId }.take(10)
     }
 
+    // =========================================================================
+    // BÚSQUEDA MEZCLADA ESTILO SPOTIFY (pestaña "Todo" + filtros por tipo)
+    // =========================================================================
+
+    private const val SUGGEST_URL =
+        "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false"
+
+    private const val SEARCH_PARAMS_SONGS = "EgWKAQIIAWoMEAMQBBAJEA4QChAF"
+    private const val SEARCH_PARAMS_ALBUMS = "EgWKAQIYAWoMEAMQBBAJEA4QChAF"
+    private const val SEARCH_PARAMS_ARTISTS = "EgWKAQIgAWoMEAMQBBAJEA4QChAF"
+    private const val SEARCH_PARAMS_PLAYLISTS_FEATURED = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="
+    private const val SEARCH_PARAMS_PLAYLISTS_COMMUNITY = "EgeKAQQoAEABagoQAxAEEAoQCRAF"
+
+    private const val MAX_MIXED_RESULTS = 48
+
+    @Volatile
+    private var lastSuggestedQuery: String = ""
+
+    @Volatile
+    private var lastSuggestedItems: List<MixedSearchItem> = emptyList()
+
+    // Patrón estilo Spotify: abundancia de Playlists/Bandas sonoras intercaladas con Canciones, Álbumes y Episodios.
+    private val SEARCH_MIX_PATTERN = listOf(
+        SearchKind.PLAYLIST,
+        SearchKind.SONG,
+        SearchKind.PLAYLIST,
+        SearchKind.SONG,
+        SearchKind.EPISODE,
+        SearchKind.PLAYLIST,
+        SearchKind.PLAYLIST,
+        SearchKind.ALBUM,
+        SearchKind.PLAYLIST,
+        SearchKind.SONG,
+        SearchKind.ARTIST,
+        SearchKind.VIDEO,
+        SearchKind.PODCAST
+    )
+
+    private val SEARCH_STOPWORDS = setOf(
+        "de", "del", "la", "las", "el", "los", "lo", "y", "e", "en", "un", "una", "al", "con", "por", "para",
+        "the", "of", "and", "to", "for", "with", "in", "on", "from"
+    )
+
+    private val SEARCH_SYNONYMS = mapOf(
+        "piratas" to "pirata",
+        "pirates" to "pirata",
+        "pirate" to "pirata",
+        "caribe" to "carib",
+        "caribbean" to "carib",
+        "carribean" to "carib",
+        "karibik" to "carib",
+        "bso" to "soundtrack",
+        "ost" to "soundtrack",
+        "soundtracks" to "soundtrack",
+        "sonora" to "soundtrack",
+        "sinfonico" to "symphonic",
+        "sinfonica" to "symphonic",
+        "canciones" to "cancion",
+        "songs" to "cancion"
+    )
+
+    private val SEARCH_TYPE_LABELS = setOf(
+        "canción", "cancion", "song", "video", "video musical", "álbum", "album", "sencillo", "single", "ep",
+        "playlist", "lista", "lista de reproducción", "artista", "artist", "podcast", "pódcast",
+        "episodio", "episode", "perfil", "profile", "audiolibro"
+    )
+
+    private val DURATION_REGEX = Regex("^\\d+:\\d{2}(:\\d{2})?$")
+    private val COUNT_TEXT_REGEX = Regex(
+        "^\\d[\\d.,]*\\s*(canciones|pistas|songs|tracks|episodios|episodes|videos|elementos)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun durationTextToSeconds(text: String): Int {
+        val raw = text.trim().split(":")
+        val parts = raw.mapNotNull { it.toIntOrNull() }
+        if (parts.isEmpty() || parts.size != raw.size || parts.size > 3) return 0
+        return parts.fold(0) { acc, n -> acc * 60 + n }
+    }
+
+    private fun formatTotalSecondsForHeader(totalSeconds: Int): String? {
+        if (totalSeconds <= 0) return null
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        return when {
+            hours > 0 && minutes > 0 -> "$hours h $minutes min"
+            hours > 0 -> "$hours h"
+            minutes > 0 -> "$minutes min"
+            else -> "${totalSeconds}s"
+        }
+    }
+
+    private fun stripAccents(text: String): String =
+        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("\\p{M}+"), "")
+
+    private fun canonicalToken(token: String): String {
+        val direct = SEARCH_SYNONYMS[token]
+        if (direct != null) return direct
+        val singular = if (token.length > 4 && token.endsWith("s")) token.dropLast(1) else token
+        return SEARCH_SYNONYMS[singular] ?: singular
+    }
+
+    private fun searchTokens(text: String): List<String> {
+        val flat = stripAccents(text)
+        return flat.split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 2 && it !in SEARCH_STOPWORDS }
+            .map { canonicalToken(it) }
+    }
+
+    private fun tokenMatches(qt: String, wt: String): Boolean {
+        if (qt == wt) return true
+        val rootLen = minOf(5, qt.length, wt.length)
+        if (rootLen >= 4 && qt.take(rootLen) == wt.take(rootLen)) return true
+        if (qt.length >= 3 && (wt.startsWith(qt) || qt.startsWith(wt))) return true
+        return false
+    }
+
+    private fun relevanceScore(
+        rawQuery: String,
+        queryTokens: List<String>,
+        title: String,
+        subtitle: String = ""
+    ): Int {
+        if (queryTokens.isEmpty()) return 50
+        val cleanQuery = stripAccents(rawQuery).trim()
+        val cleanTitle = stripAccents(title)
+        if (cleanQuery.length >= 4 && cleanTitle.contains(cleanQuery)) return 100
+
+        val titleWords = searchTokens(title)
+        val allWords = if (subtitle.isBlank()) titleWords else (titleWords + searchTokens(subtitle)).distinct()
+        if (allWords.isEmpty()) return 0
+
+        val matchedInTitle = queryTokens.count { qt -> titleWords.any { wt -> tokenMatches(qt, wt) } }
+        val matchedTotal = queryTokens.count { qt -> allWords.any { wt -> tokenMatches(qt, wt) } }
+
+        val titleRatio = matchedInTitle.toFloat() / queryTokens.size
+        val totalRatio = matchedTotal.toFloat() / queryTokens.size
+
+        return when {
+            titleRatio >= 0.99f -> 85
+            totalRatio >= 0.99f -> 70
+            titleRatio >= 0.5f -> 50
+            totalRatio >= 0.5f -> 35
+            matchedTotal > 0 -> 20
+            else -> 0
+        }
+    }
+
+    private fun relevanceBucket(queryTokens: List<String>, text: String): Int {
+        val score = relevanceScore("", queryTokens, text, "")
+        return when {
+            score >= 70 -> 2
+            score >= 35 -> 1
+            else -> 0
+        }
+    }
+
+    fun relevanceOf(query: String, text: String): Int = relevanceBucket(searchTokens(query), text)
+
+    fun <T> rankByRelevance(query: String, items: List<T>, textOf: (T) -> String): List<T> {
+        val queryTokens = searchTokens(query)
+        if (queryTokens.isEmpty() || items.size < 2) return items
+        val scored = items.map { item ->
+            val rawText = textOf(item)
+            val titlePart = rawText.substringBefore(" • ")
+            val subPart = rawText.substringAfter(" • ", "")
+            item to relevanceScore(query, queryTokens, titlePart, subPart)
+        }
+        val hasRelevant = scored.any { it.second >= 35 }
+        val filtered = if (hasRelevant) scored.filter { it.second > 0 } else scored
+        return filtered.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private val searchPermits = Semaphore(3)
+    private val searchHttp = OkHttpClient.Builder()
+        .connectTimeout(CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        .readTimeout(READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
+
+    private suspend fun postSearchBody(url: String, body: JSONObject): JSONObject? {
+        val request = Request.Builder().url(url)
+            .header("X-Origin", ORIGIN)
+            .header("Referer", "$ORIGIN/")
+            .header("X-Youtube-Client-Name", "67")
+            .header("X-Youtube-Client-Version", CLIENT_VERSION)
+        currentVisitorData?.takeIf { it.isNotBlank() }?.let { request.header("X-Goog-Visitor-Id", it) }
+        sessionCookie?.let { cookie ->
+            request.header("Cookie", cookie).header("X-Goog-AuthUser", "0")
+            buildAuthHeader(cookie)?.let { request.header("Authorization", it) }
+        }
+        val post = request.post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val (code, text) = searchHttp.newCall(post).awaitText()
+        return if (code in 200..299) JSONObject(text).takeUnless { it.has("error") } else null
+    }
+
+
+    /** Sugerencias de texto + captura simultánea de resultados directos con portada. */
+    suspend fun getSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        if (query.isBlank()) {
+            lastSuggestedQuery = ""
+            lastSuggestedItems = emptyList()
+            return@withContext emptyList()
+        }
+        try {
+            val body = JSONObject()
+                .put("context", JSONObject(buildContext()))
+                .put("input", query)
+            val root = postSearchBody(SUGGEST_URL, body) ?: return@withContext emptyList()
+
+            val renderers = mutableListOf<JSONObject>()
+            findAllObjectsByKey(root, "searchSuggestionRenderer", renderers)
+            findAllObjectsByKey(root, "historySuggestionRenderer", renderers)
+            val out = mutableListOf<String>()
+            for (r in renderers) {
+                val fromEndpoint = r.optJSONObject("navigationEndpoint")
+                    ?.optJSONObject("searchEndpoint")
+                    ?.optString("query")
+                    ?.trim()
+                    .orEmpty()
+                val text = if (fromEndpoint.isNotBlank()) {
+                    fromEndpoint
+                } else {
+                    val runs = r.optJSONObject("suggestion")?.optJSONArray("runs")
+                    val sb = StringBuilder()
+                    if (runs != null) {
+                        for (i in 0 until runs.length()) sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                    sb.toString().trim()
+                }
+                if (text.isNotBlank()) out.add(text)
+            }
+
+            val itemRenderers = mutableListOf<JSONObject>()
+            findAllObjectsByKey(root, "musicResponsiveListItemRenderer", itemRenderers)
+            val direct = itemRenderers
+                .mapNotNull { parseSearchListItem(it) }
+                .distinctBy { it.kind to it.id }
+                .let { rankByRelevance(query, it) { item -> "${item.title} • ${item.subtitle}" } }
+                .take(6)
+
+            lastSuggestedQuery = query.trim()
+            lastSuggestedItems = direct
+            out.distinct().take(5)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PlatformLog.e("NuvoxSuggest", "Fallo: ${e.message}")
+            emptyList()
+        }
+    }
+
+    fun getLastSuggestedDirectItems(query: String): List<MixedSearchItem> =
+        if (lastSuggestedQuery.equals(query.trim(), ignoreCase = true)) lastSuggestedItems else emptyList()
+
+    fun searchUniversal(query: String, kind: SearchKind? = null): Flow<SearchUpdate<MixedSearchItem>> = flow {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) {
+            emit(SearchUpdate(emptyList(), 0, complete = true))
+            return@flow
+        }
+        val context = buildContext()
+        val params: List<String?> = when (kind) {
+            null -> listOf(null, SEARCH_PARAMS_SONGS, SEARCH_PARAMS_ALBUMS,
+                SEARCH_PARAMS_PLAYLISTS_FEATURED, SEARCH_PARAMS_PLAYLISTS_COMMUNITY)
+            SearchKind.SONG -> listOf(SEARCH_PARAMS_SONGS, null)
+            SearchKind.ALBUM -> listOf(SEARCH_PARAMS_ALBUMS, null)
+            SearchKind.ARTIST -> listOf(SEARCH_PARAMS_ARTISTS, null)
+            SearchKind.PLAYLIST -> listOf(SEARCH_PARAMS_PLAYLISTS_FEATURED, SEARCH_PARAMS_PLAYLISTS_COMMUNITY, null)
+            else -> listOf(null)
+        }
+        searchUpdates(params, searchPermits) { preset ->
+            val payload = JSONObject().put("context", JSONObject(context)).put("query", cleanQuery)
+            if (preset != null) payload.put("params", preset)
+            postSearchBody(SEARCH_URL, payload)?.let(::parseSearchSections)
+        }.collect { update ->
+            val parsed = update.items.filterNotNull()
+            val rows = parsed.flatMap { listOfNotNull(it.top) + it.items }.distinctBy { it.kind to it.id }
+            val ranked = if (kind == null) {
+                val groups = rows.groupBy { it.kind }.mapValues { (_, items) ->
+                    rankByRelevance(cleanQuery, items) { "${it.title} • ${it.subtitle}" }
+                }
+                val tokens = searchTokens(cleanQuery)
+                val top = update.items.firstOrNull()?.top?.takeIf {
+                    relevanceScore(cleanQuery, tokens, it.title, it.subtitle) >= 70
+                }
+                val mixed = interleaveByPattern(groups, MAX_MIXED_RESULTS)
+                (listOfNotNull(top) + mixed).distinctBy { it.kind to it.id }.sortedByDescending {
+                    val score = relevanceScore(cleanQuery, tokens, it.title, it.subtitle)
+                    when {
+                        score >= 70 -> 2
+                        score >= 35 -> 1
+                        else -> 0
+                    }
+                }
+            } else {
+                rankByRelevance(cleanQuery, rows.filter { it.kind == kind }) { "${it.title} • ${it.subtitle}" }
+            }
+            emit(SearchUpdate(ranked.take(MAX_MIXED_RESULTS), update.failedSources, update.complete))
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun searchMixed(query: String): List<MixedSearchItem> = searchUniversal(query).last().items
+
+    suspend fun searchByKind(query: String, kind: SearchKind): List<MixedSearchItem> =
+        searchUniversal(query, kind).last().items
+
+
+    private fun interleaveByPattern(
+        groups: Map<SearchKind, List<MixedSearchItem>>,
+        limit: Int
+    ): List<MixedSearchItem> {
+        val queues = groups.mapValues { ArrayDeque(it.value) }
+        val out = mutableListOf<MixedSearchItem>()
+        while (out.size < limit) {
+            var progressed = false
+            for (kind in SEARCH_MIX_PATTERN) {
+                val next = queues[kind]?.removeFirstOrNull() ?: continue
+                out.add(next)
+                progressed = true
+                if (out.size >= limit) break
+            }
+            if (!progressed) break
+        }
+        return out
+    }
+
+    private class ParsedSearch(val top: MixedSearchItem?, val items: List<MixedSearchItem>)
+
+    private fun parseSearchSections(root: JSONObject): ParsedSearch {
+        var top: MixedSearchItem? = null
+        val items = mutableListOf<MixedSearchItem>()
+
+        val sections = root.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+
+        if (sections != null) {
+            for (i in 0 until sections.length()) {
+                val section = sections.optJSONObject(i) ?: continue
+                val card = section.optJSONObject("musicCardShelfRenderer")
+                if (card != null) {
+                    top = top ?: parseTopCard(card)
+                    val cardItems = card.optJSONArray("contents")
+                    if (cardItems != null) {
+                        for (j in 0 until cardItems.length()) {
+                            val entry = cardItems.optJSONObject(j) ?: continue
+                            entry.optJSONObject("musicResponsiveListItemRenderer")
+                                ?.let { parseSearchListItem(it) }
+                                ?.let { items.add(it) }
+                            entry.optJSONObject("musicMultiRowListItemRenderer")
+                                ?.let { parseSearchEpisodeMultiRow(it) }
+                                ?.let { items.add(it) }
+                        }
+                    }
+                    continue
+                }
+                val shelfItems = section.optJSONObject("musicShelfRenderer")?.optJSONArray("contents") ?: continue
+                for (j in 0 until shelfItems.length()) {
+                    val entry = shelfItems.optJSONObject(j) ?: continue
+                    entry.optJSONObject("musicResponsiveListItemRenderer")
+                        ?.let { parseSearchListItem(it) }
+                        ?.let { items.add(it) }
+                    entry.optJSONObject("musicMultiRowListItemRenderer")
+                        ?.let { parseSearchEpisodeMultiRow(it) }
+                        ?.let { items.add(it) }
+                }
+            }
+        }
+
+        if (top == null && items.isEmpty()) {
+            val loose = mutableListOf<JSONObject>()
+            findAllObjectsByKey(root, "musicResponsiveListItemRenderer", loose)
+            loose.mapNotNullTo(items) { parseSearchListItem(it) }
+
+            val looseMulti = mutableListOf<JSONObject>()
+            findAllObjectsByKey(root, "musicMultiRowListItemRenderer", looseMulti)
+            looseMulti.mapNotNullTo(items) { parseSearchEpisodeMultiRow(it) }
+        }
+        return ParsedSearch(top, items)
+    }
+
+    private fun parseSearchEpisodeMultiRow(item: JSONObject): MixedSearchItem? {
+        val ep = parsePodcastEpisodeMultiRow(item) ?: return null
+        val channelName = extractRunTexts(item, "subtitle")
+            .firstOrNull { !PODCAST_DURATION_REGEX.containsMatchIn(it) && !looksLikePlayCountOrViews(it) }
+            .orEmpty()
+        val subtitle = if (channelName.isNotBlank()) "Episodio • $channelName" else "Episodio"
+        val metaParts = listOfNotNull(
+            ep.publishedText?.takeIf { it.isNotBlank() },
+            ep.durationText?.takeIf { it.isNotBlank() },
+            ep.description?.takeIf { it.isNotBlank() }
+        )
+        val metadataLine = metaParts.joinToString(" • ")
+        val song = SearchResult(
+            videoId = ep.videoId,
+            title = ep.title,
+            artist = channelName.ifBlank { "Podcast" },
+            duration = durationTextToSeconds(ep.durationText.orEmpty()),
+            thumbnail = ep.thumbnail,
+            views = "",
+            durationText = ep.durationText.orEmpty(),
+            publishedTime = ep.publishedText.orEmpty(),
+            isExplicit = isExplicitItem(item)
+        )
+        return MixedSearchItem(
+            kind = SearchKind.EPISODE,
+            id = ep.videoId,
+            title = ep.title,
+            subtitle = subtitle,
+            thumbnail = ep.thumbnail,
+            song = song,
+            metadataLine = metadataLine
+        )
+    }
+
+    private fun parseTopCard(card: JSONObject): MixedSearchItem? {
+        val titleRun = card.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0) ?: return null
+        val title = titleRun.optString("text").trim()
+        if (title.isBlank()) return null
+        val titleNav = titleRun.optJSONObject("navigationEndpoint")
+        val tapNode: JSONObject? = card.optJSONObject("onTap") ?: titleNav
+        val videoId = (card.optJSONObject("onTap")?.optJSONObject("watchEndpoint")
+            ?: titleNav?.optJSONObject("watchEndpoint")
+            ?: findFirstObjectByKey(card, "watchEndpoint"))
+            ?.optString("videoId").orEmpty()
+        val browse = titleNav?.optJSONObject("browseEndpoint")
+            ?: card.optJSONObject("onTap")?.optJSONObject("browseEndpoint")
+        return buildSearchItem(
+            title = title,
+            thumbnail = extractThumbnailUrl(card.optJSONObject("thumbnail")),
+            videoId = videoId,
+            browse = browse,
+            runs = card.optJSONObject("subtitle")?.optJSONArray("runs"),
+            musicVideoType = findFirstObjectByKey(tapNode, "watchEndpointMusicConfig")?.optString("musicVideoType"),
+            explicit = isExplicitItem(card),
+            artistHint = null,
+            durationHint = ""
+        )
+    }
+
+    private fun parseSearchListItem(item: JSONObject): MixedSearchItem? {
+        val flex = item.optJSONArray("flexColumns")
+        val title = flex?.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.optJSONArray("runs")
+            ?.optJSONObject(0)
+            ?.optString("text")
+            ?.trim()
+            .orEmpty()
+        if (title.isBlank()) return null
+        val runs = flex?.optJSONObject(1)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.optJSONArray("runs")
+        val directVideoId = item.optJSONObject("playlistItemData")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: item.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: findFirstObjectByKey(item.optJSONObject("overlay"), "watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+                .orEmpty()
+        val browse = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+        return buildSearchItem(
+            title = title,
+            thumbnail = extractThumbnailUrl(item.optJSONObject("thumbnail")),
+            videoId = directVideoId,
+            browse = browse,
+            runs = runs,
+            musicVideoType = findFirstObjectByKey(item, "watchEndpointMusicConfig")?.optString("musicVideoType"),
+            explicit = isExplicitItem(item),
+            artistHint = extractArtistFromFlexColumns(flex),
+            durationHint = extractDurationFromListItem(item)
+        )
+    }
+
+    private fun buildSearchItem(
+        title: String,
+        thumbnail: String,
+        videoId: String,
+        browse: JSONObject?,
+        runs: JSONArray?,
+        musicVideoType: String?,
+        explicit: Boolean,
+        artistHint: String?,
+        durationHint: String
+    ): MixedSearchItem? {
+        val texts = mutableListOf<String>()
+        if (runs != null) {
+            for (i in 0 until runs.length()) {
+                val t = runs.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                if (t.isNotBlank() && t != "•") texts.add(t)
+            }
+        }
+        val firstLabel = texts.firstOrNull()?.lowercase().orEmpty()
+        val hasLabel = firstLabel in SEARCH_TYPE_LABELS
+        val pageType = pageTypeOf(browse)
+        val browseId = browse?.optString("browseId").orEmpty()
+
+        val resolvedVideoId = when {
+            videoId.isNotBlank() -> videoId
+            browseId.startsWith("MPED") && browseId.removePrefix("MPED").length == 11 ->
+                browseId.removePrefix("MPED")
+            else -> ""
+        }
+
+        val kind: SearchKind = when {
+            pageType == "MUSIC_PAGE_TYPE_ALBUM" || pageType == "MUSIC_PAGE_TYPE_AUDIOBOOK" ||
+                    browseId.startsWith("MPRE") || browseId.startsWith("OLAK") -> SearchKind.ALBUM
+            pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ->
+                SearchKind.ARTIST
+            pageType == "MUSIC_PAGE_TYPE_PLAYLIST" || browseId.startsWith("VL") ||
+                    browseId.startsWith("PL") || browseId.startsWith("RDCLAK") -> SearchKind.PLAYLIST
+            pageType == "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" || browseId.startsWith("MPSP") ->
+                SearchKind.PODCAST
+            pageType == "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE" || browseId.startsWith("MPED") ->
+                SearchKind.EPISODE
+            resolvedVideoId.isNotBlank() -> when {
+                musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE" || firstLabel.startsWith("episod") ->
+                    SearchKind.EPISODE
+                musicVideoType == "MUSIC_VIDEO_TYPE_OMV" || musicVideoType == "MUSIC_VIDEO_TYPE_UGC" ||
+                        firstLabel.startsWith("video") -> SearchKind.VIDEO
+                else -> SearchKind.SONG
+            }
+            else -> return null
+        }
+
+        val playable = kind == SearchKind.SONG || kind == SearchKind.VIDEO || kind == SearchKind.EPISODE
+        val id = if (playable) resolvedVideoId else browseId
+        if (id.isBlank()) return null
+
+        val body = if (hasLabel) texts.drop(1) else texts
+        val cleaned = body.filterNot {
+            DURATION_REGEX.matches(it) || looksLikePlayCountOrViews(it) || COUNT_TEXT_REGEX.containsMatchIn(it)
+        }
+        val useHint = kind == SearchKind.SONG || kind == SearchKind.VIDEO || kind == SearchKind.ALBUM
+        val hint = artistHint?.takeIf { useHint && it.isNotBlank() && it.lowercase() !in SEARCH_TYPE_LABELS }
+        val detail = (hint ?: cleaned.firstOrNull()).orEmpty()
+
+        val label = when (kind) {
+            SearchKind.SONG -> "Canción"
+            SearchKind.VIDEO -> "Video"
+            SearchKind.ALBUM ->
+                if (hasLabel && firstLabel in setOf("sencillo", "single", "ep", "álbum", "album")) {
+                    texts.first().let { if (it.length <= 2) it.uppercase() else it.replaceFirstChar { c -> c.uppercase() } }
+                } else {
+                    "Álbum"
+                }
+            SearchKind.PLAYLIST -> "Playlist"
+            SearchKind.ARTIST -> "Artista"
+            SearchKind.PODCAST -> "Podcast"
+            SearchKind.EPISODE -> "Episodio"
+        }
+        val subtitle = if (detail.isBlank()) label else "$label • $detail"
+
+        val durText = durationHint.ifBlank { texts.lastOrNull { DURATION_REGEX.matches(it) }.orEmpty() }
+        val metadataLine = if (kind == SearchKind.EPISODE) {
+            val extra = body.drop(1).filter { it != detail }
+            extra.joinToString(" • ")
+        } else {
+            ""
+        }
+
+        val song = if (playable) {
+            val fallbackArtist = when (kind) {
+                SearchKind.EPISODE -> "Podcast"
+                SearchKind.VIDEO -> "YouTube"
+                else -> "Artista"
+            }
+            SearchResult(
+                videoId = resolvedVideoId,
+                title = title,
+                artist = detail.ifBlank { fallbackArtist },
+                duration = durationTextToSeconds(durText),
+                thumbnail = thumbnail,
+                views = "",
+                durationText = durText,
+                publishedTime = "",
+                isExplicit = explicit
+            )
+        } else {
+            null
+        }
+        return MixedSearchItem(kind, id, title, subtitle, thumbnail, song, metadataLine)
+    }
+
     private fun isExplicitItem(item: JSONObject): Boolean {
         val badges = item.optJSONArray("badges") ?: item.optJSONArray("subtitleBadges") ?: return false
         return (0 until badges.length()).any { bi ->
@@ -648,49 +1321,46 @@ object YTMusicApi {
 
     private data class CachedAudioUrl(val url: String, val expiresAtEpochSec: Long)
 
-    private val audioUrlCache = SynchronizedCache<String, CachedAudioUrl>()
+    private data class AudioCacheKey(val videoId: String, val quality: AudioQuality, val attempt: Int, val country: String)
+    private val audioUrlCache = SynchronizedCache<AudioCacheKey, CachedAudioUrl>()
 
     private fun extractExpireEpoch(url: String): Long? {
         return try {
-            val query = URI(url).query ?: return null
-            query.split("&")
-                .map { it.split("=") }
-                .firstOrNull { it.size == 2 && it[0] == "expire" }
+            val fromQuery = URI(url).query
+                ?.split("&")
+                ?.map { it.split("=") }
+                ?.firstOrNull { it.size == 2 && it[0] == "expire" }
                 ?.get(1)
                 ?.toLongOrNull()
+            if (fromQuery != null) return fromQuery
+            Regex("/expire/(\\d+)/").find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
         } catch (e: Exception) {
-            null
+            Regex("[?&/]expire[=/](\\d+)").find(url)?.groupValues?.getOrNull(1)?.toLongOrNull()
         }
     }
 
     private fun preferOriginalAudio(streams: List<AudioStream>): List<AudioStream> {
-        if (streams.isEmpty()) return streams
+        val valid = streams.filter { it.isUrl && !it.content.isNullOrBlank() }
+        if (valid.isEmpty()) return emptyList()
 
-        val original = streams.filter { it.audioTrackType == AudioTrackType.ORIGINAL }
+        val original = valid.filter { it.audioTrackType == AudioTrackType.ORIGINAL }
         if (original.isNotEmpty()) return original
 
-        val notDubbed = streams.filter {
+        val notDubbed = valid.filter {
             it.audioTrackType != AudioTrackType.DUBBED &&
                     it.audioTrackType != AudioTrackType.DESCRIPTIVE
         }
-        return notDubbed.ifEmpty { streams }
+        return notDubbed.ifEmpty { valid }
     }
 
-    private data class AlternativeAudioUrl(
-        val url: String,
-        val expiresAtEpochSec: Long,
-        val attempt: Int
-    )
-
     private val rejectedAudioAttempts = ConcurrentHashMap<String, Int>()
-    private val alternativeAudioUrls = ConcurrentHashMap<String, AlternativeAudioUrl>()
 
     fun reportAudioUrlRejected(videoId: String): Int {
         val rechazos = rejectedAudioAttempts.merge(videoId, 1) { a, b -> a + b } ?: 1
-        alternativeAudioUrls.remove(videoId)
+        AudioQuality.entries.forEach { audioUrlCache.invalidate(AudioCacheKey(videoId, it, rechazos - 1, catalogCountry)) }
         PlatformLog.w(
             "NuvoxAudio",
-            "URL rechazada para videoId=$videoId (rechazos=$rechazos): la próxima extracción elige otro stream"
+            "URL rechazada para videoId=$videoId (rechazos=$rechazos): la proxima extraccion elige otro stream"
         )
         return rechazos
     }
@@ -708,6 +1378,7 @@ object YTMusicApi {
         return pool.getOrNull(skip - 1) ?: pool.lastOrNull() ?: first
     }
 
+<<<<<<< Updated upstream
     suspend fun getAudioUrl(videoId: String): String? = withContext(Dispatchers.IO) {
         val nowSec = System.currentTimeMillis() / 1000
 
@@ -729,33 +1400,312 @@ object YTMusicApi {
             extractAudioUrlFromNewPipe(videoId)?.let { url ->
                 val expireEpoch = extractExpireEpoch(url)
                 if (expireEpoch != null) CachedAudioUrl(url, expireEpoch) else null
+=======
+    suspend fun getAudioUrl(videoId: String, quality: AudioQuality = AudioQuality.HIGH): String? = withContext(Dispatchers.IO) {
+        val attempt = rejectedAudioAttempts[videoId] ?: 0
+        val entry = audioUrlCache.getOrPut(AudioCacheKey(videoId, quality, attempt, catalogCountry), isValid = {
+            it.expiresAtEpochSec - 60 > System.currentTimeMillis() / 1000
+        }) {
+            extractAudioUrlFromNewPipe(videoId, attempt, quality)?.takeIf { it.isNotBlank() }?.let { url ->
+                val expireEpoch = extractExpireEpoch(url) ?: (System.currentTimeMillis() / 1000 + 1800)
+                CachedAudioUrl(url, expireEpoch)
+>>>>>>> Stashed changes
             }
         }
         entry?.url
     }
 
-    private fun extractAudioUrlFromNewPipe(videoId: String, skip: Int = 0): String? {
-        return try {
-            val tInicio = System.currentTimeMillis()
-
+    private fun extractAudioUrlFromNewPipe(videoId: String, skip: Int, quality: AudioQuality): String? {
+        val tInicio = System.currentTimeMillis()
+        try {
             val youtube = NewPipe.getService(0)
             val extractor = youtube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
             extractor.fetchPage()
 
-            val allAudio = extractor.audioStreams
-            val candidatos = preferOriginalAudio(allAudio).sortedByDescending { it.averageBitrate }
+            // Nivel 1: Pistas de solo audio de NewPipe
+            val allAudio = extractor.audioStreams.orEmpty()
+            val candidatos = preferOriginalAudio(allAudio).sortedByDescending { quality.rank(it.averageBitrate) }
             val mejorAudio = pickAudioStream(candidatos, skip)
+            val audioUrl = mejorAudio?.content?.takeIf { it.isNotBlank() }
+            if (audioUrl != null) {
+                PlatformLog.d(
+                    "NuvoxAudio",
+                    "Nivel 1 (NewPipe Audio) OK (${System.currentTimeMillis() - tInicio} ms), bitrate=${mejorAudio.averageBitrate}"
+                )
+                return audioUrl
+            }
 
-            val tAudioStreams = System.currentTimeMillis()
-            PlatformLog.d(
-                "NuvoxAudio",
-                "Extracción local OK (${tAudioStreams - tInicio} ms), bitrate=${mejorAudio?.averageBitrate}"
-            )
-            mejorAudio?.content
+            // Nivel 2: Streams progresivos (video+audio descifrado por NewPipe, ej. itag 18 en Luli Pampin / infantil)
+            val progressiveWithAudio = extractor.videoStreams
+                .orEmpty()
+                .filter { it.isUrl && !it.content.isNullOrBlank() }
+            if (progressiveWithAudio.isNotEmpty()) {
+                val chosen = progressiveWithAudio.getOrElse(skip.coerceAtLeast(0)) { progressiveWithAudio.first() }
+                PlatformLog.d(
+                    "NuvoxAudio",
+                    "Nivel 2 (NewPipe Progresivo con audio) OK (${System.currentTimeMillis() - tInicio} ms) para $videoId"
+                )
+                return chosen.content
+            }
         } catch (e: Exception) {
-            PlatformLog.e("NuvoxAudio", "Fallo extracción local: ${e.message}", e)
-            null
+            PlatformLog.e("NuvoxAudio", "NewPipe fallo para $videoId (${e.message}), pasando a Nivel 3...", e)
         }
+
+        // Nivel 3 y 4: Innertube Multi-Cliente + Piped/Invidious Fallback
+        PlatformLog.d("NuvoxAudio", "Ejecutando Nivel 3 (Innertube Multi-Cliente) para $videoId (skip=$skip)...")
+        return extractAudioUrlFallbackInnertube(videoId, skip, quality)
+    }
+
+    private fun extractAudioUrlFallbackInnertube(videoId: String, skip: Int, quality: AudioQuality): String? {
+        data class InnertubeClient(
+            val name: String,
+            val version: String,
+            val userAgent: String,
+            val extraClientJson: String = "",
+            val isEmbedded: Boolean = false
+        )
+
+        val clients = listOf(
+            InnertubeClient(
+                name = "ANDROID_VR",
+                version = "1.60.19",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                extraClientJson = """, "androidSdkVersion": 32, "osName": "Android", "osVersion": "12L", "deviceMake": "Oculus", "deviceModel": "Quest 2""""
+            ),
+            InnertubeClient(
+                name = "VISIONOS",
+                version = "0.1",
+                userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
+                extraClientJson = """, "deviceMake": "Apple", "deviceModel": "RealityDevice14,1", "osName": "visionOS", "osVersion": "1.0.21N307""""
+            ),
+            InnertubeClient(
+                name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                version = "2.0",
+                userAgent = "Mozilla/5.0 (PlayStation; PlayStation 4/12.00) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.4 Safari/605.1.15",
+                isEmbedded = true
+            ),
+            InnertubeClient(
+                name = "ANDROID_CREATOR",
+                version = "24.30.100",
+                userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14; es_AR) gzip",
+                extraClientJson = """, "androidSdkVersion": 34"""
+            ),
+            InnertubeClient(
+                name = "IOS",
+                version = "19.45.4",
+                userAgent = "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+                extraClientJson = """, "deviceMake": "Apple", "deviceModel": "iPhone16,2", "osName": "iPhone", "osVersion": "18.1.0.22B83""""
+            ),
+            InnertubeClient(
+                name = "ANDROID_TESTSUITE",
+                version = "1.9",
+                userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 12; US) gzip",
+                extraClientJson = """, "androidSdkVersion": 31"""
+            )
+        )
+
+        data class Stream(val url: String, val rank: Int, val audioOnly: Boolean, val formatBonus: Int)
+        val collectedUrls = mutableListOf<Stream>()
+        val priority = compareByDescending<Stream> { it.audioOnly }
+            .thenByDescending { it.rank }.thenByDescending { it.formatBonus }
+
+        for (c in clients) {
+            try {
+                val url = URI.create("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").toURL()
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("User-Agent", c.userAgent)
+                    setRequestProperty("X-Goog-Api-Format-Version", "2")
+                    if (!currentVisitorData.isNullOrBlank()) {
+                        setRequestProperty("X-Goog-Visitor-Id", currentVisitorData)
+                    }
+                }
+                val vdField = if (!currentVisitorData.isNullOrBlank()) {
+                    """, "visitorData": "${currentVisitorData!!.replace("\"", "\\\"")}""""
+                } else ""
+                val thirdPartyBlock = if (c.isEmbedded) {
+                    """, "thirdParty": { "embedUrl": "https://www.youtube.com/" }"""
+                } else ""
+
+                val payload = """
+                    {
+                        "videoId": "$videoId",
+                        "context": {
+                            "client": {
+                                "clientName": "${c.name}",
+                                "clientVersion": "${c.version}",
+                                "hl": "es-419",
+                                "gl": "$catalogCountry"${c.extraClientJson}$vdField
+                            }$thirdPartyBlock
+                        },
+                        "contentCheckOk": true,
+                        "racyCheckOk": true
+                    }
+                """.trimIndent()
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                if (conn.responseCode !in 200..299) continue
+
+                val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(response)
+                val status = json.optJSONObject("playabilityStatus")?.optString("status")
+                val streamingData = json.optJSONObject("streamingData")
+                if (streamingData == null) {
+                    PlatformLog.d("NuvoxAudio", "Cliente ${c.name} sin streamingData (status=$status) para $videoId")
+                    continue
+                }
+
+                // 3a. Buscar en adaptiveFormats (audio puro)
+                val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
+                for (i in 0 until adaptive.length()) {
+                    val fmt = adaptive.optJSONObject(i) ?: continue
+                    val mime = fmt.optString("mimeType", "")
+                    if (!mime.startsWith("audio/")) continue
+                    val directUrl = fmt.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                    val bitrate = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0))
+                    val bonus = if (mime.contains("mp4a")) 100_000 else 0
+                    val rank = if (quality == AudioQuality.HIGH) bitrate + bonus else quality.rank(bitrate / 1_000)
+                    collectedUrls.add(Stream(directUrl, rank, true, bonus))
+                }
+
+                // 3b. Buscar en formats (streams progresivos con audio)
+                val formats = streamingData.optJSONArray("formats") ?: JSONArray()
+                for (i in 0 until formats.length()) {
+                    val fmt = formats.optJSONObject(i) ?: continue
+                    val directUrl = fmt.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                    val bitrate = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0))
+                    collectedUrls.add(Stream(directUrl, quality.rank(bitrate / 1_000), false, 0))
+                }
+
+                if (collectedUrls.isNotEmpty()) {
+                    val distinctUrls = collectedUrls.sortedWith(priority).map { it.url }.distinct()
+                    if (skip < distinctUrls.size) {
+                        val chosen = distinctUrls[skip.coerceAtLeast(0)]
+                        PlatformLog.d("NuvoxAudio", "Nivel 3 (${c.name}) OK para $videoId (candidatos=${distinctUrls.size}, skip=$skip)")
+                        return chosen
+                    }
+                }
+            } catch (e: Exception) {
+                PlatformLog.e("NuvoxAudio", "Error en cliente ${c.name} para $videoId: ${e.message}")
+            }
+        }
+
+        if (collectedUrls.isNotEmpty()) {
+            val distinctUrls = collectedUrls.sortedWith(priority).map { it.url }.distinct()
+            return distinctUrls.getOrElse(skip.coerceAtLeast(0)) { distinctUrls.first() }
+        }
+
+        // Nivel 4: Fallback en instancias publicas Piped (para videos con firma JS obligatoria + bloqueo infantil)
+        val pipedInstances = listOf(
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.tokhmi.xyz",
+            "https://pipedapi.syncpundit.io"
+        )
+        for (base in pipedInstances) {
+            try {
+                val conn = (URI.create("$base/streams/$videoId").toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5_000
+                    readTimeout = 7_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                }
+                if (conn.responseCode !in 200..299) continue
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                val audioStreams = json.optJSONArray("audioStreams") ?: JSONArray()
+                var bestPipedUrl: String? = null
+                var bestRank = Int.MIN_VALUE
+                for (i in 0 until audioStreams.length()) {
+                    val s = audioStreams.optJSONObject(i) ?: continue
+                    val u = s.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                    val br = s.optInt("bitrate", 0)
+                    val rank = quality.rank(br / 1_000)
+                    if (bestPipedUrl == null || rank > bestRank) {
+                        bestRank = rank
+                        bestPipedUrl = u
+                    }
+                }
+                if (bestPipedUrl != null) {
+                    PlatformLog.d("NuvoxAudio", "Nivel 4 (Piped $base) OK para $videoId")
+                    return bestPipedUrl
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        PlatformLog.e("NuvoxAudio", "No se pudo obtener stream en ningun nivel para $videoId")
+        return null
+    }
+
+    /**
+     * Fallback directo a Innertube (ANDROID_VR / IOS) para videos "Creados para niños"
+     * (El Reino Infantil, etc.) o restringidos donde NewPipe no obtiene audioStreams.
+     */
+    private fun extractAudioUrlFallbackInnertube(videoId: String): String? {
+        val clients = listOf(
+            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
+            Triple("IOS", "19.45.4", "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)")
+        )
+        for ((clientName, clientVersion, userAgent) in clients) {
+            try {
+                val url = URI.create("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").toURL()
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("User-Agent", userAgent)
+                    setRequestProperty("X-Goog-Api-Format-Version", "2")
+                }
+                val payload = """
+                    {
+                        "videoId": "$videoId",
+                        "context": {
+                            "client": {
+                                "clientName": "$clientName",
+                                "clientVersion": "$clientVersion",
+                                "hl": "es-419",
+                                "gl": "$catalogCountry"
+                            }
+                        },
+                        "contentCheckOk": true,
+                        "racyCheckOk": true
+                    }
+                """.trimIndent()
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                if (conn.responseCode !in 200..299) continue
+                val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(response)
+                val streamingData = json.optJSONObject("streamingData") ?: continue
+                val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
+                var bestUrl: String? = null
+                var bestBitrate = -1
+                for (i in 0 until adaptive.length()) {
+                    val fmt = adaptive.optJSONObject(i) ?: continue
+                    val mime = fmt.optString("mimeType", "")
+                    if (!mime.startsWith("audio/")) continue
+                    val directUrl = fmt.optString("url", "").takeIf { it.isNotBlank() } ?: continue
+                    val bitrate = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0))
+                    val bonus = if (mime.contains("mp4a")) 100_000 else 0
+                    if (bitrate + bonus > bestBitrate) {
+                        bestBitrate = bitrate + bonus
+                        bestUrl = directUrl
+                    }
+                }
+                if (bestUrl != null) {
+                    PlatformLog.d("NuvoxAudio", "Fallback $clientName OK para videoId=$videoId")
+                    return bestUrl
+                }
+            } catch (e: Exception) {
+                PlatformLog.e("NuvoxAudio", "Error en fallback $clientName para $videoId: ${e.message}")
+            }
+        }
+        return null
     }
 
     suspend fun getVideoSources(videoId: String, maxHeight: Int = 720): VideoPlaybackSources? =
@@ -921,87 +1871,98 @@ object YTMusicApi {
             val tracks = mutableListOf<SearchResult>()
             var header: PlaylistHeader? = null
             try {
-                val normalizedBrowseId = when {
-                    browseId.startsWith("VL") ||
-                            browseId.startsWith("MPRE") ||
-                            browseId.startsWith("UC") ||
-                            browseId.startsWith("FEmusic") -> browseId
-                    browseId.startsWith("PL") ||
-                            browseId.startsWith("OLAK") ||
-                            browseId.startsWith("RD") -> "VL$browseId"
-                    else -> browseId
-                }
-
-                val jsonPayload = """
-                    {
-                        "context": ${buildContext()},
-                        "browseId": "$normalizedBrowseId"
+                val isSongRadioMix = browseId.startsWith("RDAMVM") || browseId.startsWith("VLRDAMVM")
+                if (!isSongRadioMix) {
+                    val normalizedBrowseId = when {
+                        browseId.startsWith("VL") ||
+                                browseId.startsWith("MPRE") ||
+                                browseId.startsWith("UC") ||
+                                browseId.startsWith("FEmusic") -> browseId
+                        browseId.startsWith("PL") ||
+                                browseId.startsWith("OLAK") ||
+                                browseId.startsWith("RD") -> "VL$browseId"
+                        else -> browseId
                     }
-                """.trimIndent()
 
-                val jsonResponse = postJson(BROWSE_URL, jsonPayload, tag = "NuvoxAlbum")
-                if (jsonResponse != null) {
-                    val root = JSONObject(jsonResponse)
-                    header = parsePlaylistHeader(root, normalizedBrowseId)
-                    val fallbackThumbnail = header?.thumbnail.orEmpty()
-                    val cleanFallbackArtist = sanitizeFallbackArtist(fallbackArtist, header?.creatorName)
+                    val jsonPayload = """
+                        {
+                            "context": ${buildContext()},
+                            "browseId": "$normalizedBrowseId"
+                        }
+                    """.trimIndent()
 
-                    val shelves = mutableListOf<JSONObject>()
-                    findAllObjectsByKey(root, "musicPlaylistShelfRenderer", shelves)
-                    findAllObjectsByKey(root, "musicShelfRenderer", shelves)
+                    val jsonResponse = postJson(BROWSE_URL, jsonPayload, tag = "NuvoxAlbum")
+                    if (jsonResponse != null) {
+                        val root = JSONObject(jsonResponse)
+                        header = parsePlaylistHeader(root, normalizedBrowseId)
+                        val fallbackThumbnail = header?.thumbnail.orEmpty()
+                        val cleanFallbackArtist = sanitizeFallbackArtist(fallbackArtist, header?.creatorName)
 
-                    val shelfContents = shelves
-                        .mapNotNull { it.optJSONArray("contents") }
-                        .firstOrNull { it.length() > 0 }
+                        val shelves = mutableListOf<JSONObject>()
+                        findAllObjectsByKey(root, "musicPlaylistShelfRenderer", shelves)
+                        findAllObjectsByKey(root, "musicShelfRenderer", shelves)
 
-                    if (shelfContents != null) {
-                        for (i in 0 until shelfContents.length()) {
-                            val item = shelfContents.optJSONObject(i)
-                                ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
-                            val videoId =
-                                item.optJSONObject("playlistItemData")?.optString("videoId")
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: findFirstObjectByKey(item, "watchEndpoint")
-                                        ?.optString("videoId")
+                        val shelfContents = shelves
+                            .mapNotNull { it.optJSONArray("contents") }
+                            .firstOrNull { it.length() > 0 }
+
+                        if (shelfContents != null) {
+                            for (i in 0 until shelfContents.length()) {
+                                val item = shelfContents.optJSONObject(i)
+                                    ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                                val videoId =
+                                    item.optJSONObject("playlistItemData")?.optString("videoId")
                                         ?.takeIf { it.isNotBlank() }
-                                    ?: continue
+                                        ?: findFirstObjectByKey(item, "watchEndpoint")
+                                            ?.optString("videoId")
+                                            ?.takeIf { it.isNotBlank() }
+                                        ?: continue
 
-                            val flexColumns = item.optJSONArray("flexColumns")
-                            val title = flexColumns?.optJSONObject(0)
-                                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                                ?.optJSONObject("text")
-                                ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: "Desconocido"
+                                val flexColumns = item.optJSONArray("flexColumns")
+                                val title = flexColumns?.optJSONObject(0)
+                                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                                    ?.optJSONObject("text")
+                                    ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: "Desconocido"
 
-                            val artistFromColumn = extractArtistFromFlexColumns(flexColumns)
+                                val artistFromColumn = extractArtistFromFlexColumns(flexColumns)
 
-                            val durationText = extractDurationFromListItem(item)
-                            val rawThumbnail = extractThumbnailUrl(item.optJSONObject("thumbnail"))
-                            val thumbnail = rawThumbnail.ifBlank { fallbackThumbnail }
+                                val durationText = extractDurationFromListItem(item)
+                                val rawThumbnail = extractThumbnailUrl(item.optJSONObject("thumbnail"))
+                                val thumbnail = rawThumbnail.ifBlank { fallbackThumbnail }
 
-                            tracks.add(
-                                SearchResult(
-                                    videoId = videoId,
-                                    title = title,
-                                    artist = artistFromColumn?.takeIf { it.isNotBlank() }
-                                        ?: cleanFallbackArtist.ifBlank { "Artista" },
-                                    duration = 0,
-                                    thumbnail = thumbnail,
-                                    views = "",
-                                    durationText = durationText,
-                                    publishedTime = "",
-                                    isExplicit = isExplicitItem(item)
+                                tracks.add(
+                                    SearchResult(
+                                        videoId = videoId,
+                                        title = title,
+                                        artist = artistFromColumn?.takeIf { it.isNotBlank() }
+                                            ?: cleanFallbackArtist.ifBlank { "Artista" },
+                                        duration = durationTextToSeconds(durationText),
+                                        thumbnail = thumbnail,
+                                        views = "",
+                                        durationText = durationText,
+                                        publishedTime = "",
+                                        isExplicit = isExplicitItem(item)
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
 
-                // Fallback automático a NEXT_URL para Mixes personalizados (Supermix, My Mix, Radios RD...)
                 if (tracks.isEmpty()) {
                     val rawPlaylistId = browseId.removePrefix("VL")
+                    val seedVideoId = rawPlaylistId.removePrefix("RDAMVM").takeIf {
+                        rawPlaylistId.startsWith("RDAMVM") && it.isNotBlank()
+                    }
+                    val videoIdField = if (seedVideoId != null) {
+                        """"videoId": "$seedVideoId","""
+                    } else {
+                        ""
+                    }
                     val nextPayload = """
                         {
                             "context": ${buildContext()},
+                            $videoIdField
                             "playlistId": "$rawPlaylistId",
                             "isAudioOnly": true,
                             "enablePersistentPlaylistPanel": true
@@ -1048,7 +2009,7 @@ object YTMusicApi {
                                     videoId = videoId,
                                     title = title,
                                     artist = artist,
-                                    duration = 0,
+                                    duration = durationTextToSeconds(durationText),
                                     thumbnail = thumbUrl,
                                     views = "",
                                     durationText = durationText,
@@ -1059,17 +2020,27 @@ object YTMusicApi {
                         }
 
                         if (header == null && tracks.isNotEmpty()) {
+                            val cleanCreator = fallbackArtist.substringAfter(" • ", fallbackArtist)
+                                .takeIf { it.isNotBlank() }
+                                ?: tracks.first().artist
                             header = PlaylistHeader(
                                 title = panelTitle,
-                                subtitleText = "Mix personalizado de YouTube Music",
+                                subtitleText = "Banda sonora y canciones similares en Nuvox",
                                 viewsText = null,
                                 trackCountText = "${tracks.size} canciones",
-                                durationText = null,
-                                creatorName = "YouTube Music",
+                                durationText = formatTotalSecondsForHeader(tracks.sumOf { it.duration }),
+                                creatorName = cleanCreator,
                                 creatorBrowseId = null,
                                 thumbnail = tracks.first().thumbnail
                             )
                         }
+                    }
+                }
+
+                if (header != null && header.durationText.isNullOrBlank() && tracks.isNotEmpty()) {
+                    val computedDuration = formatTotalSecondsForHeader(tracks.sumOf { it.duration })
+                    if (computedDuration != null) {
+                        header = header.copy(durationText = computedDuration)
                     }
                 }
             } catch (e: Exception) {
@@ -2220,20 +3191,21 @@ object YTMusicApi {
         return@withContext sections
     }
 
-    private val moodPlaylistsCache = SynchronizedCache<String, List<MoodPlaylist>>()
+    private val moodPlaylistsCache = SynchronizedCache<Pair<String, String>, List<MoodPlaylist>>()
 
     suspend fun getMoodCategoryPlaylists(params: String): List<MoodPlaylist> =
         withContext(Dispatchers.IO) {
-            moodPlaylistsCache.getOrPut(params) { fetchMoodCategoryPlaylistsFromNetwork(params) }
+            val country = catalogCountry
+            moodPlaylistsCache.getOrPut(country to params) { fetchMoodCategoryPlaylistsFromNetwork(params, country) }
                 ?: emptyList()
         }
 
-    private fun fetchMoodCategoryPlaylistsFromNetwork(params: String): List<MoodPlaylist>? {
+    private fun fetchMoodCategoryPlaylistsFromNetwork(params: String, country: String): List<MoodPlaylist>? {
         val playlists = mutableListOf<MoodPlaylist>()
         try {
             val jsonPayload = """
                 {
-                    "context": ${buildContext()},
+                    "context": ${buildContext(country = country)},
                     "browseId": "$MOODS_AND_GENRES_CATEGORY_BROWSE_ID",
                     "params": "$params"
                 }
@@ -2696,7 +3668,8 @@ object YTMusicApi {
         val sections: List<HomeSection>,
         val fetchedAtEpochMs: Long,
         val wasLoggedIn: Boolean,
-        val cookieHash: Int
+        val cookieHash: Int,
+        val country: String,
     )
 
     @Volatile
@@ -2707,23 +3680,26 @@ object YTMusicApi {
         val now = System.currentTimeMillis()
         val currentLoggedIn = isLoggedIn()
         val currentCookieHash = sessionCookie?.hashCode() ?: 0
+        val country = catalogCountry
 
         if (!forceRefresh &&
             cached != null &&
             cached.wasLoggedIn == currentLoggedIn &&
             cached.cookieHash == currentCookieHash &&
+            cached.country == country &&
             now - cached.fetchedAtEpochMs < HOME_FEED_TTL_MS
         ) {
             return cached.sections
         }
 
         val fresh = getHomeFeed()
-        if (fresh.isNotEmpty()) {
+        if (fresh.isNotEmpty() && country == catalogCountry) {
             cachedHomeFeed = CachedHomeFeed(
                 sections = fresh,
                 fetchedAtEpochMs = now,
                 wasLoggedIn = currentLoggedIn,
-                cookieHash = currentCookieHash
+                cookieHash = currentCookieHash,
+                country = country
             )
         }
         return fresh
@@ -3493,7 +4469,7 @@ object YTMusicApi {
         }
     }
 
-    private data class CachedExploreFeed(val feed: ExploreFeed, val fetchedAtEpochMs: Long)
+    private data class CachedExploreFeed(val feed: ExploreFeed, val fetchedAtEpochMs: Long, val country: String)
 
     @Volatile
     private var cachedExploreFeed: CachedExploreFeed? = null
@@ -3501,14 +4477,15 @@ object YTMusicApi {
     suspend fun getExploreFeedCached(forceRefresh: Boolean = false): ExploreFeed {
         val cached = cachedExploreFeed
         val now = System.currentTimeMillis()
+        val country = catalogCountry
 
-        if (!forceRefresh && cached != null && now - cached.fetchedAtEpochMs < HOME_FEED_TTL_MS) {
+        if (!forceRefresh && cached != null && cached.country == country && now - cached.fetchedAtEpochMs < HOME_FEED_TTL_MS) {
             return cached.feed
         }
 
         val fresh = getExploreFeed()
-        if (fresh.sections.isNotEmpty() || fresh.shortcuts.isNotEmpty()) {
-            cachedExploreFeed = CachedExploreFeed(fresh, now)
+        if (country == catalogCountry && (fresh.sections.isNotEmpty() || fresh.shortcuts.isNotEmpty())) {
+            cachedExploreFeed = CachedExploreFeed(fresh, now, country)
         }
         return fresh
     }

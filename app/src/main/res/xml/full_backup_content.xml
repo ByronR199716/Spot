@@ -1,10 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    Reglas de backup para Android 7–11 (API 24–30).
-    Para API 31+ se usa backup_rules.xml (dataExtractionRules).
-    Se excluye el DataStore completo por contener cookies de sesión cifradas.
-    Ver: https://developer.android.com/guide/topics/data/autobackup
--->
 <full-backup-content>
-    <exclude domain="file" path="datastore"/>
+    <exclude domain="sharedpref" path="nuvox_session.xml"/>
+    <exclude domain="sharedpref" path="nuvox_accounts_store.xml"/>
+    <exclude domain="root" path="app_webview/"/>
+    <exclude domain="file" path="datastore/"/>
 </full-backup-content>

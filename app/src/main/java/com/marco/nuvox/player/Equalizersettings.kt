@@ -24,6 +24,8 @@ data class EqualizerSettings(
     val presetIndex: Int = EQ_PRESET_CUSTOM,
     val bandLevels: List<Int> = emptyList(),
     val bassBoost: Int = 0,
+    val bandFrequencies: List<Int> = emptyList(),
+    val presetName: String? = null,
 )
 
 // DataStore propio (archivo aparte del de PlaybackSettings) para no tocar
@@ -42,6 +44,8 @@ class EqualizerSettingsRepository private constructor(context: Context) {
             prefs[PRESET] = next.presetIndex
             prefs[LEVELS] = next.bandLevels.joinToString(",")
             prefs[BASS] = next.bassBoost
+            prefs[FREQUENCIES] = next.bandFrequencies.joinToString(",")
+            next.presetName?.let { prefs[PRESET_NAME] = it } ?: prefs.remove(PRESET_NAME)
         }
     }
 
@@ -53,6 +57,8 @@ class EqualizerSettingsRepository private constructor(context: Context) {
             ?.mapNotNull { it.trim().toIntOrNull() }
             ?: emptyList(),
         bassBoost = this[BASS] ?: 0,
+        bandFrequencies = this[FREQUENCIES]?.split(",")?.mapNotNull { it.toIntOrNull() }.orEmpty(),
+        presetName = this[PRESET_NAME],
     )
 
     companion object {
@@ -60,6 +66,8 @@ class EqualizerSettingsRepository private constructor(context: Context) {
         private val PRESET = intPreferencesKey("eq_preset")
         private val LEVELS = stringPreferencesKey("eq_levels")
         private val BASS = intPreferencesKey("eq_bass")
+        private val FREQUENCIES = stringPreferencesKey("eq_band_frequencies_hz")
+        private val PRESET_NAME = stringPreferencesKey("eq_preset_name")
 
         @Volatile private var instance: EqualizerSettingsRepository? = null
 

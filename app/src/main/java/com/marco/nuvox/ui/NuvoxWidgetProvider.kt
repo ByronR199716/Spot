@@ -10,18 +10,23 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.view.KeyEvent
 import android.widget.RemoteViews
+import androidx.core.graphics.drawable.toBitmap
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.marco.nuvox.MainActivity
 import com.marco.nuvox.R
 import com.marco.nuvox.data.FavoriteSong
 import com.marco.nuvox.data.FavoritesStore
+import com.marco.nuvox.data.songArtworkUri
 import com.marco.nuvox.player.PlaybackQueue
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.net.HttpURLConnection
 import java.net.URL
@@ -39,15 +44,15 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
                 context = context,
                 title = currentInQueue.title,
                 artist = currentInQueue.artist,
-                thumbnail = currentInQueue.thumbnail,
+                thumbnail = songArtworkUri(context, currentInQueue.videoId, currentInQueue.thumbnail)?.toString().orEmpty(),
                 isPlaying = PlaybackQueue.isPlayingFlow.value
             )
             return
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val title = prefs.getString(KEY_TITLE, "Nuvox Music") ?: "Nuvox Music"
-        val artist = prefs.getString(KEY_ARTIST, "Tocá para escuchar música") ?: "Tocá para escuchar música"
+        val title = prefs.getString(KEY_TITLE, "Sin reproducir") ?: "Sin reproducir"
+        val artist = prefs.getString(KEY_ARTIST, "Tocá para escuchar") ?: "Tocá para escuchar"
         val thumb = prefs.getString(KEY_THUMB, "") ?: ""
         val isPlaying = prefs.getBoolean(KEY_PLAYING, false)
 
@@ -68,8 +73,8 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
                     prefs.edit().putBoolean(KEY_PLAYING, nextPlaying).apply()
                     updateAllWidgets(
                         context = appCtx,
-                        title = prefs.getString(KEY_TITLE, "Nuvox Music") ?: "Nuvox Music",
-                        artist = prefs.getString(KEY_ARTIST, "Reproduciendo en Nuvox") ?: "",
+                        title = prefs.getString(KEY_TITLE, "Sin reproducir") ?: "Sin reproducir",
+                        artist = prefs.getString(KEY_ARTIST, "Reproduciendo") ?: "",
                         thumbnail = prefs.getString(KEY_THUMB, "") ?: "",
                         isPlaying = nextPlaying
                     )
@@ -124,10 +129,6 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
         }
     }
 
-    /**
-     * Si la app estaba cerrada y ExoPlayer aún no estaba en memoria, busca el MediaSessionService
-     * registrado en el paquete y lo despierta con el botón multimedia correspondiente.
-     */
     private fun wakeUpPlaybackServiceIfNeeded(context: Context, keyCode: Int) {
         runCatching {
             val pm = context.packageManager
@@ -214,7 +215,6 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
             val ids = manager.getAppWidgetIds(component)
             if (ids.isEmpty()) return
 
-            // Si la portada ya está en caché en memoria, actualizamos de inmediato sin parpadeos
             val immediateBmp = if (thumbnail.isNotBlank() && thumbnail == cachedThumbUrl) {
                 cachedBitmap
             } else null
@@ -224,29 +224,55 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
                 return
             }
 
-            // Primero pintamos texto y estado Play/Pausa al instante con la carátula previa
-            renderWidgets(context, manager, ids, title, artist, cachedBitmap, isPlaying)
+            val localCover = thumbnail.startsWith("content://${context.packageName}.localart/")
+            renderWidgets(context, manager, ids, title, artist, if (localCover) null else cachedBitmap, isPlaying)
 
-            // Y descargamos la nueva carátula en segundo plano
             widgetScope.launch {
                 val bmp = runCatching {
+                    if (localCover) {
+                        val request = ImageRequest.Builder(context).data(Uri.parse(thumbnail))
+                            .size(192).allowHardware(false).build()
+                        return@runCatching context.imageLoader.execute(request).drawable?.toBitmap()
+                    }
                     val conn = (URL(thumbnail).openConnection() as HttpURLConnection).apply {
                         connectTimeout = 5000
                         readTimeout = 5000
                         setRequestProperty("User-Agent", "Mozilla/5.0")
                     }
                     if (conn.responseCode in 200..299) {
-                        val bytes = conn.inputStream.use { it.readBytes() }
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        // Tope de 2 MB y dimensiones razonables (hallazgo S-10):
+                        // una imagen comprimida enorme podría decodificar a un
+                        // bitmap gigante y tumbar el proceso del widget.
+                        val bytes = conn.inputStream.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(16 * 1024)
+                            var total = 0
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                total += n
+                                if (total > 2 * 1024 * 1024) return@runCatching null
+                                out.write(buf, 0, n)
+                            }
+                            out.toByteArray()
+                        }
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                        if (opts.outWidth !in 1..4096 || opts.outHeight !in 1..4096) {
+                            null
+                        } else {
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }
                     } else null
                 }.getOrNull()
 
+                if (context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_THUMB, "") != thumbnail) return@launch
                 if (bmp != null) {
                     cachedThumbUrl = thumbnail
                     cachedBitmap = bmp
                 }
 
-                renderWidgets(context, manager, ids, title, artist, bmp ?: cachedBitmap, isPlaying)
+                renderWidgets(context, manager, ids, title, artist, bmp ?: cachedBitmap.takeUnless { localCover }, isPlaying)
             }
         }
 
@@ -262,7 +288,7 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
             ids.forEach { widgetId ->
                 val views = RemoteViews(context.packageName, R.layout.nuvox_app_widget)
                 views.setTextViewText(R.id.widget_title, title)
-                views.setTextViewText(R.id.widget_artist, artist.ifBlank { "Nuvox Music" })
+                views.setTextViewText(R.id.widget_artist, artist.ifBlank { "Tocá para escuchar" })
                 views.setImageViewResource(
                     R.id.widget_play_pause,
                     if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
@@ -271,7 +297,7 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
                 if (bmp != null) {
                     views.setImageViewBitmap(R.id.widget_cover, bmp)
                 } else {
-                    views.setImageViewResource(R.id.widget_cover, android.R.drawable.ic_lock_silent_mode_off)
+                    views.setImageViewResource(R.id.widget_cover, android.R.drawable.ic_media_play)
                 }
 
                 val openAppIntent = Intent(context, MainActivity::class.java).apply {

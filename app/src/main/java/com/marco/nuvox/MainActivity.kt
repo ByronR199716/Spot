@@ -1,21 +1,37 @@
 package com.marco.nuvox
 
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.OkHttpDownloaderImpl
+import com.marco.nuvox.data.SharedSongSearch
+import com.marco.nuvox.data.SpotifyLinkResolver
 import com.marco.nuvox.data.YTMusicApi
+import com.marco.nuvox.data.catalogLanguage
+import com.marco.nuvox.data.parseSharedSong
 import com.marco.nuvox.player.PlaybackQueue
 import com.marco.nuvox.player.rememberMediaController
 import com.marco.nuvox.ui.MainScreen
 import com.marco.nuvox.ui.NuvoxOnboardingOverlay
+import com.marco.nuvox.ui.PlaybackShortcut
+import com.marco.nuvox.ui.playbackShortcut
 import com.marco.nuvox.ui.theme.NuvoxTheme
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.NewPipe
@@ -23,6 +39,112 @@ import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 
 class MainActivity : ComponentActivity() {
+
+    // Link de Spotify recibido desde otra app (compartir o tocar el link). null = nada pendiente.
+    private var incomingLink by mutableStateOf<String?>(null)
+    private var incomingShortcut by mutableStateOf<PlaybackShortcut?>(null)
+    private var sharedSong by mutableStateOf<SharedSongSearch?>(null)
+
+    private fun handleIncoming(intent: Intent?) {
+        if (intent == null) return
+        playbackShortcut(intent)?.let {
+            sharedSong = null
+            incomingLink = null
+            incomingShortcut = it
+            return
+        }
+        val clip = intent.clipData
+        val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+                ?: item?.text?.takeIf { it.isNotBlank() } ?: item?.uri?.toString() ?: intent.dataString
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> return
+        }?.take(8192)?.toString()
+        if (SpotifyLinkResolver.looksLikeSpotifyTrack(text)) {
+            sharedSong = null
+            incomingShortcut = null
+            incomingLink = text
+        } else if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_PROCESS_TEXT) {
+            incomingLink = null
+            incomingShortcut = null
+            clipboardPrompt = null
+            sharedSong = parseSharedSong(
+                text,
+                intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT),
+                intent.getCharSequenceExtra(Intent.EXTRA_TITLE),
+                item?.text
+            )
+        }
+    }
+
+    // Link de Spotify detectado en el portapapeles: se le pregunta al usuario si lo quiere reproducir.
+    private var clipboardPrompt by mutableStateOf<String?>(null)
+
+    private fun clipKey(text: String): String = SpotifyLinkResolver.extractTrackId(text) ?: text
+
+    private fun markClipPrompted(text: String) {
+        getSharedPreferences("nuvox_clip", Context.MODE_PRIVATE)
+            .edit().putString("last_prompted", clipKey(text)).apply()
+    }
+
+    private fun checkClipboardForSpotify() {
+        if (incomingLink != null || sharedSong != null || clipboardPrompt != null) return
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        // Solo leer contenido de texto: no inspeccionar imágenes, archivos ni
+        // datos de otras apps que no tengan que ver con un link (hallazgo S-12).
+        val description = clip.description
+        val isText = description?.hasMimeType("text/plain") == true ||
+            description?.hasMimeType("text/uri-list") == true
+        if (!isText || clip.itemCount <= 0) return
+        val clipText: String? = try {
+            clip.getItemAt(0).coerceToText(this)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        val text = clipText ?: return
+        // Descarta textos enormes o que ni siquiera parezcan un link.
+        if (text.length > 2048) return
+        if (!text.startsWith("http", ignoreCase = true) &&
+            !text.startsWith("spotify:", ignoreCase = true)
+        ) return
+        if (!SpotifyLinkResolver.looksLikeSpotifyTrack(text)) return
+        val last = getSharedPreferences("nuvox_clip", Context.MODE_PRIVATE).getString("last_prompted", null)
+        if (last == clipKey(text)) return
+        clipboardPrompt = text
+    }
+
+    // Desde Android 10 solo se puede leer el portapapeles cuando la app tiene el foco.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) checkClipboardForSpotify()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Asegurar que la pantalla no quede forzada encendida y respete el tiempo de apagado del sistema
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.decorView.keepScreenOn = false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncoming(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        sharedSong?.let {
+            outState.putBundle("pendingSongShare", Bundle().apply {
+                putString("query", it.query)
+                putString("link", it.googleLink)
+            })
+        }
+    }
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,8 +160,8 @@ class MainActivity : ComponentActivity() {
         if (NewPipe.getDownloader() == null) {
             NewPipe.init(
                 OkHttpDownloaderImpl(OkHttpClient()),
-                Localization("es", "AR"),
-                ContentCountry("AR")
+                Localization(catalogLanguage(AppSettings.catalogCountry), AppSettings.catalogCountry),
+                ContentCountry(AppSettings.catalogCountry)
             )
         }
 
@@ -49,6 +171,12 @@ class MainActivity : ComponentActivity() {
         // Restaura la sesión de Google y sincroniza el perfil activo de múltiples cuentas
         YTMusicApi.restoreSession(this)
         AppSettings.syncAccountsState(this)
+
+        // Solo en el arranque limpio: si el sistema recrea la Activity no se vuelve a reproducir el mismo link.
+        if (savedInstanceState == null) handleIncoming(intent)
+        else savedInstanceState.getBundle("pendingSongShare")?.let {
+            sharedSong = SharedSongSearch(it.getString("query"), it.getString("link"))
+        }
 
         setContent {
             NuvoxTheme {
@@ -64,8 +192,39 @@ class MainActivity : ComponentActivity() {
                                 if (controller != null) {
                                     PlaybackQueue.playFrom(songs, index, controller, coroutineScope)
                                 }
-                            }
+                            },
+                            incomingLink = incomingLink,
+                            onIncomingLinkConsumed = { incomingLink = null },
+                            incomingShortcut = incomingShortcut,
+                            onShortcutConsumed = { incomingShortcut = null },
+                            sharedSong = sharedSong,
+                            onSharedSongConsumed = { sharedSong = null }
                         )
+
+                        clipboardPrompt?.let { link ->
+                            AlertDialog(
+                                onDismissRequest = {
+                                    markClipPrompted(link)
+                                    clipboardPrompt = null
+                                },
+                                containerColor = Color(0xFF1A1A1A),
+                                title = { Text("Link de Spotify copiado", color = Color.White) },
+                                text = { Text("¿Querés reproducir esa canción en Nuvox?", color = Color(0xFFB3B3B3)) },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        markClipPrompted(link)
+                                        clipboardPrompt = null
+                                        incomingLink = link
+                                    }) { Text("Reproducir", color = Color(0xFF1ED760)) }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = {
+                                        markClipPrompted(link)
+                                        clipboardPrompt = null
+                                    }) { Text("Ahora no", color = Color.Gray) }
+                                }
+                            )
+                        }
 
                         // Guía interactiva paso a paso (aparece la primera vez o al repetirla desde Cuenta)
                         NuvoxOnboardingOverlay()

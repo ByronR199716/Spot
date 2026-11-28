@@ -3,26 +3,26 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-    <!-- Necesario desde Android 11 para que SpeechRecognizer encuentre el reconocedor de voz instalado -->
     <queries>
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
+        <package android:name="com.google.android.googlequicksearchbox" />
     </queries>
 
     <!-- Fix #4: permission de firma para blindar las acciones custom del widget -->
     <permission
-        android:name="com.marco.nuvox.WIDGET_CONTROL"
+        android:name="${applicationId}.WIDGET_CONTROL"
         android:protectionLevel="signature" />
+
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
 
     <application
         android:name="com.marco.nuvox.NuvoxApp"
@@ -37,21 +37,79 @@
         android:usesCleartextTraffic="false"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <provider
+            android:name=".data.LocalAudioArtworkProvider"
+            android:authorities="${applicationId}.localart"
+            android:exported="false" />
+
         <activity
             android:name="com.marco.nuvox.MainActivity"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="true"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.Nuvox">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
+            <intent-filter android:label="@string/continue_in_nuvox">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/uri-list" />
+            </intent-filter>
 
-                <category android:name="android.intent.category.LAUNCHER" />
+            <intent-filter android:label="@string/continue_in_nuvox">
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- Tocar un link de canciÃ³n de Spotify. Sin autoVerify: el usuario lo habilita en
+                 Ajustes > Apps > Nuvox > Abrir de forma predeterminada. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="open.spotify.com" />
+                <data android:pathPrefix="/track" />
+                <data android:pathPattern="/intl-.*/track/.*" />
             </intent-filter>
         </activity>
 
-        <!-- Servicio de reproducción (Media3 MediaSessionService) -->
-        <!-- Fix #3: android:permission limita quién puede bindear al servicio -->
+        <activity-alias android:name=".LauncherOriginal" android:targetActivity="com.marco.nuvox.MainActivity"
+            android:enabled="true" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherCinta" android:targetActivity="com.marco.nuvox.MainActivity"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_cinta" android:roundIcon="@mipmap/ic_launcher_cinta">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherAnillos" android:targetActivity="com.marco.nuvox.MainActivity"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_anillos" android:roundIcon="@mipmap/ic_launcher_anillos">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherOndas" android:targetActivity="com.marco.nuvox.MainActivity"
+            android:enabled="false" android:exported="true" android:label="@string/app_name"
+            android:icon="@mipmap/ic_launcher_ondas" android:roundIcon="@mipmap/ic_launcher_ondas">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- Servicio de reproducciÃ³n (Media3 MediaSessionService) -->
+        <!-- Fix #3: android:permission limita quiÃ©n puede bindear al servicio -->
         <service
             android:name="com.marco.nuvox.player.PlaybackService"
             android:exported="true"
@@ -75,7 +133,7 @@
             android:name="com.marco.nuvox.ui.NuvoxWidgetProvider"
             android:exported="true"
             android:label="Nuvox Reproductor"
-            android:permission="com.marco.nuvox.WIDGET_CONTROL">
+            android:permission="${applicationId}.WIDGET_CONTROL">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.marco.nuvox.widget.ACTION_PLAY_PAUSE" />
@@ -87,6 +145,9 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/nuvox_widget_info" />
         </receiver>
+
+
+
     </application>
 
 </manifest>

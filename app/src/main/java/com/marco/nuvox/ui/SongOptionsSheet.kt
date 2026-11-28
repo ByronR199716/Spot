@@ -44,7 +44,6 @@ sealed class OptionsTarget {
 private val SheetBg = Color(0xFF141414)
 private val CardBg = Color(0xFF1F1F1F)
 private val CardBorder = Color(0xFF2C2C2C)
-private val AccentGreen = Color(0xFF1ED760)
 private val SubtleGray = Color(0xFFA7A7A7)
 private val DangerRed = Color(0xFFFF5252)
 
@@ -63,7 +62,7 @@ fun SongOptionsSheet(
     onStartMix: () -> Unit,
     onCreatePlaylistFromSong: (() -> Unit)? = null,
     onDownloadToggle: () -> Unit,
-    onPinToShortcut: () -> Unit = {},
+    onPinToShortcut: (() -> Unit)? = null,
     onPinToggle: () -> Unit,
     isFavorite: Boolean? = null,
     onToggleFavorite: (() -> Unit)? = null,
@@ -71,6 +70,7 @@ fun SongOptionsSheet(
     onGoToAlbum: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val accent = MaterialTheme.colorScheme.primary
     val (title, subtitle, thumbnail) = when (target) {
         is OptionsTarget.Song -> Triple(target.title, target.artist, target.thumbnail)
         is OptionsTarget.Playlist -> Triple(target.title, target.subtitle, target.thumbnail)
@@ -126,7 +126,7 @@ fun SongOptionsSheet(
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = subtitle,
-                            color = if (onGoToArtist != null) AccentGreen else SubtleGray,
+                            color = if (onGoToArtist != null) accent else SubtleGray,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -145,7 +145,7 @@ fun SongOptionsSheet(
                         Icon(
                             imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = if (isFavorite) "Quitar de favoritos" else "Agregar a favoritos",
-                            tint = if (isFavorite) AccentGreen else Color.White,
+                            tint = if (isFavorite) accent else Color.White,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -188,7 +188,7 @@ fun SongOptionsSheet(
                 )
                 QuickTileButton(
                     icon = Icons.Rounded.Share,
-                    label = "Compartir\ncanción",
+                    label = if (target is OptionsTarget.Playlist) "Compartir\nplaylist" else "Compartir\ncanción",
                     onClick = onShare,
                     modifier = Modifier.weight(1f)
                 )
@@ -206,9 +206,10 @@ fun SongOptionsSheet(
             ) {
                 OptionRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    label = "Mix inteligente de esta canción",
-                    subtitle = "Reproduce este tema y arma una radio similar",
-                    tint = AccentGreen,
+                    label = if (target is OptionsTarget.Playlist) "Mix inteligente de esta playlist" else "Mix inteligente de esta canción",
+                    subtitle = if (target is OptionsTarget.Playlist) "Usa la primera canción como punto de partida"
+                        else "Reproduce este tema y arma una radio similar",
+                    tint = accent,
                     onClick = onStartMix
                 )
 
@@ -218,7 +219,7 @@ fun SongOptionsSheet(
                         icon = Icons.Rounded.AutoAwesome,
                         label = "Crear playlist Mix en Biblioteca",
                         subtitle = "Genera y guarda ~22 canciones similares",
-                        tint = AccentGreen,
+                        tint = accent,
                         onClick = onCreatePlaylistFromSong
                     )
                 }
@@ -256,7 +257,7 @@ fun SongOptionsSheet(
                         else -> "Guarda el audio en tu teléfono"
                     },
                     tint = when {
-                        isDownloading -> AccentGreen
+                        isDownloading -> accent
                         isDownloaded -> DangerRed
                         else -> Color.White
                     },
@@ -270,9 +271,20 @@ fun SongOptionsSheet(
                     icon = Icons.Rounded.PushPin,
                     label = if (isPinned) "Desfijar de Tu Biblioteca" else "Fijar arriba en Tu Biblioteca",
                     subtitle = if (isPinned) "Quita este acceso rápido de tus fijados" else "Aparecerá primero en la sección Fijados",
-                    tint = if (isPinned) AccentGreen else Color.White,
+                    tint = if (isPinned) accent else Color.White,
                     onClick = onPinToggle
                 )
+
+                if (onPinToShortcut != null) {
+                    SheetDivider()
+                    OptionRow(
+                        icon = Icons.Rounded.PushPin,
+                        label = "Crear acceso directo en Inicio",
+                        subtitle = "Abrí este contenido desde el inicio del teléfono",
+                        tint = Color.White,
+                        onClick = onPinToShortcut
+                    )
+                }
 
                 if (onGoToArtist != null) {
                     SheetDivider()
@@ -381,7 +393,7 @@ private fun OptionRow(
         ) {
             if (loading) {
                 CircularProgressIndicator(
-                    color = AccentGreen,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp
                 )

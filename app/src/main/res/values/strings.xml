@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">Nuvox</string>
+    <string name="continue_in_nuvox">Continuar en Nuvox</string>
     <string name="widget_brand">NUVOX MUSIC</string>
     <string name="widget_default_title">Nuvox Music</string>
     <string name="widget_default_artist">Tocá para escuchar música</string>

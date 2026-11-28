@@ -3,8 +3,8 @@
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
 //   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
 // Generar .msi:  .\gradlew.bat :desktop:packageMsi   (requiere WiX Toolset 3.x)
-//   -> desktop\build\compose\binaries\main\msi\Nuvox-1.0.0.msi
-// Para que suene audio hace falta VLC instalado en la PC:  winget install VideoLAN.VLC
+//   -> desktop\build\compose\binaries\main\msi\Nuvox-1.4.4.msi
+// Preparar los recursos nativos con desktop\prepare-windows-runtime.ps1 antes de empaquetar.
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
@@ -13,6 +13,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.compose.multiplatform)
 }
+
+val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -26,6 +28,7 @@ kotlin {
 }
 
 dependencies {
+    testImplementation(libs.junit)
     implementation(project(":core"))
 
     implementation(compose.desktop.currentOs)
@@ -35,8 +38,16 @@ dependencies {
     // Reproductor de audio (usa el VLC instalado en la PC).
     implementation("uk.co.caprica:vlcj:4.8.3")
 
+    // DPAPI de Windows para cifrar session.json (Crypt32Util). Ya viene
+    // transitivamente con vlcj-natives, pero se declara explícito para que
+    // actualizar vlcj no rompa el cifrado de credenciales.
+    implementation("net.java.dev.jna:jna-platform-jpms:5.14.0")
+    implementation("net.java.dev.jna:jna-jpms:5.14.0")
+
     // :core lo declara compileOnly (Android ya trae org.json); en PC hay que sumarlo.
     implementation("org.json:json:20240303")
+    implementation("org.jsoup:jsoup:1.22.2")
+    implementation("com.optimaize.languagedetector:language-detector:0.6")
 }
 
 compose.desktop {
@@ -48,11 +59,12 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             packageName = "Nuvox"
             // Subir en cada versión nueva (formato X.Y.Z) para que el MSI actualice.
-            packageVersion = "1.2.0"
+            packageVersion = "1.4.4"
             description = "Nuvox para PC"
+            appResourcesRootDir.set(windowsResources)
 
             // Módulos de Java que NewPipe / OkHttp / DataStore / VLCJ / Swing pueden necesitar.
-            modules("java.sql", "java.naming", "jdk.unsupported", "java.logging", "java.desktop")
+            modules("java.sql", "java.naming", "jdk.unsupported", "java.logging", "java.desktop", "jdk.crypto.ec")
 
             windows {
                 menu = true
@@ -60,10 +72,21 @@ compose.desktop {
                 shortcut = true
                 // Instala sin pedir permisos de administrador.
                 perUserInstall = true
+                installationPath = "Programs\\Nuvox"
                 // NO CAMBIAR NUNCA: es lo que permite que una versión nueva reemplace a la anterior.
                 upgradeUuid = "3f2b8a52-6c1e-4d7a-9b44-1a7e5c0d9f21"
                 iconFile.set(project.file("src/main/resources/nuvox-icon.ico"))
             }
         }
+    }
+}
+
+tasks.matching { it.name == "packageMsi" }.configureEach {
+    doFirst {
+        val resources = windowsResources.get().dir("windows-x64")
+        check(resources.file("vlc/libvlc.dll").asFile.isFile &&
+            resources.file("apertium/bin/apertium-transfer.exe").asFile.isFile &&
+            resources.file("native-sources.txt").asFile.isFile
+        ) { "Prepará los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
     }
 }

@@ -3,6 +3,7 @@ package com.marco.nuvox.data
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 object DownloadStatus {
     // Almacena un conjunto único con los IDs de los videos que se están descargando ahora mismo
@@ -15,13 +16,13 @@ object DownloadStatus {
      * Enciende el indicador de carga agregando el ID a la lista.
      */
     fun markStart(videoId: String) {
-        _downloading.value = _downloading.value + videoId
+        _downloading.update { it + videoId }
     }
 
     /**
      * Apaga el indicador de carga quitando el ID de la lista.
      */
     fun markEnd(videoId: String) {
-        _downloading.value = _downloading.value - videoId
+        _downloading.update { it - videoId }
     }
 }

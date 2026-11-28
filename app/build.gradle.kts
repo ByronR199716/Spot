@@ -67,6 +67,18 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Opt-in for standalone APK distribution. The default remains a universal APK.
+    if (providers.gradleProperty("nuvoxAbiApks").orNull == "true") {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+                isUniversalApk = true
+            }
+        }
+    }
+
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
@@ -79,11 +91,25 @@ android {
     }
 
     buildTypes {
-        release {
-            signingConfig = signingConfigs.findByName("release")
-            optimization {
-                enable = false
+        if (providers.gradleProperty("nuvoxPrueba").orNull == "true") {
+            create("prueba") {
+                initWith(getByName("debug"))
+                applicationIdSuffix = ".prueba"
+                versionNameSuffix = "-prueba"
+                matchingFallbacks += "debug"
             }
+        }
+        release {
+            // R8: ofusca, elimina código y recursos sin usar. Sin esto el APK
+            // era trivial de analizar y modificar (hallazgo S-14).
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // null => APK unsigned cuando no hay keystore configurada.
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {
@@ -134,11 +160,15 @@ dependencies {
 
     implementation("com.github.teamnewpipe:NewPipeExtractor:v0.26.5")
 
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
+
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

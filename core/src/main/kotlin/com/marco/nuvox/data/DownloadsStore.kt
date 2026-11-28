@@ -16,7 +16,13 @@ data class DownloadedSong(
     val thumbnail: String,
     val localPath: String,
     val downloadedAt: Long,
-    val isVideo: Boolean = false
+    val isVideo: Boolean = false,
+    /** ID de la playlist de origen (null = descarga suelta). */
+    val playlistId: String? = null,
+    /** Nombre de la playlist de origen, tal como se mostraba en la UI. */
+    val playlistName: String? = null,
+    /** Thumbnail de portada de la playlist, usado para el encabezado de carpeta. */
+    val playlistThumbnail: String? = null
 )
 
 object DownloadsStore {
@@ -95,6 +101,20 @@ object DownloadsStore {
             }
 
             currentList.removeAll { it.videoId == videoId }
+            preferences[DOWNLOADED_SONGS_KEY] = jsonParser.encodeToString(currentList)
+        }
+    }
+
+    /** Elimina todas las canciones que pertenezcan a [playlistId]. */
+    suspend fun removePlaylistDownloads(context: Any, playlistId: String) {
+        ds(context).edit { preferences ->
+            val jsonString = preferences[DOWNLOADED_SONGS_KEY] ?: "[]"
+            val currentList = try {
+                jsonParser.decodeFromString<List<DownloadedSong>>(jsonString).toMutableList()
+            } catch (e: Exception) {
+                mutableListOf()
+            }
+            currentList.removeAll { it.playlistId == playlistId }
             preferences[DOWNLOADED_SONGS_KEY] = jsonParser.encodeToString(currentList)
         }
     }

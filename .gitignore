@@ -9,6 +9,9 @@ captures/
 *.apk
 *.jks
 *.keystore
+*.bks
+keystore.properties
+signing.properties
 nuvox-backup-*/
 nuvox-backup-*.kt
 scratch/

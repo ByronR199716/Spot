@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -35,23 +36,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.marco.nuvox.data.AppSettings
-import com.marco.nuvox.data.ArtistsStore
-import com.marco.nuvox.data.FavoriteSong
-import com.marco.nuvox.data.FavoritesStore
-import com.marco.nuvox.data.FollowedArtist
-import com.marco.nuvox.data.FollowedPodcast
-import com.marco.nuvox.data.Playlist
-import com.marco.nuvox.data.PlaylistsStore
-import com.marco.nuvox.data.PodcastsStore
-import com.marco.nuvox.data.RecentSong
-import com.marco.nuvox.data.RecentsStore
+import com.marco.nuvox.data.LibraryBackup
+import com.marco.nuvox.data.LibraryImportResult
 import com.marco.nuvox.data.YTMusicApi
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-import org.json.JSONObject
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 const val NUVOX_DONATION_MP_ALIAS = "nuvox.music.mp"
 const val NUVOX_DONATION_CAFECITO_URL = "https://cafecito.app/nuvox"
@@ -66,89 +57,16 @@ data class AccountMenuActions(
 
 val LocalAccountMenuActions = compositionLocalOf { AccountMenuActions() }
 
-private val jsonFormatter = Json { ignoreUnknownKeys = true; prettyPrint = true }
-
 suspend fun exportNuvoxBackupJson(context: Context): String = withContext(Dispatchers.IO) {
-    val playlists = runCatching { PlaylistsStore.getPlaylists(context).first() }.getOrDefault(emptyList())
-    val favorites = runCatching { FavoritesStore.getFavorites(context).first() }.getOrDefault(emptyList())
-    val podcasts = runCatching { PodcastsStore.getFollowedPodcasts(context).first() }.getOrDefault(emptyList())
-    val artists = runCatching { ArtistsStore.getFollowedArtists(context).first() }.getOrDefault(emptyList())
-    val recents = runCatching { RecentsStore.getRecents(context).first() }.getOrDefault(emptyList())
-
-    val root = JSONObject().apply {
-        put("app", "Nuvox")
-        put("version", 1)
-        put("exportedAt", System.currentTimeMillis())
-        put("playlists_raw", jsonFormatter.encodeToString(playlists))
-        put("favorites_raw", jsonFormatter.encodeToString(favorites))
-        put("podcasts_raw", jsonFormatter.encodeToString(podcasts))
-        put("artists_raw", jsonFormatter.encodeToString(artists))
-        put("recents_raw", jsonFormatter.encodeToString(recents))
-    }
-    root.toString(2)
+    LibraryBackup.exportLibrary(context)
 }
 
 suspend fun importNuvoxBackupJson(context: Context, rawJson: String): String = withContext(Dispatchers.IO) {
-    val root = JSONObject(rawJson)
-    var importedPlaylists = 0
-    var importedFavorites = 0
-    var importedPodcasts = 0
-
-    val plRaw = root.optString("playlists_raw", "")
-    if (plRaw.isNotBlank()) {
-        runCatching {
-            val list = jsonFormatter.decodeFromString<List<Playlist>>(plRaw)
-            importedPlaylists = PlaylistsStore.restorePlaylists(context, list)
-        }
+    val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+    when (val result = LibraryBackup.importLibrary(context, rawJson, File(musicDir, "Nuvox"))) {
+        is LibraryImportResult.Success -> result.summary()
+        is LibraryImportResult.Error -> result.message
     }
-
-    val favRaw = root.optString("favorites_raw", "")
-    if (favRaw.isNotBlank()) {
-        runCatching {
-            val currentFavs = FavoritesStore.getFavorites(context).first().map { it.videoId }.toSet()
-            val list = jsonFormatter.decodeFromString<List<FavoriteSong>>(favRaw)
-            list.forEach { song ->
-                if (song.videoId !in currentFavs) {
-                    FavoritesStore.toggleFavorite(context, song)
-                    importedFavorites++
-                }
-            }
-        }
-    }
-
-    val podRaw = root.optString("podcasts_raw", "")
-    if (podRaw.isNotBlank()) {
-        runCatching {
-            val list = jsonFormatter.decodeFromString<List<FollowedPodcast>>(podRaw)
-            list.forEach { p ->
-                PodcastsStore.follow(context, p)
-                importedPodcasts++
-            }
-        }
-    }
-
-    val artRaw = root.optString("artists_raw", "")
-    if (artRaw.isNotBlank()) {
-        runCatching {
-            val existing = ArtistsStore.getFollowedArtists(context).first().map { it.name.lowercase() }.toSet()
-            val list = jsonFormatter.decodeFromString<List<FollowedArtist>>(artRaw)
-            list.forEach { a ->
-                if (a.name.lowercase() !in existing) {
-                    ArtistsStore.toggleFollow(context, a)
-                }
-            }
-        }
-    }
-
-    val recRaw = root.optString("recents_raw", "")
-    if (recRaw.isNotBlank()) {
-        runCatching {
-            val list = jsonFormatter.decodeFromString<List<RecentSong>>(recRaw)
-            list.asReversed().forEach { r -> RecentsStore.addRecent(context, r) }
-        }
-    }
-
-    "Restaurado: $importedPlaylists playlists, $importedFavorites favoritos y $importedPodcasts podcasts"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -183,6 +101,30 @@ fun AccountMenuButton(
             !profilePhotoUrl.isNullOrBlank() -> profilePhotoUrl
             !activeAccount?.photoUrl.isNullOrBlank() -> activeAccount?.photoUrl
             else -> null
+        }
+    }
+
+    // Reintento automático de la foto: si al abrir el menú hay sesión pero no
+    // foto, se pide una sola vez y se guarda en la cuenta y en el snapshot.
+    // Antes la cuenta quedaba sin foto hasta entrar a Ajustes.
+    LaunchedEffect(showMenu, isLoggedIn, activeAccount?.id, activeAccount?.photoUrl) {
+        if (!showMenu || !isLoggedIn) return@LaunchedEffect
+        val account = activeAccount ?: return@LaunchedEffect
+        if (!account.photoUrl.isNullOrBlank()) return@LaunchedEffect
+
+        val photo = try {
+            withTimeoutOrNull(8_000L) {
+                withContext(Dispatchers.IO) { YTMusicApi.refreshProfilePhoto(context) }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+
+        if (!photo.isNullOrBlank()) {
+            AppSettings.updateAccountPhoto(account.id, photo)
+            AppSettings.saveSessionSnapshot(context, account.id)
         }
     }
 
@@ -664,7 +606,7 @@ fun NuvoxFaqBottomSheet(
             "¿Cómo cambio entre el reproductor clásico y pantalla completa?" to
                     "En el reproductor tocá el ícono de expandir arriba a la derecha (al lado de Canción/Video), o entrá en Ajustes > Apariencia > Estilo del reproductor para elegir el modo inmersivo estilo Spotify.",
             "¿Cómo busco una canción tarareando, cantando o escuchando?" to
-                    "En la pestaña Buscar, tocá el ícono de ondas de audio a la derecha de la barra. Podés cantar una parte de la letra, tararear la melodía o acercar el celular a un parlante.",
+                    "En Buscar, tocá el micrófono y acercá el celular a la música o tarareá. En el resultado de Google, tocá Compartir y elegí Nuvox. Se abre la pestaña Canciones con el título compartido. Tocá la versión que querés escuchar.",
             "¿Cómo funcionan las múltiples cuentas de Google?" to
                     "En el menú de tu foto de perfil o en Ajustes > Cuentas podés vincular varias cuentas y cambiar entre ellas con un toque sin perder tus sesiones.",
             "¿Cómo descargo canciones o playlists enteras para escuchar sin internet?" to

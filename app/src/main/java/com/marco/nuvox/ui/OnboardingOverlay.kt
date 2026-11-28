@@ -36,7 +36,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Podcasts
@@ -112,9 +112,9 @@ private val ONBOARDING_STEPS = listOf(
     OnboardingStep(
         badge = "PASO 4 DE 6 • BUSCADOR INTELIGENTE",
         title = "Categorías, Conciertos y Reconocedor",
-        description = "Desde la pestaña Buscar accedés rápido a Conciertos en vivo, Audiolibros, Rankings de Spotify y búsqueda por voz o sonido para encontrar cualquier tema al instante.",
+        description = "En Buscar tenés conciertos en vivo, audiolibros y rankings de Spotify. Tocá el micrófono para que Google identifique la canción que suena o la melodía que tarareás.",
         highlightTip = "Usá los 3 puntos de cualquier canción para iniciar un Mix IA o descargarla offline.",
-        icon = Icons.Rounded.GraphicEq,
+        icon = Icons.Rounded.Mic,
         position = BubblePosition.BOTTOM_SEARCH
     ),
     OnboardingStep(

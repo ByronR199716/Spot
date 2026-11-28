@@ -1,6 +1,22 @@
 package com.marco.nuvox.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.marco.nuvox.data.AppSettings
+import com.marco.nuvox.data.DownloadStatus
+import com.marco.nuvox.data.DownloadsStore
+import com.marco.nuvox.data.PinResult
+import com.marco.nuvox.data.PinnedItem
+import com.marco.nuvox.data.PinnedItemType
+import com.marco.nuvox.data.PinsStore
+import com.marco.nuvox.data.deleteDownload
+import com.marco.nuvox.data.downloadSong
+import com.marco.nuvox.player.PlaybackQueue
+import com.marco.nuvox.util.SynchronizedCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,12 +53,6 @@ fun MoodGenreDetailScreen(
     params: String,
     onBackClick: () -> Unit,
     onSongClick: (List<SearchResult>, Int) -> Unit
-    // TODO (pedido 4.A, wiring pendiente — necesita PlaybackQueue.kt,
-    // DownloadsStore.kt y PinsStore.kt que no se vieron completos esta
-    // sesión): agregar acá los callbacks reales que hoy están comentados
-    // como TODO más abajo (insertNext, appendToQueue, comenzar mix manual,
-    // descarga, pin, share, shortcut) y pasarlos desde MainScreen/NavHost
-    // igual que onSongClick.
 ) {
     var playlists by remember { mutableStateOf<List<MoodPlaylist>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
@@ -51,12 +61,49 @@ fun MoodGenreDetailScreen(
     var playlistTracks by remember { mutableStateOf<List<SearchResult>>(emptyList()) }
     var isLoadingTracks by remember { mutableStateOf(false) }
 
-    // Qué está mostrando el sheet de opciones ahora mismo (null = cerrado).
-    // Guarda tanto el target (para el header) como de qué playlist/canción
-    // se trata, para que los callbacks TODO sepan sobre qué actuar.
-    var optionsSheetFor by remember { mutableStateOf<OptionsTarget?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val downloads by remember(context) { DownloadsStore.getDownloads(context) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val downloading by DownloadStatus.downloading.collectAsStateWithLifecycle()
+    val pins by remember(context) { PinsStore.getPins(context) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val country = AppSettings.catalogCountry
+    val trackCache = remember(params, country) { SynchronizedCache<String, List<SearchResult>>() }
+    var option by remember { mutableStateOf<MoodAction?>(null) }
+    var pendingCollection by remember { mutableStateOf<List<SearchResult>?>(null) }
+    var actionInProgress by remember { mutableStateOf(false) }
+    var menuTracks by remember(option) { mutableStateOf<List<SearchResult>>(emptyList()) }
 
-    LaunchedEffect(params) {
+    suspend fun tracksFor(playlist: MoodPlaylist): List<SearchResult> =
+        trackCache.getOrPut(playlist.browseId) {
+            YTMusicApi.getAlbumTracks(playlist.browseId, "Varios artistas").takeIf { it.isNotEmpty() }
+        }.orEmpty()
+
+    fun tell(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    fun runAction(work: suspend () -> Unit) {
+        if (actionInProgress) return
+        actionInProgress = true
+        option = null
+        scope.launch {
+            try {
+                work()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                tell("No se pudo completar la acción. Probá de nuevo.")
+            } finally {
+                actionInProgress = false
+            }
+        }
+    }
+
+    LaunchedEffect(option, trackCache) {
+        val playlist = (option as? MoodAction.Playlist)?.playlist ?: return@LaunchedEffect
+        menuTracks = loadMoodTracks(listOf(playlist), ::tracksFor).tracks
+    }
+
+    LaunchedEffect(params, country) {
         isLoading = true
         try {
             playlists = withContext(Dispatchers.IO) {
@@ -66,6 +113,8 @@ fun MoodGenreDetailScreen(
                     YTMusicApi.getMoodCategoryPlaylists(params)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
         } finally {
@@ -73,7 +122,7 @@ fun MoodGenreDetailScreen(
         }
     }
 
-    LaunchedEffect(selectedPlaylist) {
+    LaunchedEffect(selectedPlaylist, trackCache) {
         val playlist = selectedPlaylist
         if (playlist == null) {
             playlistTracks = emptyList()
@@ -82,8 +131,10 @@ fun MoodGenreDetailScreen(
         isLoadingTracks = true
         try {
             playlistTracks = withContext(Dispatchers.IO) {
-                YTMusicApi.getAlbumTracks(playlist.browseId, "Varios artistas")
+                tracksFor(playlist)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             e.printStackTrace()
             playlistTracks = emptyList()
@@ -96,7 +147,9 @@ fun MoodGenreDetailScreen(
         selectedPlaylist = null
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212))) {
+    val background = MaterialTheme.colorScheme.background
+    val accent = MaterialTheme.colorScheme.primary
+    Box(modifier = Modifier.fillMaxSize().background(background)) {
         Column(modifier = Modifier.fillMaxSize()) {
 
             // --- Hero: imagen de fondo difuminada + back button ---
@@ -124,7 +177,7 @@ fun MoodGenreDetailScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Black.copy(alpha = 0.35f), Color(0xFF121212))
+                                colors = listOf(Color.Black.copy(alpha = 0.35f), background)
                             )
                         )
                 )
@@ -168,7 +221,7 @@ fun MoodGenreDetailScreen(
                 // --- "Selección rápida": lista de playlists de la categoría ---
                 if (isLoading) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color(0xFF1ED760))
+                        CircularProgressIndicator(color = accent)
                     }
                 } else if (playlists.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -181,11 +234,19 @@ fun MoodGenreDetailScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(text = "Selección rápida", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                        // TODO: "Reproducir todo" necesita una función tipo
-                        // playbackQueue.playFrom(...) armada con las canciones
-                        // combinadas de las playlists visibles — no wireado acá.
                         AssistChip(
-                            onClick = { /* TODO: reproducir todo */ },
+                            enabled = !actionInProgress,
+                            onClick = {
+                                runAction {
+                                    val result = loadMoodTracks(playlists, ::tracksFor)
+                                    if (result.tracks.isEmpty()) tell("No se pudieron cargar canciones de esta categoría.")
+                                    else {
+                                        PlaybackQueue.setSourcePlaylist(null)
+                                        onSongClick(result.tracks, 0)
+                                        if (result.unavailable > 0) tell("Hay playlists de la categoría sin pistas disponibles.")
+                                    }
+                                }
+                            },
                             label = { Text("Reproducir todo", fontSize = 13.sp) },
                             leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp)) }
                         )
@@ -236,11 +297,7 @@ fun MoodGenreDetailScreen(
                                     }
                                 }
                                 IconButton(onClick = {
-                                    optionsSheetFor = OptionsTarget.Playlist(
-                                        title = item.title,
-                                        subtitle = item.subtitle,
-                                        thumbnail = item.thumbnail
-                                    )
+                                    option = MoodAction.Playlist(item)
                                 }) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = Color.LightGray)
                                 }
@@ -252,7 +309,7 @@ fun MoodGenreDetailScreen(
                 // --- Lista de canciones de la playlist elegida ---
                 if (isLoadingTracks) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = Color(0xFF1ED760))
+                        CircularProgressIndicator(color = accent)
                     }
                 } else if (playlistTracks.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -266,7 +323,10 @@ fun MoodGenreDetailScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .nowPlayingBackground(nowPlaying)
-                                    .clickable { onSongClick(playlistTracks, index) }
+                                    .clickable {
+                                        PlaybackQueue.setSourcePlaylist(playlist.browseId, playlist.title, playlist.subtitle, playlist.thumbnail)
+                                        onSongClick(playlistTracks, index)
+                                    }
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -301,11 +361,7 @@ fun MoodGenreDetailScreen(
                                     )
                                 }
                                 IconButton(onClick = {
-                                    optionsSheetFor = OptionsTarget.Song(
-                                        title = track.title,
-                                        artist = track.artist,
-                                        thumbnail = track.thumbnail
-                                    )
+                                    option = MoodAction.Song(track)
                                 }) {
                                     Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = Color.LightGray)
                                 }
@@ -316,27 +372,99 @@ fun MoodGenreDetailScreen(
             }
         }
 
-        val target = optionsSheetFor
-        if (target != null) {
-            SongOptionsSheet(
-                target = target,
-                // TODO: estados reales de descarga/pin — hoy hardcodeados
-                // porque DownloadsStore.kt y PinsStore.kt no se vieron
-                // completos esta sesión. Reemplazar por el estado real
-                // (ej. downloadsStore.isDownloaded(id), pinsStore.isPinned(id)).
-                isDownloaded = false,
-                isDownloading = false,
-                isPinned = false,
-                onDismiss = { optionsSheetFor = null },
-                onPlayNext = { /* TODO: playbackQueue.insertNext(...) — falta agregar esa función en PlaybackQueue.kt */ optionsSheetFor = null },
-                onAddToQueue = { /* TODO: playbackQueue.appendToQueue(...) — falta agregar esa función en PlaybackQueue.kt */ optionsSheetFor = null },
-                onAddToPlaylist = { /* TODO: abrir AddToPlaylistDialog con esta canción/playlist */ optionsSheetFor = null },
-                onShare = { /* TODO: Android share intent (Intent.ACTION_SEND) */ optionsSheetFor = null },
-                onStartMix = { /* TODO: separar fetchAndAppendSmartRadio() de PlaybackQueue.kt en función reusable y llamarla acá */ optionsSheetFor = null },
-                onDownloadToggle = { /* TODO: downloadsStore toggle */ optionsSheetFor = null },
-                onPinToShortcut = { /* TODO: ShortcutManagerCompat.pushDynamicShortcut(...) */ optionsSheetFor = null },
-                onPinToggle = { /* TODO: pinsStore toggle */ optionsSheetFor = null }
-            )
-        }
+        if (actionInProgress) LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
     }
+
+    option?.let { target ->
+        val song = (target as? MoodAction.Song)?.track
+        val playlist = (target as? MoodAction.Playlist)?.playlist
+        val download = song?.let { track -> downloads.firstOrNull { it.videoId == track.videoId && !it.isVideo } }
+        val ownedDownloads = if (playlist == null) emptyList() else downloads.filter { it.playlistId == playlist.browseId }
+        val downloadedIds = downloads.mapTo(HashSet()) { it.videoId }
+        val allDownloaded = menuTracks.isNotEmpty() && menuTracks.all { it.videoId in downloadedIds }
+        val isDownloading = if (song != null) song.videoId in downloading
+            else menuTracks.any { it.videoId in downloading }
+        val pinned = if (song != null) {
+            PinnedItem(song.videoId, PinnedItemType.SONG, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
+        } else {
+            requireNotNull(playlist)
+            PinnedItem(playlist.browseId, PinnedItemType.PLAYLIST, playlist.title, playlist.subtitle,
+                playlist.thumbnail, System.currentTimeMillis())
+        }
+
+        fun actOnTracks(action: suspend (List<SearchResult>) -> Unit) = runAction {
+            val tracks = if (song != null) listOf(song) else tracksFor(requireNotNull(playlist))
+            if (tracks.isEmpty()) tell("No se encontraron canciones disponibles.")
+            else action(tracks)
+        }
+
+        SongOptionsSheet(
+            target = if (song != null) OptionsTarget.Song(song.title, song.artist, song.thumbnail)
+                else OptionsTarget.Playlist(pinned.title, pinned.subtitle, pinned.thumbnail),
+            isDownloaded = download != null || (allDownloaded && ownedDownloads.isNotEmpty()),
+            isDownloading = isDownloading,
+            isPinned = PinsStore.isPinned(pins, pinned.id, pinned.type),
+            onDismiss = { option = null },
+            onPlayNext = {
+                actOnTracks {
+                    val added = PlaybackQueue.addToQueue(it, next = true)
+                    tell(if (added == 0) "Las canciones ya están en la cola." else "Agregadas a continuación: $added")
+                }
+            },
+            onAddToQueue = {
+                actOnTracks {
+                    val added = PlaybackQueue.addToQueue(it, next = false)
+                    tell(if (added == 0) "Las canciones ya están en la cola." else "Agregadas a la cola: $added")
+                }
+            },
+            onAddToPlaylist = { actOnTracks { pendingCollection = it } },
+            onShare = {
+                runAction {
+                    if (song != null) shareSong(context, song) else shareCatalogPlaylist(context, requireNotNull(playlist))
+                }
+            },
+            onStartMix = {
+                actOnTracks {
+                    onSongClick(listOf(it.first()), 0)
+                    PlaybackQueue.startMix(it.first(), scope)
+                }
+            },
+            onDownloadToggle = {
+                when {
+                    download != null -> runAction { deleteDownload(context, download) }
+                    song != null -> runAction { downloadSong(context, song) }
+                    allDownloaded && ownedDownloads.isNotEmpty() -> runAction {
+                        ownedDownloads.forEach { deleteDownload(context, it) }
+                    }
+                    else -> actOnTracks { songs ->
+                        requireNotNull(playlist)
+                        val missing = songs.filterNot { it.videoId in downloadedIds || it.videoId in downloading }
+                        missing.forEach { downloadSong(context, it, playlist.browseId, playlist.title, playlist.thumbnail) }
+                        tell(if (missing.isEmpty()) "Estas canciones ya están descargadas o en curso."
+                            else "Descargas iniciadas: ${missing.size}")
+                    }
+                }
+            },
+            onPinToShortcut = {
+                runAction {
+                    val requested = if (song != null) pinSongShortcut(context, song)
+                        else pinPlaylistShortcut(context, requireNotNull(playlist))
+                    if (!requested) tell("El iniciador no admite accesos directos o rechazó la solicitud.")
+                }
+            },
+            onPinToggle = {
+                runAction {
+                    if (PinsStore.togglePin(context, pinned) == PinResult.LIMIT_REACHED) {
+                        tell("La sección Fijados alcanzó su límite.")
+                    }
+                }
+            }
+        )
+    }
+    pendingCollection?.let { AddToPlaylistDialog(songs = it, onDismiss = { pendingCollection = null }) }
+}
+
+private sealed interface MoodAction {
+    data class Playlist(val playlist: MoodPlaylist) : MoodAction
+    data class Song(val track: SearchResult) : MoodAction
 }
