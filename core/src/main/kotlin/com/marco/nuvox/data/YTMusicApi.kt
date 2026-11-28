@@ -1378,29 +1378,6 @@ object YTMusicApi {
         return pool.getOrNull(skip - 1) ?: pool.lastOrNull() ?: first
     }
 
-<<<<<<< Updated upstream
-    suspend fun getAudioUrl(videoId: String): String? = withContext(Dispatchers.IO) {
-        val nowSec = System.currentTimeMillis() / 1000
-
-        val rechazos = rejectedAudioAttempts[videoId] ?: 0
-        if (rechazos > 0) {
-            val alt = alternativeAudioUrls[videoId]
-            if (alt != null && alt.attempt == rechazos && alt.expiresAtEpochSec - 60 > nowSec) {
-                return@withContext alt.url
-            }
-            val url = extractAudioUrlFromNewPipe(videoId, rechazos) ?: return@withContext null
-            val expire = extractExpireEpoch(url) ?: (nowSec + 600)
-            alternativeAudioUrls[videoId] = AlternativeAudioUrl(url, expire, rechazos)
-            return@withContext url
-        }
-
-        val entry = audioUrlCache.getOrPut(videoId, isValid = {
-            it.expiresAtEpochSec - 60 > System.currentTimeMillis() / 1000
-        }) {
-            extractAudioUrlFromNewPipe(videoId)?.let { url ->
-                val expireEpoch = extractExpireEpoch(url)
-                if (expireEpoch != null) CachedAudioUrl(url, expireEpoch) else null
-=======
     suspend fun getAudioUrl(videoId: String, quality: AudioQuality = AudioQuality.HIGH): String? = withContext(Dispatchers.IO) {
         val attempt = rejectedAudioAttempts[videoId] ?: 0
         val entry = audioUrlCache.getOrPut(AudioCacheKey(videoId, quality, attempt, catalogCountry), isValid = {
@@ -1409,7 +1386,6 @@ object YTMusicApi {
             extractAudioUrlFromNewPipe(videoId, attempt, quality)?.takeIf { it.isNotBlank() }?.let { url ->
                 val expireEpoch = extractExpireEpoch(url) ?: (System.currentTimeMillis() / 1000 + 1800)
                 CachedAudioUrl(url, expireEpoch)
->>>>>>> Stashed changes
             }
         }
         entry?.url
