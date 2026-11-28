@@ -2,9 +2,8 @@ package com.marco.nuvoxtube.ui.home
 
 import com.marco.nuvoxtube.TubeRow
 import com.marco.nuvoxtube.TubeSheet
-import android.content.Context
-import android.content.Intent
-import android.widget.Toast
+import com.marco.nuvoxtube.shareVideo
+import com.marco.nuvoxtube.openInYouTube
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -55,11 +54,12 @@ private val ShimmerHighlight = Color(0xFF2A2A2A)
 internal fun VideoCard(
     video: TubeVideo,
     onClick: () -> Unit,
-    onChannelClick: () -> Unit = {},
+    onChannelClick: (() -> Unit)? = null,
     liked: Boolean,
     onLike: () -> Unit,
     onDownload: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDeleteDownload: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -135,24 +135,18 @@ internal fun VideoCard(
             verticalAlignment = Alignment.Top
         ) {
             // Avatar del canal
+            val avatarModifier = Modifier.size(36.dp).clip(CircleShape).background(ChipBg)
+                .then(if (onChannelClick != null) Modifier.clickable(onClick = onChannelClick) else Modifier)
             if (video.channelAvatar.isNotBlank()) {
                 AsyncImage(
                     model = video.channelAvatar,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(ChipBg)
-                        .clickable(onClick = onChannelClick)
+                    modifier = avatarModifier
                 )
             } else {
                 Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(ChipBg)
-                        .clickable(onClick = onChannelClick),
+                    modifier = avatarModifier,
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -206,7 +200,12 @@ internal fun VideoCard(
                         }
                         TubeRow(if (liked) "Quitar Me gusta" else "Me gusta", Icons.Rounded.ThumbUp) { act(onLike) }
                         TubeRow("Descargar", Icons.Rounded.Download) { act(onDownload) }
-                        TubeRow("Ver canal", Icons.Rounded.AccountCircle) { act(onChannelClick) }
+                        if (onDeleteDownload != null) {
+                            TubeRow("Eliminar descarga", Icons.Rounded.Delete) { act(onDeleteDownload) }
+                        }
+                        if (onChannelClick != null) {
+                            TubeRow("Ver canal", Icons.Rounded.AccountCircle) { act(onChannelClick) }
+                        }
                         TubeRow("Compartir", Icons.Rounded.Share) { act { context.shareVideo(video.watchUrl, video.title) } }
                         TubeRow("Abrir en YouTube", Icons.AutoMirrored.Rounded.OpenInNew) { act { context.openInYouTube(video.watchUrl) } }
                     }
@@ -291,37 +290,5 @@ internal fun VideoCardSkeleton(modifier: Modifier = Modifier) {
                 )
             }
         }
-    }
-}
-
-// ── Helpers privados ────────────────────────────────────────────────────
-
-private fun Context.shareVideo(url: String, title: String) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, title)
-        putExtra(Intent.EXTRA_TEXT, url)
-    }
-    runCatching {
-        startActivity(Intent.createChooser(intent, "Compartir video"))
-    }.onFailure {
-        Toast.makeText(this, "No hay aplicaciones para compartir.", Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun Context.openInYouTube(url: String) {
-    val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
-    try {
-        startActivity(
-            Intent(intent)
-                .setPackage("com.google.android.youtube")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        return
-    } catch (_: android.content.ActivityNotFoundException) { /* fallback */ }
-    val chooser = Intent.createChooser(intent, "Abrir fuera de Nuvox Tube")
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { startActivity(chooser) }.onFailure {
-        Toast.makeText(this, "No se pudo abrir YouTube.", Toast.LENGTH_SHORT).show()
     }
 }

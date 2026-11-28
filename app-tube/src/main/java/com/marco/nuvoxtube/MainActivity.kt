@@ -29,7 +29,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -74,6 +73,7 @@ import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
+import com.marco.nuvoxtube.ui.home.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -177,10 +177,6 @@ class MainActivity : ComponentActivity() {
 }
 
 private val LocalTubeMediaController = staticCompositionLocalOf<MediaController?> { null }
-private val TubeRed = Color(0xFFFF0033)
-private val CardSurface = Color(0xFF161616)
-private val ChipBg = Color(0xFF222222)
-private val MutedText = Color(0xFFAAAAAA)
 
 private fun speedLabel(speed: Float): String = when {
     speed == 1f -> "Normal (1x)"
@@ -205,6 +201,7 @@ fun NuvoxTubeApp(
     val context = LocalContext.current
     val notices = remember { SnackbarHostState() }
 
+    var downloadTarget by remember { mutableStateOf<TubeVideo?>(null) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var isMiniPlayer by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
@@ -352,7 +349,7 @@ fun NuvoxTubeApp(
         ) { innerPadding ->
             if (feed.mode == FeedMode.HOME) {
                 // ── Pantalla Home rediseñada ─────────────────────────────
-                com.marco.nuvoxtube.ui.home.TubeHomeScreen(
+                TubeHomeScreen(
                     feed = feed,
                     viewModel = viewModel,
                     onVideoClick = { video ->
@@ -363,8 +360,7 @@ fun NuvoxTubeApp(
                     },
                     onChannelClick = { channelTarget = it },
                     likedIds = likedIds,
-                    downloadedVariants = downloadedVariants,
-                    downloadingVariants = downloadingVariants,
+                    onDownload = { downloadTarget = it },
                     modifier = Modifier.padding(innerPadding)
                 )
             } else {
@@ -396,6 +392,10 @@ fun NuvoxTubeApp(
                     }
                     TubeFeed(
                         state = feed,
+                        likedIds = likedIds,
+                        onLike = viewModel::toggleLike,
+                        onDownload = { downloadTarget = it },
+                        onRefresh = viewModel::refresh,
                         onVideoClick = { video ->
                             if (feed.mode == FeedMode.SHORTS) {
                                 isMiniPlayer = false
@@ -439,6 +439,9 @@ fun NuvoxTubeApp(
                 )
                 TubePlayerScreen(
                     video = current,
+                    likedIds = likedIds,
+                    onLike = viewModel::toggleLike,
+                    onDownload = { downloadTarget = it },
                     related = (openPlaylist?.videos ?: feed.items).filter { it.id != current.id }.distinctBy { it.id },
                     state = playerState,
                     controller = playerController,
@@ -495,11 +498,15 @@ fun NuvoxTubeApp(
                 }
                 TubeChannelScreen(
                     channel = target,
+                    likedIds = likedIds,
+                    onLike = viewModel::toggleLike,
+                    onDownload = { downloadTarget = it },
                     isSubscribed = isSubscribed,
                     onBack = { channelTarget = null },
                     onToggleSubscription = { viewModel.toggleSubscription(target) },
                     onVideoClick = { video ->
                         channelTarget = null
+                        showPlaylist = false
                         playlistTarget = null
                         openPlaylist = null
                         playerController.play(video)
@@ -537,9 +544,13 @@ fun NuvoxTubeApp(
         }
 
         val playlist = openPlaylist
-        if (showPlaylist && playlist != null) {
+        if (showPlaylist && playlist != null && channelTarget == null) {
             TubeLinkedPlaylistScreen(
                 playlist = playlist,
+                likedIds = likedIds,
+                onLike = viewModel::toggleLike,
+                onDownload = { downloadTarget = it },
+                onChannelClick = { channelTarget = it },
                 opening = externalRequest != null,
                 onBack = { showPlaylist = false },
                 onPageLoaded = { if (openPlaylist === playlist) openPlaylist = it },
@@ -555,6 +566,9 @@ fun NuvoxTubeApp(
             LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = TubeRed)
         }
         SnackbarHost(notices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    }
+    downloadTarget?.let { video ->
+        TubeDownloadSheet(video, downloadedVariants, downloadingVariants) { downloadTarget = null }
     }
     if (showLinkTools) {
         TubeLinkTools(
@@ -591,6 +605,10 @@ fun NuvoxTubeApp(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TubeLinkedPlaylistScreen(
+    likedIds: Set<String>,
+    onLike: (TubeVideo) -> Unit,
+    onDownload: (TubeVideo) -> Unit,
+    onChannelClick: (TubeVideo) -> Unit,
     playlist: TubeLinkedPlaylist,
     opening: Boolean,
     onBack: () -> Unit,
@@ -618,9 +636,17 @@ private fun TubeLinkedPlaylistScreen(
         if (playlist.channel.isNotBlank()) {
             Text(playlist.channel, color = MutedText, modifier = Modifier.padding(horizontal = 16.dp))
         }
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
             itemsIndexed(playlist.videos) { position, video ->
-                TubeVideoCard(video = video, onClick = { if (!opening) onPlay(position, video) })
+                VideoCard(
+                    video = video,
+                    onClick = { if (!opening) onPlay(position, video) },
+                    onChannelClick = { onChannelClick(video) },
+                    liked = video.id in likedIds,
+                    onLike = { onLike(video) },
+                    onDownload = { onDownload(video) },
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
             }
             if (playlist.videos.isEmpty() && playlist.nextPage == null) {
                 item { Text("La playlist no tiene videos disponibles.", Modifier.padding(16.dp)) }
@@ -642,209 +668,6 @@ private fun TubeLinkedPlaylistScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun TubeFeed(
-    state: FeedUiState,
-    onVideoClick: (TubeVideo) -> Unit,
-    onChannelClick: (TubeVideo) -> Unit,
-    onDeleteDownload: (TubeVideo) -> Unit = {},
-    onRetry: () -> Unit
-) {
-    when {
-        state.isLoading && state.items.isEmpty() -> {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = TubeRed)
-            }
-        }
-
-        state.items.isEmpty() -> {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = when (state.mode) {
-                        FeedMode.SUBSCRIPTIONS, FeedMode.LIBRARY -> Icons.Rounded.VideoLibrary
-                        else -> Icons.Rounded.WifiOff
-                    },
-                    contentDescription = null,
-                    tint = MutedText,
-                    modifier = Modifier.size(44.dp)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = state.error ?: "No hay videos para mostrar.",
-                    color = MutedText,
-                    fontSize = 13.sp
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                if (state.mode != FeedMode.LIBRARY) {
-                    Button(
-                        onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.White,
-                            contentColor = Color.Black
-                        ),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text("Reintentar", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    }
-                }
-            }
-        }
-
-        else -> {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                val sectionTitle = when (state.mode) {
-                    FeedMode.SHORTS -> "Shorts"
-                    FeedMode.SUBSCRIPTIONS -> "Suscripciones"
-                    FeedMode.LIBRARY -> when (state.librarySection) {
-                        LibrarySection.HISTORY -> "Historial"
-                        LibrarySection.LIKED -> "Me gusta"
-                        LibrarySection.DOWNLOADS -> "Descargas"
-                    }
-                    FeedMode.HOME -> null
-                }
-                if (sectionTitle != null) {
-                    item {
-                        Text(
-                            text = sectionTitle,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-                if (state.isLoading) {
-                    item {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = TubeRed,
-                            trackColor = Color.Transparent
-                        )
-                    }
-                }
-                if (state.mode == FeedMode.SHORTS) {
-                    items(state.items.chunked(3)) { row ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            row.forEach { video ->
-                                TubeShortCard(
-                                    video = video,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { onVideoClick(video) }
-                                )
-                            }
-                            repeat(3 - row.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                    }
-                } else {
-                    val showDownloads = state.mode == FeedMode.LIBRARY && state.librarySection == LibrarySection.DOWNLOADS
-                    items(state.items, key = { if (showDownloads) it.localPath ?: it.id else it.id }) { video ->
-                        TubeVideoCard(
-                            video = video,
-                            onClick = { onVideoClick(video) },
-                            onChannelClick = { onChannelClick(video) },
-                            onDeleteDownload = if (showDownloads) {
-                                { onDeleteDownload(video) }
-                            } else null
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Tarjeta vertical 9:16 para la pestaña Shorts. */
-@Composable
-private fun TubeShortCard(
-    video: TubeVideo,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Column(modifier = modifier.clickable(onClick = onClick)) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(9f / 16f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(CardSurface)
-        ) {
-            if (video.thumbnail.isNotBlank()) {
-                AsyncImage(
-                    model = video.thumbnail,
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
-                        )
-                    )
-            )
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(TubeRed),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Short", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = video.title,
-            color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = video.channel,
-            color = MutedText,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -1179,279 +1002,10 @@ private fun TubeTopBar(
 }
 
 @Composable
-private fun TubeCategoryPills(selected: String, onSelect: (String) -> Unit) {
-    val chips = listOf("Todo", "Novedades", "Musica", "En directo", "Videojuegos", "Infantil", "Programacion", "Podcasts")
-    LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(chips) { chip ->
-            val isSelected = chip == selected
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) Color.White else ChipBg)
-                    .clickable { onSelect(chip) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Text(
-                    text = chip,
-                    color = if (isSelected) Color.Black else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TubeLibraryTabs(
-    section: LibrarySection,
-    canClearHistory: Boolean,
-    onSelect: (LibrarySection) -> Unit,
-    onClearHistory: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        listOf(
-            LibrarySection.LIKED to "Me gusta",
-            LibrarySection.HISTORY to "Historial",
-            LibrarySection.DOWNLOADS to "Descargas"
-        ).forEach { (value, label) ->
-            val isSelected = section == value
-            Box(
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) Color.White else ChipBg)
-                    .clickable { onSelect(value) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) Color.Black else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                )
-            }
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        if (canClearHistory) {
-            ClearHistoryButton(onClearHistory)
-        }
-    }
-}
-
-@Composable
-private fun TubeVideoCard(
-    video: TubeVideo,
-    onClick: () -> Unit,
-    onChannelClick: () -> Unit = {},
-    onDeleteDownload: (() -> Unit)? = null
-) {
-    val context = LocalContext.current
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-                .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(CardSurface)
-        ) {
-            if (video.thumbnail.isNotBlank()) {
-                AsyncImage(
-                    model = video.thumbnail,
-                    contentDescription = video.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
-                        )
-                    )
-            )
-            Icon(
-                imageVector = Icons.Rounded.PlayCircleOutline,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .size(58.dp)
-                    .align(Alignment.Center)
-            )
-            if (video.isDownloaded) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFF00AA44).copy(alpha = 0.9f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "Descargado",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-            if (video.durationText.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(10.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.Black.copy(alpha = 0.82f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = video.durationText,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            if (video.channelAvatar.isNotBlank()) {
-                AsyncImage(
-                    model = video.channelAvatar,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(ChipBg)
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(ChipBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = video.channel.take(1).uppercase(),
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = video.title,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 20.sp
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = video.metaLine,
-                    color = MutedText,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(28.dp)) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Mas opciones",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(CardSurface)
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Ver canal", color = Color.White, fontSize = 14.sp) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = Color.White)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onChannelClick()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Compartir", color = Color.White, fontSize = 14.sp) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            context.shareVideo(video.watchUrl, video.title)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Abrir en YouTube", color = Color.White, fontSize = 14.sp) },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = Color.White)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            context.openInYouTube(video.watchUrl)
-                        }
-                    )
-                    if (video.isDownloaded || onDeleteDownload != null) {
-                        DropdownMenuItem(
-                            text = { Text("Eliminar descarga", color = TubeRed, fontSize = 14.sp) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Delete, contentDescription = null, tint = TubeRed)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onDeleteDownload?.invoke()
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun TubePlayerScreen(
+    likedIds: Set<String>,
+    onLike: (TubeVideo) -> Unit,
+    onDownload: (TubeVideo) -> Unit,
     video: TubeVideo,
     related: List<TubeVideo>,
     state: PlayerUiState,
@@ -1738,10 +1292,14 @@ private fun TubePlayerScreen(
             }
 
             items(related, key = { "rel_${it.id}" }) { item ->
-                TubeVideoCard(
+                VideoCard(
                     video = item,
                     onClick = { onSelectVideo(item) },
-                    onChannelClick = { onChannelClick(item) }
+                    onChannelClick = { onChannelClick(item) },
+                    liked = item.id in likedIds,
+                    onLike = { onLike(item) },
+                    onDownload = { onDownload(item) },
+                    modifier = Modifier.padding(horizontal = 14.dp)
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -2090,6 +1648,9 @@ private fun TubeCommentRow(comment: TubeComment) {
  */
 @Composable
 private fun TubeChannelScreen(
+    likedIds: Set<String>,
+    onLike: (TubeVideo) -> Unit,
+    onDownload: (TubeVideo) -> Unit,
     channel: TubeVideo,
     isSubscribed: Boolean,
     onBack: () -> Unit,
@@ -2246,9 +1807,13 @@ private fun TubeChannelScreen(
                     )
                 }
                 items(videos, key = { it.id }) { video ->
-                    TubeVideoCard(
+                    VideoCard(
                         video = video,
-                        onClick = { onVideoClick(video) }
+                        onClick = { onVideoClick(video) },
+                        liked = video.id in likedIds,
+                        onLike = { onLike(video) },
+                        onDownload = { onDownload(video) },
+                        modifier = Modifier.padding(horizontal = 14.dp)
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                 }
@@ -2661,7 +2226,7 @@ internal fun Context.findActivity(): Activity? {
     return null
 }
 
-private fun Context.shareVideo(url: String, title: String) {
+internal fun Context.shareVideo(url: String, title: String) {
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, title)
@@ -2674,7 +2239,7 @@ private fun Context.shareVideo(url: String, title: String) {
     }
 }
 
-private fun Context.openInYouTube(url: String) {
+internal fun Context.openInYouTube(url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
     try {
         startActivity(Intent(intent).setPackage("com.google.android.youtube").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -218,6 +218,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 isLoading = true,
                 error = null,
+                items = if (it.mode == mode && it.librarySection == librarySection) it.items else emptyList(),
                 selectedChip = chip,
                 query = query,
                 mode = mode,

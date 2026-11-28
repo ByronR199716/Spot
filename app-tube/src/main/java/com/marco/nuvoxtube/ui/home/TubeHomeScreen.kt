@@ -1,6 +1,5 @@
 package com.marco.nuvoxtube.ui.home
 
-import com.marco.nuvoxtube.TubeDownloadSheet
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,17 +48,11 @@ fun TubeHomeScreen(
     onVideoClick: (TubeVideo) -> Unit,
     onChannelClick: (TubeVideo) -> Unit,
     likedIds: Set<String>,
-    downloadedVariants: Set<String>,
-    downloadingVariants: Set<String>,
+    onDownload: (TubeVideo) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showSearch by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
-
-    var downloadTarget by remember { mutableStateOf<TubeVideo?>(null) }
-    downloadTarget?.let { video ->
-        TubeDownloadSheet(video, downloadedVariants, downloadingVariants) { downloadTarget = null }
-    }
 
     val listState = rememberLazyListState()
     // Top bar se oculta al scrollear hacia abajo
@@ -154,7 +147,7 @@ fun TubeHomeScreen(
                                 onChannelClick = { onChannelClick(video) },
                                 liked = video.id in likedIds,
                                 onLike = { viewModel.toggleLike(video) },
-                                onDownload = { downloadTarget = video }
+                                onDownload = { onDownload(video) }
                             )
                         }
                     }
