@@ -218,7 +218,6 @@ fun NuvoxTubeApp(
     var linkError by remember { mutableStateOf<String?>(null) }
     var showLinkTools by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var showIconAppearance by remember { mutableStateOf(false) }
 
     LaunchedEffect(externalRequest, isInPictureInPicture, playerController) {
         val request = externalRequest ?: return@LaunchedEffect
@@ -323,7 +322,7 @@ fun NuvoxTubeApp(
                         onSearchClick = { showSearch = !showSearch },
                         searchActive = showSearch,
                         onLinksClick = { showLinkTools = true },
-                        onAppearanceClick = { showSettings = true },
+                        onAppearanceClick = if (feed.mode == FeedMode.LIBRARY) ({ showSettings = true }) else null,
                         onNewsClick = {
                             selectedTab = 0
                             showSearch = false
@@ -363,8 +362,9 @@ fun NuvoxTubeApp(
                         isMiniPlayer = false
                     },
                     onChannelClick = { channelTarget = it },
-                    onSettingsClick = { showSettings = true },
-                    onLinksClick = { showLinkTools = true },
+                    likedIds = likedIds,
+                    downloadedVariants = downloadedVariants,
+                    downloadingVariants = downloadingVariants,
                     modifier = Modifier.padding(innerPadding)
                 )
             } else {
@@ -576,7 +576,6 @@ fun NuvoxTubeApp(
             onQuality = playerController::setQuality,
             onSpeed = playerController::setPlaybackSpeed,
             onAudioOnly = playerController::setAudioOnly,
-            onIconClick = { showIconAppearance = true },
             onLinksClick = { context.openTubeLinkSettings() },
             onDownloadsClick = {
                 showSettings = false
@@ -586,9 +585,6 @@ fun NuvoxTubeApp(
             onClearHistory = viewModel::clearHistory,
             onClose = { showSettings = false }
         )
-    }
-    if (showIconAppearance) {
-        TubeIconAppearanceDialog(onDismiss = { showIconAppearance = false })
     }
 }
 
@@ -1132,7 +1128,7 @@ private fun TubeTopBar(
     searchActive: Boolean,
     onNewsClick: () -> Unit,
     onLinksClick: () -> Unit,
-    onAppearanceClick: () -> Unit
+    onAppearanceClick: (() -> Unit)?
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
@@ -1162,9 +1158,6 @@ private fun TubeTopBar(
             }
         },
         actions = {
-            IconButton(onClick = onAppearanceClick) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Configuración", tint = Color.White)
-            }
             IconButton(onClick = onLinksClick) {
                 Icon(Icons.Rounded.Link, contentDescription = "Abrir o configurar enlaces", tint = Color.White)
             }
@@ -1177,6 +1170,9 @@ private fun TubeTopBar(
                     contentDescription = if (searchActive) "Cerrar búsqueda" else "Buscar",
                     tint = Color.White
                 )
+            }
+            if (onAppearanceClick != null) IconButton(onClick = onAppearanceClick) {
+                Icon(Icons.Rounded.Settings, contentDescription = "Ajustes", tint = Color.White)
             }
         }
     )
@@ -1249,15 +1245,7 @@ private fun TubeLibraryTabs(
         }
         Spacer(modifier = Modifier.weight(1f))
         if (canClearHistory) {
-            Text(
-                text = "Borrar historial",
-                color = MutedText,
-                fontSize = 12.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onClearHistory)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            )
+            ClearHistoryButton(onClearHistory)
         }
     }
 }
@@ -1702,55 +1690,7 @@ private fun TubePlayerScreen(
                                     Toast.makeText(context, "Este contenido ya está descargado en tu Biblioteca.", Toast.LENGTH_SHORT).show()
                                     return@ActionPill
                                 }
-                                // En Android 13+ pedimos permiso de notificaciones antes
-                                // de lanzar el Worker (que muestra una notificación de progreso).
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    val hasPermission = context.checkSelfPermission(
-                                        android.Manifest.permission.POST_NOTIFICATIONS
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                    if (!hasPermission) {
-                                        activity?.requestPermissions(
-                                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                                            /* requestCode = */ 1001
-                                        )
-                                        // Lanzamos la descarga de todas formas; si el usuario
-                                        // deniega el permiso, el Worker sigue corriendo
-                                        // pero sin notificación visible.
-                                    }
-                                }
-
-                                val downloadSettings = TubeSettings(context)
-                                val audioOnly = downloadSettings.downloadAudioOnly(state.audioOnly)
-                                val constraints = androidx.work.Constraints.Builder()
-                                    .setRequiredNetworkType(
-                                        if (downloadSettings.wifiOnlyDownloads) androidx.work.NetworkType.UNMETERED
-                                        else androidx.work.NetworkType.CONNECTED
-                                    )
-                                    .build()
-                                val workRequest = androidx.work.OneTimeWorkRequestBuilder<TubeDownloadWorker>()
-                                    .setConstraints(constraints)
-                                    .setInputData(
-                                        androidx.work.workDataOf(
-                                            TubeDownloadWorker.KEY_VIDEO_ID   to video.id,
-                                            TubeDownloadWorker.KEY_TITLE      to video.title,
-                                            TubeDownloadWorker.KEY_CHANNEL    to video.channel,
-                                            TubeDownloadWorker.KEY_THUMBNAIL  to video.thumbnail,
-                                            TubeDownloadWorker.KEY_AUDIO_ONLY to audioOnly
-                                        )
-                                    )
-                                    .build()
-                                androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
-                                    tubeDownloadWorkName(video.id, audioOnly),
-                                    androidx.work.ExistingWorkPolicy.KEEP,
-                                    workRequest
-                                )
-
-                                val tipoDescarga = if (audioOnly) "audio" else "video"
-                                Toast.makeText(
-                                    context,
-                                    "Descargando ${tipoDescarga} «${video.title}»…",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                enqueueTubeDownload(context, video, TubeSettings(context).downloadAudioOnly(state.audioOnly))
                             }
                         )
                         ActionPill(
@@ -2404,26 +2344,9 @@ private fun VideoStage(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    DropdownMenu(
-                        expanded = qualityMenuExpanded,
-                        onDismissRequest = { qualityMenuExpanded = false },
-                        modifier = Modifier.background(CardSurface)
-                    ) {
-                        TubePlayerController.QUALITY_OPTIONS.forEach { height ->
-                            DropdownMenuItem(
-                                text = { Text("${height}p", color = Color.White, fontSize = 13.sp) },
-                                trailingIcon = {
-                                    if (state.qualityHeight == height) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = TubeRed)
-                                    }
-                                },
-                                onClick = {
-                                    qualityMenuExpanded = false
-                                    controller.setQuality(height)
-                                }
-                            )
-                        }
-                    }
+                    if (qualityMenuExpanded) TubeChoiceSheet("Calidad de video", Icons.Rounded.HighQuality,
+                        TubePlayerController.QUALITY_OPTIONS, state.qualityHeight, { "${it}p" },
+                        { qualityMenuExpanded = false }, controller::setQuality)
                 }
                 IconButton(onClick = controller::toggleSubtitles) {
                     Icon(
@@ -2451,95 +2374,7 @@ private fun VideoStage(
                     IconButton(onClick = { settingsMenuExpanded = true }) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Ajustes", tint = Color.White)
                     }
-                    DropdownMenu(
-                        expanded = settingsMenuExpanded,
-                        onDismissRequest = { settingsMenuExpanded = false },
-                        modifier = Modifier.background(CardSurface)
-                    ) {
-                        Text(
-                            text = "Calidad",
-                            color = MutedText,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                        TubePlayerController.QUALITY_OPTIONS.forEach { height ->
-                            DropdownMenuItem(
-                                text = { Text("${height}p", color = Color.White, fontSize = 13.sp) },
-                                trailingIcon = {
-                                    if (state.qualityHeight == height) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = TubeRed)
-                                    }
-                                },
-                                onClick = {
-                                    settingsMenuExpanded = false
-                                    controller.setQuality(height)
-                                }
-                            )
-                        }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (state.audioOnly) "Solo audio: ON" else "Solo audio",
-                                    color = Color.White,
-                                    fontSize = 13.sp
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Headphones, contentDescription = null, tint = Color.White)
-                            },
-                            onClick = {
-                                settingsMenuExpanded = false
-                                controller.toggleAudioOnly()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (state.subtitlesEnabled) "Subtítulos: ON" else "Subtítulos",
-                                    color = Color.White,
-                                    fontSize = 13.sp
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Subtitles, contentDescription = null, tint = Color.White)
-                            },
-                            onClick = {
-                                settingsMenuExpanded = false
-                                controller.toggleSubtitles()
-                            }
-                        )
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-                        Text(
-                            text = "Velocidad · ${speedLabel(state.playbackSpeed)}",
-                            color = MutedText,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                        )
-                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
-                            DropdownMenuItem(
-                                text = { Text(speedLabel(speed), color = Color.White, fontSize = 13.sp) },
-                                trailingIcon = {
-                                    if (state.playbackSpeed == speed) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = TubeRed)
-                                    }
-                                },
-                                onClick = {
-                                    settingsMenuExpanded = false
-                                    controller.setPlaybackSpeed(speed)
-                                }
-                            )
-                        }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-                        DropdownMenuItem(
-                            text = { Text("Configuración de Tube", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Rounded.Tune, contentDescription = null, tint = Color.White) },
-                            onClick = {
-                                settingsMenuExpanded = false
-                                onAppSettings()
-                            }
-                        )
-                    }
+                    if (settingsMenuExpanded) TubePlaybackOptions(state, controller, onAppSettings) { settingsMenuExpanded = false }
                 }
             }
         }
@@ -2786,7 +2621,7 @@ private fun TubeBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
             "Inicio" to Icons.Rounded.Home,
             "Shorts" to Icons.Rounded.Bolt,
             "Suscripciones" to Icons.Rounded.Subscriptions,
-            "Biblioteca" to Icons.Rounded.VideoLibrary
+            "Tú" to Icons.Rounded.VideoLibrary
         )
         tabs.forEachIndexed { index, (label, icon) ->
             NavigationBarItem(
@@ -2817,7 +2652,7 @@ private fun formatDurationMs(millis: Long): String {
     return formatDurationSeconds(totalSeconds)
 }
 
-private fun Context.findActivity(): Activity? {
+internal fun Context.findActivity(): Activity? {
     var context: Context = this
     while (context is ContextWrapper) {
         if (context is Activity) return context

@@ -1,5 +1,7 @@
 package com.marco.nuvoxtube.ui.home
 
+import com.marco.nuvoxtube.TubeRow
+import com.marco.nuvoxtube.TubeSheet
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -54,9 +56,9 @@ internal fun VideoCard(
     video: TubeVideo,
     onClick: () -> Unit,
     onChannelClick: () -> Unit = {},
-    onLike: (() -> Unit)? = null,
-    onDownload: (() -> Unit)? = null,
-    onDeleteDownload: (() -> Unit)? = null,
+    liked: Boolean,
+    onLike: () -> Unit,
+    onDownload: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -187,7 +189,7 @@ internal fun VideoCard(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
@@ -196,64 +198,17 @@ internal fun VideoCard(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(CardSurface)
-                ) {
-                    if (onLike != null) {
-                        DropdownMenuItem(
-                            text = { Text("Me gusta", color = Color.White, fontSize = 14.sp) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.ThumbUp, contentDescription = null, tint = Color.White)
-                            },
-                            onClick = { menuExpanded = false; onLike() }
-                        )
-                    }
-                    if (onDownload != null) {
-                        DropdownMenuItem(
-                            text = { Text("Descargar", color = Color.White, fontSize = 14.sp) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White)
-                            },
-                            onClick = { menuExpanded = false; onDownload() }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Ver canal", color = Color.White, fontSize = 14.sp) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = Color.White)
-                        },
-                        onClick = { menuExpanded = false; onChannelClick() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Compartir", color = Color.White, fontSize = 14.sp) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Share, contentDescription = null, tint = Color.White)
-                        },
-                        onClick = {
+                if (menuExpanded) {
+                    TubeSheet(video.title, { menuExpanded = false }) {
+                        fun act(action: () -> Unit) {
                             menuExpanded = false
-                            context.shareVideo(video.watchUrl, video.title)
+                            action()
                         }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Abrir en YouTube", color = Color.White, fontSize = 14.sp) },
-                        leadingIcon = {
-                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = Color.White)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            context.openInYouTube(video.watchUrl)
-                        }
-                    )
-                    if (video.isDownloaded || onDeleteDownload != null) {
-                        DropdownMenuItem(
-                            text = { Text("Eliminar descarga", color = TubeRed, fontSize = 14.sp) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Delete, contentDescription = null, tint = TubeRed)
-                            },
-                            onClick = { menuExpanded = false; onDeleteDownload?.invoke() }
-                        )
+                        TubeRow(if (liked) "Quitar Me gusta" else "Me gusta", Icons.Rounded.ThumbUp) { act(onLike) }
+                        TubeRow("Descargar", Icons.Rounded.Download) { act(onDownload) }
+                        TubeRow("Ver canal", Icons.Rounded.AccountCircle) { act(onChannelClick) }
+                        TubeRow("Compartir", Icons.Rounded.Share) { act { context.shareVideo(video.watchUrl, video.title) } }
+                        TubeRow("Abrir en YouTube", Icons.AutoMirrored.Rounded.OpenInNew) { act { context.openInYouTube(video.watchUrl) } }
                     }
                 }
             }

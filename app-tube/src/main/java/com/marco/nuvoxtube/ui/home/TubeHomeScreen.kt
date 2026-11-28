@@ -1,5 +1,6 @@
 package com.marco.nuvoxtube.ui.home
 
+import com.marco.nuvoxtube.TubeDownloadSheet
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,12 +48,18 @@ fun TubeHomeScreen(
     viewModel: TubeViewModel,
     onVideoClick: (TubeVideo) -> Unit,
     onChannelClick: (TubeVideo) -> Unit,
-    onSettingsClick: () -> Unit,
-    onLinksClick: () -> Unit,
+    likedIds: Set<String>,
+    downloadedVariants: Set<String>,
+    downloadingVariants: Set<String>,
     modifier: Modifier = Modifier
 ) {
     var showSearch by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
+
+    var downloadTarget by remember { mutableStateOf<TubeVideo?>(null) }
+    downloadTarget?.let { video ->
+        TubeDownloadSheet(video, downloadedVariants, downloadingVariants) { downloadTarget = null }
+    }
 
     val listState = rememberLazyListState()
     // Top bar se oculta al scrollear hacia abajo
@@ -72,14 +79,7 @@ fun TubeHomeScreen(
             HomeTopBar(
                 showSearch = showSearch,
                 elevation = topBarElevation,
-                onSearchClick = { showSearch = !showSearch },
-                onSettingsClick = onSettingsClick,
-                onLinksClick = onLinksClick,
-                onNewsClick = {
-                    showSearch = false
-                    searchText = ""
-                    viewModel.loadChip("Novedades")
-                }
+                onSearchClick = { showSearch = !showSearch }
             )
         }
 
@@ -151,7 +151,10 @@ fun TubeHomeScreen(
                             VideoCard(
                                 video = video,
                                 onClick = { onVideoClick(video) },
-                                onChannelClick = { onChannelClick(video) }
+                                onChannelClick = { onChannelClick(video) },
+                                liked = video.id in likedIds,
+                                onLike = { viewModel.toggleLike(video) },
+                                onDownload = { downloadTarget = video }
                             )
                         }
                     }
@@ -168,10 +171,7 @@ fun TubeHomeScreen(
 private fun HomeTopBar(
     showSearch: Boolean,
     elevation: androidx.compose.ui.unit.Dp,
-    onSearchClick: () -> Unit,
-    onSettingsClick: () -> Unit,
-    onLinksClick: () -> Unit,
-    onNewsClick: () -> Unit
+    onSearchClick: () -> Unit
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black),
@@ -202,15 +202,6 @@ private fun HomeTopBar(
             }
         },
         actions = {
-            IconButton(onClick = onSettingsClick) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Configuración", tint = Color.White)
-            }
-            IconButton(onClick = onLinksClick) {
-                Icon(Icons.Rounded.Link, contentDescription = "Enlaces", tint = Color.White)
-            }
-            IconButton(onClick = onNewsClick) {
-                Icon(Icons.Rounded.NotificationsNone, contentDescription = "Novedades", tint = Color.White)
-            }
             IconButton(onClick = onSearchClick) {
                 Icon(
                     imageVector = if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,

@@ -41,6 +41,7 @@ internal fun TubeIconAppearanceDialog(onDismiss: () -> Unit) {
         LauncherIcon.ONDAS to (R.drawable.ic_logo_ondas to Color(0xFF07132F))
     )
     AlertDialog(
+        shape = dialogShape, containerColor = panelColor, titleContentColor = Color.White, textContentColor = Color.LightGray,
         onDismissRequest = onDismiss,
         title = { Text("Apariencia") },
         text = {
