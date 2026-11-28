@@ -5,8 +5,8 @@ import android.os.Environment
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.marco.nuvox.data.DownloadsStore
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -45,7 +45,7 @@ data class FeedUiState(
  * Carga el feed real de YouTube con NewPipeExtractor (`YouTubeSearchApi`) y
  * expone las acciones locales (suscripciones y "Me gusta").
  *
- * - "Todo" mezcla varias búsquedas generales para que no sea sólo música.
+ * - "Todo" combina suscripciones, intereses recientes y descubrimiento rotativo.
  * - Cada pastilla usa el buscador general de YouTube (o un kiosco oficial).
  * - Suscripciones y Biblioteca leen la persistencia local de [TubePrefs].
  */
@@ -77,8 +77,10 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val downloads = DownloadsStore.getDownloads(application)
     val downloadedVariants: StateFlow<Set<String>> = downloads
-        .map { list -> list.filter { File(it.localPath).isFile }
-            .map { tubeDownloadWorkName(it.videoId, !it.isVideo) }.toSet() }
+        .map { list ->
+            list.filter { File(it.localPath).isFile }
+                .map { tubeDownloadWorkName(it.videoId, !it.isVideo) }.toSet()
+        }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
@@ -166,6 +168,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    fun refresh() = retry()
 
     fun retry() {
         val current = _state.value
@@ -320,18 +324,59 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * "Todo" no puede depender del Home de YouTube Music (es casi todo música):
-     * se mezclan tres búsquedas generales y se intercalan los resultados.
+     * Construye un Home dinámico sin requerir login:
+     * combina novedades de suscripciones, intereses recientes (historial/Me gusta)
+     * y categorías de descubrimiento rotativas en cada recarga.
      */
     private suspend fun mixedHome(): List<TubeVideo> = coroutineScope {
-        val queries = listOf("tendencias", "documental", "ciencia y tecnología")
-        val lists = queries.map { query ->
-            async(Dispatchers.IO) {
-                runCatching { YouTubeSearchApi.searchVideos(query, limit = 14) }
+        val subs = prefs.subscriptions().shuffled().take(2)
+        val interestSeeds = (prefs.history().take(8) + prefs.likedVideos().take(8))
+            .map { it.channel.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .shuffled()
+            .take(2)
+
+        val discoveryQueries = DISCOVERY_POOL.shuffled().take(3)
+
+        val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<TubeVideo>>>()
+
+        // 1. Novedades de canales suscriptos
+        for (sub in subs) {
+            jobs += async(Dispatchers.IO) {
+                runCatching {
+                    if (sub.channelUrl.isNotBlank()) {
+                        YouTubeSearchApi.channelVideos(sub.channelUrl, limit = 6)
+                    } else {
+                        YouTubeSearchApi.searchVideos(sub.channel, limit = 6)
+                    }
+                }.onFailure { YouTubeSearchApi.logError("home/sub ${sub.channel}", it) }
+                    .getOrDefault(emptyList())
+            }
+        }
+
+        // 2. Relacionados a canales vistos o con Me gusta
+        for (seed in interestSeeds) {
+            jobs += async(Dispatchers.IO) {
+                runCatching { YouTubeSearchApi.searchVideos(seed, limit = 8) }
+                    .onFailure { YouTubeSearchApi.logError("home/seed $seed", it) }
+                    .getOrDefault(emptyList())
+            }
+        }
+
+        // 3. Tendencias + descubrimiento variado
+        jobs += async(Dispatchers.IO) {
+            kioskOrSearch("Trending", "tendencias hoy").shuffled().take(12)
+        }
+        for (query in discoveryQueries) {
+            jobs += async(Dispatchers.IO) {
+                runCatching { YouTubeSearchApi.searchVideos(query, limit = 10) }
                     .onFailure { YouTubeSearchApi.logError("home/$query", it) }
                     .getOrDefault(emptyList())
             }
-        }.awaitAll()
+        }
+
+        val lists = jobs.awaitAll().map { it.shuffled() }.shuffled()
 
         val result = mutableListOf<TubeVideo>()
         val seenIds = mutableSetOf<String>()
@@ -355,21 +400,24 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         val subs = prefs.subscriptions()
         if (subs.isEmpty()) return@coroutineScope emptyList()
 
-        subs.take(MAX_SUBSCRIPTION_CHANNELS).map { sub ->
-            async(Dispatchers.IO) {
-                runCatching {
-                    if (sub.channelUrl.isNotBlank()) {
-                        YouTubeSearchApi.channelVideos(sub.channelUrl, limit = 6)
-                    } else {
-                        YouTubeSearchApi.searchVideos(sub.channel, limit = 6)
-                    }
-                }.onFailure {
-                    YouTubeSearchApi.logError("suscripción ${sub.channel}", it)
-                }.getOrDefault(emptyList())
-            }
-        }.awaitAll()
-            .flatten()
-            .distinctBy { it.id }
+        val collected = mutableListOf<TubeVideo>()
+        for (batch in subs.take(MAX_SUBSCRIPTION_CHANNELS).chunked(SUBSCRIPTION_BATCH_SIZE)) {
+            val batchVideos = batch.map { sub ->
+                async(Dispatchers.IO) {
+                    runCatching {
+                        if (sub.channelUrl.isNotBlank()) {
+                            YouTubeSearchApi.channelVideos(sub.channelUrl, limit = 6)
+                        } else {
+                            YouTubeSearchApi.searchVideos(sub.channel, limit = 6)
+                        }
+                    }.onFailure {
+                        YouTubeSearchApi.logError("suscripción ${sub.channel}", it)
+                    }.getOrDefault(emptyList())
+                }
+            }.awaitAll().flatten()
+            collected += batchVideos
+        }
+        collected.distinctBy { it.id }
     }
 
     private fun kioskOrSearch(kioskId: String, fallbackQuery: String): List<TubeVideo> {
@@ -399,8 +447,22 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val EMPTY_DOWNLOADS = "Todavía no descargaste ningún video o audio."
-        const val HOME_LIMIT = 36
-        const val MAX_SUBSCRIPTION_CHANNELS = 6
+        const val HOME_LIMIT = 40
+        const val MAX_SUBSCRIPTION_CHANNELS = 30
+        const val SUBSCRIPTION_BATCH_SIZE = 6
         const val CACHE_TTL_MS = 10 * 60 * 1000L
+
+        val DISCOVERY_POOL = listOf(
+            "documental completo",
+            "ciencia y tecnología",
+            "curiosidades del mundo",
+            "entrevistas podcast",
+            "resumen partidos fútbol",
+            "historia documental",
+            "cine análisis",
+            "videojuegos novedades",
+            "música en vivo",
+            "programación y tecnología"
+        )
     }
 }
