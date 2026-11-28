@@ -316,18 +316,22 @@ fun NuvoxTubeApp(
         Scaffold(
             containerColor = Color.Black,
             topBar = {
-                TubeTopBar(
-                    onSearchClick = { showSearch = !showSearch },
-                    searchActive = showSearch,
-                    onLinksClick = { showLinkTools = true },
-                    onAppearanceClick = { showSettings = true },
-                    onNewsClick = {
-                        selectedTab = 0
-                        showSearch = false
-                        searchText = ""
-                        viewModel.loadChip("Novedades")
-                    }
-                )
+                // La top bar del Home la gestiona TubeHomeScreen;
+                // para las otras pestañas se mantiene la barra clásica.
+                if (feed.mode != FeedMode.HOME) {
+                    TubeTopBar(
+                        onSearchClick = { showSearch = !showSearch },
+                        searchActive = showSearch,
+                        onLinksClick = { showLinkTools = true },
+                        onAppearanceClick = { showSettings = true },
+                        onNewsClick = {
+                            selectedTab = 0
+                            showSearch = false
+                            searchText = ""
+                            viewModel.loadChip("Novedades")
+                        }
+                    )
+                }
             },
             bottomBar = {
                 Column {
@@ -347,61 +351,70 @@ fun NuvoxTubeApp(
                 }
             }
         ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (feed.mode == FeedMode.HOME) {
-                    TubeCategoryPills(
-                        selected = feed.selectedChip,
-                        onSelect = { chip ->
-                            selectedTab = 0
-                            searchText = ""
-                            showSearch = false
-                            viewModel.loadChip(chip)
-                        }
-                    )
-                } else if (feed.mode == FeedMode.LIBRARY) {
-                    TubeLibraryTabs(
-                        section = feed.librarySection,
-                        canClearHistory = feed.librarySection == LibrarySection.HISTORY &&
-                            feed.items.isNotEmpty(),
-                        onSelect = viewModel::showLibrarySection,
-                        onClearHistory = viewModel::clearHistory
-                    )
-                }
-                if (showSearch) {
-                    TubeSearchRow(
-                        query = searchText,
-                        onQueryChange = { searchText = it },
-                        onSearch = {
-                            selectedTab = 0
-                            showSearch = false
-                            viewModel.search(searchText)
-                        }
-                    )
-                }
-                TubeFeed(
-                    state = feed,
+            if (feed.mode == FeedMode.HOME) {
+                // ── Pantalla Home rediseñada ─────────────────────────────
+                com.marco.nuvoxtube.ui.home.TubeHomeScreen(
+                    feed = feed,
+                    viewModel = viewModel,
                     onVideoClick = { video ->
-                        if (feed.mode == FeedMode.SHORTS) {
-                            isMiniPlayer = false
-                            playlistTarget = null
-                            openPlaylist = null
-                            externalShort = false
-                            shortsTarget = video
-                        } else {
-                            playlistTarget = null
-                            openPlaylist = null
-                            playerController.play(video)
-                            isMiniPlayer = false
-                        }
+                        playlistTarget = null
+                        openPlaylist = null
+                        playerController.play(video)
+                        isMiniPlayer = false
                     },
                     onChannelClick = { channelTarget = it },
-                    onDeleteDownload = viewModel::deleteDownload,
-                    onRetry = viewModel::retry
+                    onSettingsClick = { showSettings = true },
+                    onLinksClick = { showLinkTools = true },
+                    modifier = Modifier.padding(innerPadding)
                 )
+            } else {
+                // ── Resto de pestañas (Shorts, Suscripciones, Biblioteca) ─
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (feed.mode == FeedMode.LIBRARY) {
+                        TubeLibraryTabs(
+                            section = feed.librarySection,
+                            canClearHistory = feed.librarySection == LibrarySection.HISTORY &&
+                                feed.items.isNotEmpty(),
+                            onSelect = viewModel::showLibrarySection,
+                            onClearHistory = viewModel::clearHistory
+                        )
+                    }
+                    if (showSearch) {
+                        TubeSearchRow(
+                            query = searchText,
+                            onQueryChange = { searchText = it },
+                            onSearch = {
+                                selectedTab = 0
+                                showSearch = false
+                                viewModel.search(searchText)
+                            }
+                        )
+                    }
+                    TubeFeed(
+                        state = feed,
+                        onVideoClick = { video ->
+                            if (feed.mode == FeedMode.SHORTS) {
+                                isMiniPlayer = false
+                                playlistTarget = null
+                                openPlaylist = null
+                                externalShort = false
+                                shortsTarget = video
+                            } else {
+                                playlistTarget = null
+                                openPlaylist = null
+                                playerController.play(video)
+                                isMiniPlayer = false
+                            }
+                        },
+                        onChannelClick = { channelTarget = it },
+                        onDeleteDownload = viewModel::deleteDownload,
+                        onRetry = viewModel::retry
+                    )
+                }
             }
         }
 
