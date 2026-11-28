@@ -723,13 +723,9 @@ object YTMusicApi {
             return@withContext url
         }
 
-        val cached = audioUrlCache.getCached(videoId)
-        if (cached != null && cached.expiresAtEpochSec - 60 > nowSec) {
-            PlatformLog.d("NuvoxAudio", "Cache HIT para videoId=$videoId, se evita extracción")
-            return@withContext cached.url
-        }
-
-        val entry = audioUrlCache.getOrPut(videoId) {
+        val entry = audioUrlCache.getOrPut(videoId, isValid = {
+            it.expiresAtEpochSec - 60 > System.currentTimeMillis() / 1000
+        }) {
             extractAudioUrlFromNewPipe(videoId)?.let { url ->
                 val expireEpoch = extractExpireEpoch(url)
                 if (expireEpoch != null) CachedAudioUrl(url, expireEpoch) else null
