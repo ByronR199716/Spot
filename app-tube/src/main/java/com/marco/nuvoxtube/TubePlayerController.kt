@@ -11,13 +11,18 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import com.marco.nuvox.data.SubtitlePlaybackTrack
 import com.marco.nuvox.data.DownloadsStore
 import com.marco.nuvox.data.VideoPlaybackSources
@@ -88,6 +93,13 @@ class TubePlayerController internal constructor(private val context: Context) {
             /* handleAudioFocus = */ true
         )
         .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMsForStreaming(20_000, 60_000, 1_500, 3_000)
+                .setPrioritizeTimeOverSizeThresholdsForStreaming(true)
+                .build()
+        )
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -119,14 +131,16 @@ class TubePlayerController internal constructor(private val context: Context) {
             ) = size > 8
         }
 
-    private val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+    private fun httpFactory() = DefaultHttpDataSource.Factory()
         .setUserAgent(USER_AGENT)
+        .setDefaultRequestProperties(mapOf("Referer" to "https://www.youtube.com/"))
+
+    private val httpDataSourceFactory = httpFactory()
+        .setAllowCrossProtocolRedirects(true)
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
-        .setAllowCrossProtocolRedirects(true)
 
-    private val linkProbeFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(USER_AGENT)
+    private val linkProbeFactory = httpFactory()
         .setConnectTimeoutMs(4_000)
         .setReadTimeoutMs(4_000)
 
@@ -135,8 +149,16 @@ class TubePlayerController internal constructor(private val context: Context) {
      * `ProgressiveMediaSource.Factory` por sí sola ignora.
      */
     private val mediaSourceFactory = DefaultMediaSourceFactory(
-        DefaultDataSource.Factory(context.applicationContext, httpDataSourceFactory)
-    )
+        DefaultDataSource.Factory(context.applicationContext, DataSource.Factory {
+            ChunkedHttpDataSource(httpDataSourceFactory.createDataSource())
+        })
+    ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
+            // Para los demás errores de red, Media3 reintenta la carga con backoff.
+            if (loadErrorInfo.exception.isForbidden()) return C.TIME_UNSET
+            return super.getRetryDelayMsFor(loadErrorInfo)
+        }
+    })
 
     init {
         player.setPlaybackSpeed(settings.speed)
@@ -146,23 +168,26 @@ class TubePlayerController internal constructor(private val context: Context) {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) startupWatchdogJob?.cancel()
+                val resolving = playbackState == Player.STATE_IDLE && loadedSources == null && loadJob?.isActive == true
                 _state.update {
-                    it.copy(isBuffering = playbackState == Player.STATE_BUFFERING)
+                    it.copy(isBuffering = playbackState == Player.STATE_BUFFERING || resolving)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 val video = activeVideo
                 val sources = loadedSources
+                if (sources == null && loadJob?.isActive == true) return
+                val position = player.currentPosition.coerceAtLeast(0L)
+                val autoPlay = player.playWhenReady
+                val forbidden = error.isForbidden()
 
-                // 1) Si veníamos del merge (video+audio separados), se reintenta
-                // con el progresivo ya extraído, sin volver a pedirle nada a
-                // YouTube. Antes se re-extraía y, si esa segunda extracción
-                // fallaba, se mostraba "Fuente no disponible" en medio de la
-                // reproducción.
+                // Un 403 puede afectar a todas las URLs de la misma extracción.
+                // En ese caso se renuevan antes de probar el progresivo.
                 val canFallback = video != null &&
                     sources != null &&
-                    !usedProgressiveFallback &&
+                    !usedProgressiveFallback && (!forbidden || usedFreshRetry) &&
                     !_state.value.audioOnly &&
                     !currentSourceIsProgressive &&
                     sources.progressiveUrl != null
@@ -178,29 +203,28 @@ class TubePlayerController internal constructor(private val context: Context) {
                     applySources(
                         video = video,
                         sources = sources,
-                        startPositionMs = player.currentPosition.coerceAtLeast(0L),
-                        autoPlay = true,
+                        startPositionMs = position,
+                        autoPlay = autoPlay,
                         forceProgressive = true
                     )
                     return
                 }
 
-                // 2) Ya se agotó el progresivo (o no hay merge): una única
-                // re-extracción fresca por si la URL caducó.
-                if (video != null && !usedFreshRetry && _state.value.error == null) {
+                // Una extracción fresca por reproducción, conservando la pista elegida.
+                if (video != null && sources != null && !usedFreshRetry) {
                     usedFreshRetry = true
                     android.util.Log.w(
                         "NuvoxPlayer",
                         "Error de reproducción (${error.errorCodeName}); re-extrayendo fuentes"
                     )
-                    loadedSources = null
+                    if (forbidden && _state.value.audioOnly) YTMusicApi.reportAudioUrlRejected(video.id)
                     invalidateSources(video.id)
                     _state.update { it.copy(error = null, isBuffering = true, subtitlesEnabled = false) }
                     load(
                         video = video,
-                        startPositionMs = player.currentPosition.coerceAtLeast(0L),
-                        autoPlay = true,
-                        forceProgressive = true,
+                        startPositionMs = position,
+                        autoPlay = autoPlay,
+                        forceProgressive = currentSourceIsProgressive,
                         useCache = false
                     )
                     return
@@ -453,6 +477,7 @@ class TubePlayerController internal constructor(private val context: Context) {
         loadJob?.cancel()
         startupWatchdogJob?.cancel()
         if (!forceProgressive) usedProgressiveFallback = false
+        loadedSources = null
         _state.update {
             it.copy(
                 isBuffering = true,
@@ -632,10 +657,7 @@ class TubePlayerController internal constructor(private val context: Context) {
         player.prepare()
         player.playWhenReady = autoPlay
 
-        // El merge (video+audio separados) a veces se queda cargando para
-        // siempre en algunas redes. Si en 7 segundos no arrancó, se cambia al
-        // progresivo (que ya está descargado en las fuentes) sin cortar la
-        // reproducción ni volver a pedirle nada a YouTube.
+        // Sólo vigilar el arranque del merge. STATE_READY cancela este plazo.
         if (!currentSourceIsProgressive && !forceProgressive && !_state.value.audioOnly) {
             startupWatchdogJob = scope.launch {
                 delay(MERGED_START_TIMEOUT_MS)
@@ -721,3 +743,6 @@ class TubePlayerController internal constructor(private val context: Context) {
                 "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
     }
 }
+
+private fun Throwable.isForbidden(): Boolean =
+    generateSequence(this) { it.cause }.any { it is InvalidResponseCodeException && it.responseCode == 403 }
