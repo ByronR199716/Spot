@@ -7,6 +7,7 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.StringArray
 import com.sun.jna.Structure
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -37,7 +38,11 @@ internal class MpvNativeEvent(pointer: Pointer) : Structure(pointer) {
     @JvmField var data: Pointer? = null
 }
 
-internal class MpvPlayer(canvas: Canvas? = null, userAgent: String? = System.getProperty("nuvox.mpv.userAgent")) : AutoCloseable {
+internal class MpvPlayer(
+    canvas: Canvas? = null,
+    userAgent: String? = System.getProperty("nuvox.mpv.userAgent"),
+    private val pollDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : AutoCloseable {
     enum class Event { READY, FINISHED }
 
     data class Status(val positionMs: Long, val durationMs: Long, val paused: Boolean, val buffering: Boolean, val height: Int?)
@@ -68,11 +73,20 @@ internal class MpvPlayer(canvas: Canvas? = null, userAgent: String? = System.get
             option("demuxer-max-back-bytes", "16MiB")
             option("demuxer-readahead-secs", "30")
             option("cache-pause", "yes")
-            option("cache-pause-initial", "yes")
-            option("cache-pause-wait", "2")
+            option("cache-pause-initial", if (canvas == null) "yes" else "no")
+            option("cache-pause-wait", if (canvas == null) "2" else "1")
             option("hwdec", "auto-safe")
             option("video-sync", "audio")
-            if (canvas == null) option("vid", "no") else option("wid", Native.getComponentID(canvas).toString())
+            if (canvas == null) {
+                option("vid", "no")
+            } else {
+                option("vo", "gpu")
+                option("gpu-api", "d3d11")
+                option("d3d11-sync-interval", "0")
+                option("ao", "wasapi")
+                option("audio-stream-silence", "yes")
+                option("wid", Native.getComponentID(canvas).toString())
+            }
             checkResult(api.mpv_initialize(handle))
         } catch (e: Exception) {
             close()
@@ -100,7 +114,7 @@ internal class MpvPlayer(canvas: Canvas? = null, userAgent: String? = System.get
         segments: List<SponsorSegment> = emptyList(),
         sponsorBlockEnabled: Boolean = false,
         measureHeight: Boolean = false
-    ): PlaybackPoll = withContext(Dispatchers.IO) {
+    ): PlaybackPoll = withContext(pollDispatcher) {
         synchronized(this@MpvPlayer) {
             // The UI can cancel this poll while replacing or closing the stream.
             ensureActive()

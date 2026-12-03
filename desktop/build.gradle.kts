@@ -58,7 +58,7 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             packageName = "Nuvox"
             // Subir en cada versión nueva (formato X.Y.Z) para que el MSI actualice.
-            packageVersion = "1.4.5"
+            packageVersion = "1.4.6"
             description = "Nuvox para PC"
             appResourcesRootDir.set(windowsResources)
 

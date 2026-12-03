@@ -85,6 +85,8 @@ internal fun TubePlaybackView(
 ) {
     val canvas = remember { AwtCanvas().apply { background = Color.BLACK } }
     val panel = remember { JPanel(BorderLayout()).apply { add(canvas, BorderLayout.CENTER) } }
+    val mpvDispatcher = remember { Dispatchers.IO.limitedParallelism(1) }
+    val scope = rememberCoroutineScope()
     val currentStart by rememberUpdatedState(onStarted)
     val currentNext by rememberUpdatedState(next)
     val currentAutoNext by rememberUpdatedState(autoNext)
@@ -108,10 +110,18 @@ internal fun TubePlaybackView(
     }
     val activeSegments by rememberUpdatedState(segments ?: loadedSegments)
 
+    fun controlPlayer(action: MpvPlayer.() -> Unit) {
+        val engine = player ?: return
+        scope.launch(mpvDispatcher) { engine.action() }
+    }
+
     fun seek(position: Long) {
         if (!ready) return
+        val engine = player ?: return
         val target = position.coerceIn(0L, duration.coerceAtLeast(0L))
-        if (player?.seek(target) == true) playback.position = target
+        scope.launch {
+            if (withContext(mpvDispatcher) { engine.seek(target) }) playback.position = target
+        }
     }
 
     fun togglePlay() {
@@ -120,14 +130,16 @@ internal fun TubePlaybackView(
             playback.paused = false
             retry++
         } else if (ready) {
-            playback.paused = !playback.paused
-            player?.setPaused(playback.paused)
+            val paused = !playback.paused
+            playback.paused = paused
+            controlPlayer { setPaused(paused) }
         }
     }
 
     fun toggleMute() {
-        playback.mute = !playback.mute
-        player?.setMute(playback.mute)
+        val muted = !playback.mute
+        playback.mute = muted
+        controlPlayer { setMute(muted) }
     }
 
     fun toggleFull() {
@@ -167,7 +179,7 @@ internal fun TubePlaybackView(
 
     DisposableEffect(panel) {
         onDispose {
-            player?.close()
+            player?.let { engine -> CoroutineScope(mpvDispatcher).launch { engine.close() } }
             if (full) fullScreenChanged(false)
         }
     }
@@ -183,8 +195,18 @@ internal fun TubePlaybackView(
                     while (!canvas.isDisplayable) delay(25)
                     true
                 } != true) error("No se pudo abrir la superficie de video.")
-            val engine = player ?: MpvPlayer(canvas).also { player = it }
-            engine.stop()
+            val engine = player ?: run {
+                var created: MpvPlayer? = null
+                try {
+                    withContext(mpvDispatcher) {
+                        MpvPlayer(canvas, pollDispatcher = mpvDispatcher).also { created = it }
+                    }.also { player = it }
+                } catch (e: CancellationException) {
+                    withContext(NonCancellable + mpvDispatcher) { created?.close() }
+                    throw e
+                }
+            }
+            withContext(mpvDispatcher) { engine.stop() }
             val local = video.localPath?.takeUnless { video.downloadedAudioOnly == true }?.let(::File)?.takeIf { it.isFile }
             val maxHeight = playback.quality.takeIf { it != 0 } ?: 1080
             val sources = if (local == null) YTMusicApi.getVideoSources(video.id, maxHeight) else null
@@ -192,12 +214,21 @@ internal fun TubePlaybackView(
             val candidates = if (local != null) listOf(VideoPlaybackCandidate(local.absolutePath, 0))
                 else preferredVideoCandidates(sources?.candidates.orEmpty(), maxHeight)
             if (candidates.isEmpty()) error("Este episodio o video no tiene una pista de video reproducible.")
-            engine.setVolume(playback.volume)
-            engine.setSpeed(playback.speed)
-            engine.setMute(playback.mute)
+            val volume = playback.volume
+            val speed = playback.speed
+            val muted = playback.mute
+            withContext(mpvDispatcher) {
+                engine.setVolume(volume)
+                engine.setSpeed(speed)
+                engine.setMute(muted)
+            }
             for ((index, candidate) in candidates.withIndex()) {
                 try {
-                    engine.load(candidate.url, candidate.audioUrl, startMs = playback.position, paused = playback.paused)
+                    val startMs = playback.position
+                    val paused = playback.paused
+                    withContext(mpvDispatcher) {
+                        engine.load(candidate.url, candidate.audioUrl, startMs = startMs, paused = paused)
+                    }
                     val loaded = withTimeoutOrNull(12_000) {
                         while (isActive) {
                             when (engine.pollPlayback().event) {
@@ -232,11 +263,10 @@ internal fun TubePlaybackView(
                             playback.appliedHeight = it
                             measuredHeight = true
                         }
-                        playback.paused = status.paused
                         val time = status.positionMs
                         playback.position = time
                         duration = status.durationMs
-                        if (!playback.paused && time > 0 && !playback.recorded) {
+                        if (!status.paused && !status.buffering && time > 0 && !playback.recorded) {
                             playback.recorded = true
                             currentStart()
                         }
@@ -255,7 +285,8 @@ internal fun TubePlaybackView(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            player?.stop()
+            val engine = player
+            withContext(mpvDispatcher) { engine?.stop() }
             ready = false
             failed = true
             message = e.message ?: "Error de reproducción."
@@ -299,7 +330,10 @@ internal fun TubePlaybackView(
             if (next != null) TubeIcon(Icons.Filled.SkipNext, "Siguiente", showTooltip, onClick = next)
             TubeIcon(if (playback.mute) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                 if (playback.mute) "Activar sonido (M)" else "Silenciar (M)", showTooltip, onClick = ::toggleMute)
-            Slider(playback.volume, { playback.volume = it; player?.setVolume(it) },
+            Slider(playback.volume, { volume ->
+                playback.volume = volume
+                controlPlayer { setVolume(volume) }
+            },
                 Modifier.width(90.dp), valueRange = 0f..100f)
             Text("${tubeTime(playback.position)} / ${tubeTime(duration)}", style = MaterialTheme.typography.labelMedium)
             if (!video.isDownloaded || video.downloadedAudioOnly == true) {
@@ -345,13 +379,13 @@ internal fun TubePlaybackView(
             }
             "speed" -> TubeChoices(listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f), playback.speed, { "${it}×" }) {
                 playback.speed = it
-                player?.setSpeed(it)
+                controlPlayer { setSpeed(it) }
                 selector = null
             }
             "subtitles" -> Row(Modifier.horizontalScroll(rememberScrollState())) {
-                TextButton({ player?.disableSubtitles(); selector = null }) { Text("Desactivar") }
+                TextButton({ controlPlayer { disableSubtitles() }; selector = null }) { Text("Desactivar") }
                 subtitles.forEach { track ->
-                    TextButton({ player?.addSubtitles(track.url); selector = null }) { Text(track.label) }
+                    TextButton({ controlPlayer { addSubtitles(track.url) }; selector = null }) { Text(track.label) }
                 }
             }
         }
