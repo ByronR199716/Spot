@@ -3,7 +3,7 @@
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
 //   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
 // Generar .msi:  .\gradlew.bat :desktop:packageMsi   (requiere WiX Toolset 3.x)
-//   -> desktop\build\compose\binaries\main\msi\Nuvox-1.4.4.msi
+//   -> desktop\build\compose\binaries\main\msi\Nuvox-1.4.5.msi
 // Preparar los recursos nativos con desktop\prepare-windows-runtime.ps1 antes de empaquetar.
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -49,6 +49,7 @@ dependencies {
 
 compose.desktop {
     application {
+        providers.gradleProperty("desktopJavaHome").orNull?.let { javaHome = it }
         jvmArgs += listOfNotNull(System.getProperty("nuvox.mpv.userAgent")?.let { "-Dnuvox.mpv.userAgent=$it" })
         mainClass = "com.marco.nuvox.desktop.MainKt"
 
@@ -57,7 +58,7 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             packageName = "Nuvox"
             // Subir en cada versión nueva (formato X.Y.Z) para que el MSI actualice.
-            packageVersion = "1.4.4"
+            packageVersion = "1.4.5"
             description = "Nuvox para PC"
             appResourcesRootDir.set(windowsResources)
 
@@ -83,8 +84,8 @@ tasks.matching { it.name == "packageMsi" }.configureEach {
     doFirst {
         val resources = windowsResources.get().dir("windows-x64")
         check(resources.file("libmpv-2.dll").asFile.isFile &&
-            resources.file("apertium/bin/apertium-transfer.exe").asFile.isFile &&
-            resources.file("native-sources.txt").asFile.isFile
+                resources.file("apertium/bin/apertium-transfer.exe").asFile.isFile &&
+                resources.file("native-sources.txt").asFile.isFile
         ) { "Prepará los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
     }
 }

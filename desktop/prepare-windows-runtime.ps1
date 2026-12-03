@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Force -Path $cache, $resourcesRoot, $resources | O
 $engineUrl = 'https://apertium.projectjj.com/win32/nightly/apertium-all-dev.x86_64.zip'
 $pairUrl = 'https://deb.debian.org/debian/pool/main/a/apertium-eng-spa/apertium-eng-spa_0.8.1-2_all.deb'
 $licenseUrl = 'https://raw.githubusercontent.com/apertium/apertium/b0e6f61f/COPYING'
-$engineSha = '8796E899EBDEFE891EE350ED7924ADB8BA9AC0DA12DEBC575E2B39113C6F3A49'
+$engineSha = 'F236DA08514E1B474C72D11F0AA39D60E610F5160A799484B00AC95696665DA3'
 $pairSha = '4F342A77A946219B943C31E25E839E49D6CDB16B410FAB5BBB34929873D9D265'
 $licenseSha = '8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643'
 
