@@ -88,7 +88,7 @@ private val ONBOARDING_STEPS = listOf(
     OnboardingStep(
         badge = "PASO 1 DE 6 • TU ESPACIO",
         title = "Tu perfil y tus cuentas",
-        description = "Tocá tu avatar arriba a la derecha para vincular o cambiar entre varias cuentas de Google sin que se pisen, y para entrar a Descargas offline, Historial de reproducción y Donar.",
+        description = "Tocá tu avatar arriba a la derecha para vincular o cambiar entre varias cuentas de Google sin que se pisen, y para entrar a Descargas offline e Historial de reproducción.",
         highlightTip = "Podés cambiar de perfil en 1 toque cuando quieras.",
         icon = Icons.Rounded.AccountCircle,
         position = BubblePosition.TOP_RIGHT_ACCOUNT
@@ -129,7 +129,7 @@ private val ONBOARDING_STEPS = listOf(
         badge = "PASO 6 DE 6 • AJUSTES",
         title = "Todo en una lista clara",
         description = "Entrá desde tu avatar > Ajustes: apariencia y país, reproducción, ecualizador, privacidad, copia de seguridad (exportar y restaurar) y ayuda, todo ordenado en categorías simples.",
-        highlightTip = "Podés volver a ver esta guía desde Ajustes > Ayuda, Donar y Acerca de.",
+        highlightTip = "Podés volver a ver esta guía desde Ajustes > Ayuda y Acerca de.",
         icon = Icons.Rounded.Settings,
         position = BubblePosition.TOP_RIGHT_ACCOUNT
     )

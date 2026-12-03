@@ -28,3 +28,11 @@ refactor_nuvox.py
 app/release/
 *.msi
 *.exe
+
+desktop/native/
+app-tube/release/
+app/release/
+
+desktop/native/
+app-tube/release/
+app/release/

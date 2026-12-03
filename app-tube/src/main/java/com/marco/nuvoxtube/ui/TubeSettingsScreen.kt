@@ -53,10 +53,9 @@ internal fun TubeSettingsScreen(
     var downloadMode by remember { mutableStateOf(settings.downloadMode) }
     var wifiOnly by remember { mutableStateOf(settings.wifiOnlyDownloads) }
     var pauseHistory by remember { mutableStateOf(settings.pauseHistory) }
+    var sponsorBlockEnabled by remember { mutableStateOf(settings.sponsorBlockEnabled) }
     var confirmClearHistory by remember { mutableStateOf(false) }
 
-    var showIconAppearance by remember { mutableStateOf(false) }
-    if (showIconAppearance) TubeIconAppearanceDialog { showIconAppearance = false }
     var selector by remember { mutableStateOf<String?>(null) }
     val dismiss = { selector = null }
     Surface(Modifier.fillMaxSize(), color = Color(0xFF101010), contentColor = Color.White) {
@@ -78,6 +77,11 @@ internal fun TubeSettingsScreen(
                 TubeRow("Velocidad", Icons.Rounded.Speed, "${playerState.playbackSpeed}×") { selector = "speed" }
                 TubeRow("Solo audio", Icons.Rounded.Headphones, "Reproducir sin imagen",
                     trailing = { Switch(playerState.audioOnly, null) }) { onAudioOnly(!playerState.audioOnly) }
+                TubeRow("SponsorBlock", Icons.Rounded.Security, "Omitir segmentos automáticamente",
+                    trailing = { Switch(sponsorBlockEnabled, null) }) {
+                    sponsorBlockEnabled = !sponsorBlockEnabled
+                    settings.sponsorBlockEnabled = sponsorBlockEnabled
+                }
                 Section("Descargas")
                 TubeRow("Formato predeterminado", Icons.Rounded.Movie, downloadMode.label) { selector = "format" }
                 TubeRow("Solo en redes sin límite", Icons.Rounded.Wifi, "Esperar una conexión no medida",
@@ -93,8 +97,6 @@ internal fun TubeSettingsScreen(
                     settings.pauseHistory = pauseHistory
                 }
                 TubeRow("Borrar historial", Icons.Rounded.Delete, "Eliminar el historial de este dispositivo") { confirmClearHistory = true }
-                Section("Apariencia")
-                TubeRow("Ícono de la app", Icons.Rounded.Palette, LauncherIcon.current(context).label) { showIconAppearance = true }
                 Section("Acerca de")
                 val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
                 TubeRow("Nuvox Tube", Icons.Rounded.Info, "Versión $version", enabled = false) {}

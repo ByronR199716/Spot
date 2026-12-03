@@ -23,6 +23,7 @@ import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.OkHttpDownloaderImpl
 import com.marco.nuvox.data.SharedSongSearch
 import com.marco.nuvox.data.SpotifyLinkResolver
+import com.marco.nuvox.data.SpotifyPlaylistImporter
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvox.data.catalogLanguage
 import com.marco.nuvox.data.parseSharedSong
@@ -62,7 +63,9 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.dataString
             else -> return
         }?.take(8192)?.toString()
-        if (SpotifyLinkResolver.looksLikeSpotifyTrack(text)) {
+        if (SpotifyPlaylistImporter.extractPlaylistId(text) != null ||
+            SpotifyPlaylistImporter.isShortLink(text) || SpotifyLinkResolver.looksLikeSpotifyTrack(text)
+        ) {
             sharedSong = null
             incomingShortcut = null
             incomingLink = text
@@ -79,10 +82,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Link de Spotify detectado en el portapapeles: se le pregunta al usuario si lo quiere reproducir.
+    // Ofrece abrir el enlace de Spotify detectado en el portapapeles.
     private var clipboardPrompt by mutableStateOf<String?>(null)
 
-    private fun clipKey(text: String): String = SpotifyLinkResolver.extractTrackId(text) ?: text
+    private fun clipKey(text: String): String =
+        SpotifyPlaylistImporter.extractPlaylistId(text) ?: SpotifyLinkResolver.extractTrackId(text) ?: text
 
     private fun markClipPrompted(text: String) {
         getSharedPreferences("nuvox_clip", Context.MODE_PRIVATE)
@@ -110,7 +114,9 @@ class MainActivity : ComponentActivity() {
         if (!text.startsWith("http", ignoreCase = true) &&
             !text.startsWith("spotify:", ignoreCase = true)
         ) return
-        if (!SpotifyLinkResolver.looksLikeSpotifyTrack(text)) return
+        if (SpotifyPlaylistImporter.extractPlaylistId(text) == null &&
+            !SpotifyPlaylistImporter.isShortLink(text) && !SpotifyLinkResolver.looksLikeSpotifyTrack(text)
+        ) return
         val last = getSharedPreferences("nuvox_clip", Context.MODE_PRIVATE).getString("last_prompted", null)
         if (last == clipKey(text)) return
         clipboardPrompt = text
@@ -202,6 +208,18 @@ class MainActivity : ComponentActivity() {
                         )
 
                         clipboardPrompt?.let { link ->
+                            val isPlaylist = SpotifyPlaylistImporter.extractPlaylistId(link) != null
+                            val isShortLink = SpotifyPlaylistImporter.isShortLink(link)
+                            val action = when {
+                                isPlaylist -> "Importar"
+                                isShortLink -> "Abrir"
+                                else -> "Reproducir"
+                            }
+                            val prompt = when {
+                                isPlaylist -> "¿Querés importar esta playlist en Nuvox?"
+                                isShortLink -> "¿Querés abrir este enlace en Nuvox?"
+                                else -> "¿Querés reproducir esa canción en Nuvox?"
+                            }
                             AlertDialog(
                                 onDismissRequest = {
                                     markClipPrompted(link)
@@ -209,13 +227,13 @@ class MainActivity : ComponentActivity() {
                                 },
                                 containerColor = Color(0xFF1A1A1A),
                                 title = { Text("Link de Spotify copiado", color = Color.White) },
-                                text = { Text("¿Querés reproducir esa canción en Nuvox?", color = Color(0xFFB3B3B3)) },
+                                text = { Text(prompt, color = Color(0xFFB3B3B3)) },
                                 confirmButton = {
                                     TextButton(onClick = {
                                         markClipPrompted(link)
                                         clipboardPrompt = null
                                         incomingLink = link
-                                    }) { Text("Reproducir", color = Color(0xFF1ED760)) }
+                                    }) { Text(action, color = Color(0xFF1ED760)) }
                                 },
                                 dismissButton = {
                                     TextButton(onClick = {

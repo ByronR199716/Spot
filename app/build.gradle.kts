@@ -51,6 +51,7 @@ val hasReleaseSigning: Boolean = releaseKeystorePath != null &&
 
 android {
     sourceSets.getByName("main").kotlin.directories.add("../android-shared/src/main/kotlin")
+    sourceSets.getByName("main").kotlin.directories.add("../shared-ui/src/main/kotlin")
 
     namespace = "com.marco.nuvox"
     compileSdk {

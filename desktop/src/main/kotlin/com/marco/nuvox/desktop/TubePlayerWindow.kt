@@ -1,167 +1,402 @@
 package com.marco.nuvox.desktop
 
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Comment
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.rememberDialogState
+import com.marco.nuvox.data.SponsorSegment
+import com.marco.nuvox.data.SubtitlePlaybackTrack
+import com.marco.nuvox.data.VideoPlaybackCandidate
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvoxtube.*
 import kotlinx.coroutines.*
-import uk.co.caprica.vlcj.media.MediaSlaveType
-import uk.co.caprica.vlcj.player.base.State
-import uk.co.caprica.vlcj.player.component.EmbeddedMediaPlayerComponent
+import java.awt.BorderLayout
+import java.awt.Canvas as AwtCanvas
+import java.awt.Color
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
 import java.io.File
+import java.awt.Window
+import java.awt.event.KeyEvent
+import javax.swing.JPanel
+
+internal class TubePlayback {
+    var position by mutableLongStateOf(0L)
+    var paused by mutableStateOf(false)
+    var quality by mutableIntStateOf(0)
+    var appliedHeight by mutableIntStateOf(0)
+    var speed by mutableFloatStateOf(1f)
+    var volume by mutableFloatStateOf(80f)
+    var mute by mutableStateOf(false)
+    var recorded = false
+}
 
 @Composable
-internal fun TubePlayerWindow(video: TubeVideo, previous: (() -> Unit)?, next: (() -> Unit)?, autoNext: Boolean,
-                              onClose: () -> Unit, onStarted: () -> Unit) {
-    val dialogState = rememberDialogState(width = 940.dp, height = 680.dp)
-    var mini by remember { mutableStateOf(false) }
-    DialogWindow(onCloseRequest = onClose, title = video.title,
-        state = dialogState, alwaysOnTop = mini) {
-        val surface = remember {
-            try { EmbeddedMediaPlayerComponent("--quiet") }
-            catch (e: Exception) { com.marco.nuvox.util.PlatformLog.w("TubeDesktop", "No se pudo iniciar VLC", e); null }
-            catch (e: LinkageError) { com.marco.nuvox.util.PlatformLog.w("TubeDesktop", "No se pudo cargar la biblioteca de VLC", e); null }
-        }
-        if (surface == null) {
-            Surface(Modifier.fillMaxSize()) { Box(contentAlignment = Alignment.Center) { Text("Instalá VLC de 64 bits y volvé a abrir Nuvox para reproducir videos.") } }
-            return@DialogWindow
-        }
-        val player = surface.mediaPlayer()
-        val started by rememberUpdatedState(onStarted)
-        val advance by rememberUpdatedState(next)
-        var message by remember { mutableStateOf("Cargando video…") }
-        var position by remember { mutableFloatStateOf(0f) }
-        var duration by remember { mutableLongStateOf(0) }
-        var running by remember { mutableStateOf(false) }
-        var retry by remember { mutableIntStateOf(0) }
-        var failed by remember { mutableStateOf(false) }
-        var showComments by remember { mutableStateOf(false) }
-        var full by remember { mutableStateOf(false) }
-        var quality by remember { mutableIntStateOf(0) }
-        var qualityMenu by remember { mutableStateOf(false) }
-        var resumeAt by remember { mutableLongStateOf(0) }
-        var recorded by remember { mutableStateOf(false) }
-        var volume by remember { mutableFloatStateOf(80f) }
-        var subtitles by remember { mutableStateOf(emptyList<com.marco.nuvox.data.SubtitlePlaybackTrack>()) }
-        var subtitleMenu by remember { mutableStateOf(false) }
-        DisposableEffect(surface) { onDispose { surface.release() } }
-        LaunchedEffect(retry, quality) {
-            try {
-                message = "Cargando video…"
-                failed = false
-                val local = video.localPath?.let(::File)?.takeIf { it.isFile }
-                val sources = if (local == null) YTMusicApi.getVideoSources(video.id, if (quality == 0) 1080 else quality) else null
-                subtitles = sources?.subtitles.orEmpty()
-                val separate = sources?.videoOnlyUrl != null && sources.audioUrl != null &&
-                    (quality != 0 || sources.progressiveUrl == null)
-                val url = local?.absolutePath ?: (if (separate) sources?.videoOnlyUrl else sources?.progressiveUrl)
-                    ?: error("No se encontró una pista de video.")
-                val options = mutableListOf(":http-referrer=https://www.youtube.com/", ":network-caching=1500")
-                if (local == null && separate) {
-                    options.add(":input-slave=" + (sources?.audioUrl ?: error("Falta la pista de audio.")))
-                }
-                // VLC necesita el peer nativo del Canvas, que SwingPanel crea después de componer el diálogo.
-                if (withTimeoutOrNull(10_000) {
-                        while (!surface.videoSurfaceComponent().isDisplayable) delay(25)
-                        true
-                    } != true) error("No se pudo abrir la superficie de video.")
-                if (!player.media().play(url, *options.toTypedArray())) error("VLC no pudo abrir el video.")
-                player.audio().setVolume(volume.toInt())
-                while (isActive) {
-                    val status = player.status()
-                    running = status.isPlaying
-                    if (running && resumeAt > 0 && status.isSeekable) {
-                        player.controls().setTime(resumeAt)
-                        resumeAt = 0
-                    }
-                    if (running && !recorded) { recorded = true; started() }
-                    if (running) message = ""
-                    if (status.state() == State.ERROR) error("VLC no pudo reproducir el video.")
-                    if (status.state() == State.ENDED) {
-                        running = false
-                        message = "Reproducción finalizada"
-                        if (autoNext) advance?.invoke()
-                        break
-                    }
-                    position = status.position().coerceIn(0f, 1f)
-                    duration = status.length()
-                    delay(400)
-                }
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                com.marco.nuvox.util.PlatformLog.w("TubeDesktop", "Falló la reproducción", e)
-                message = e.message ?: "Error de reproducción"
-                failed = true
-            }
-        }
+internal fun TubePlayerWindow(
+    video: TubeVideo, previous: (() -> Unit)?, next: (() -> Unit)?, autoNext: Boolean,
+    onClose: () -> Unit, onStarted: () -> Unit,
+    playback: TubePlayback = remember(video.id) { TubePlayback() },
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    DialogWindow(onCloseRequest = onClose, title = video.title, alwaysOnTop = true,
+        state = rememberDialogState(width = 860.dp, height = 640.dp)) {
         Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(12.dp)) {
-                Row(Modifier.weight(1f)) {
-                    SwingPanel(factory = { surface }, modifier = Modifier.fillMaxHeight().weight(1f))
-                    if (showComments && !mini) CommentsPanel(video.id, Modifier.fillMaxHeight().width(270.dp).padding(start = 12.dp))
-                }
-                if (message.isNotBlank()) Text(message)
-                Slider(value = position, onValueChange = { player.controls().setPosition(it); position = it }, enabled = duration > 0)
-                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    if (!mini && previous != null) TextButton(previous) { Text("Anterior") }
-                    TextButton(onClick = {
-                        if (failed || player.status().state() == State.ENDED) retry++ else player.controls().pause()
-                    }) { Text(if (failed) "Reintentar" else if (running) "Pausar" else "Reproducir") }
-                    if (!mini && next != null) TextButton(next) { Text("Siguiente") }
-                    TextButton(onClick = {
-                        mini = !mini
-                        dialogState.size = if (mini) androidx.compose.ui.unit.DpSize(460.dp, 310.dp) else androidx.compose.ui.unit.DpSize(940.dp, 680.dp)
-                    }, enabled = !full) { Text(if (mini) "Ampliar" else "Mini") }
-                    if (!mini) {
-                    Text("Volumen")
-                    Slider(volume, { volume = it; player.audio().setVolume(it.toInt()) }, Modifier.width(100.dp), valueRange = 0f..100f)
-                    if (!video.id.startsWith("local:")) TextButton(onClick = { showComments = !showComments }) { Text("Comentarios") }
-                    if (!video.isDownloaded) Box {
-                        TextButton(onClick = { qualityMenu = true }) { Text(if (quality == 0) "Auto" else "${quality}p") }
-                        DropdownMenu(qualityMenu, { qualityMenu = false }) {
-                            listOf(0, 360, 720, 1080).forEach { height ->
-                                DropdownMenuItem({ Text(if (height == 0) "Automática" else "Hasta ${height}p") }, {
-                                    qualityMenu = false
-                                    if (height != quality) {
-                                        resumeAt = player.status().time().coerceAtLeast(0)
-                                        player.controls().stop()
-                                        quality = height
-                                    }
-                                })
-                            }
-                        }
-                    }
-                    if (subtitles.isNotEmpty()) Box {
-                        TextButton(onClick = { subtitleMenu = true }) { Text("Subtítulos") }
-                        DropdownMenu(subtitleMenu, { subtitleMenu = false }) {
-                            DropdownMenuItem({ Text("Desactivar") }, { player.subpictures().setTrack(-1); subtitleMenu = false })
-                            subtitles.forEach { track -> DropdownMenuItem({ Text(track.label) }, {
-                                player.media().addSlave(MediaSlaveType.SUBTITLE, track.url, true); subtitleMenu = false
-                            }) }
-                        }
-                    }
-                    TextButton(onClick = {
-                        full = !full
-                        window.graphicsConfiguration.device.fullScreenWindow = if (full) window else null
-                    }) { Text(if (full) "Salir de pantalla completa" else "Pantalla completa") }
-                    }
-                }
-            }
+            TubePlaybackView(video, playback, previous, next, autoNext, onStarted, window,
+                modifier = Modifier.fillMaxSize().padding(12.dp),
+                onSeparate = onClose, separateLabel = "Volver a la pestaña", actions = actions)
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TubePlaybackView(
+    video: TubeVideo,
+    playback: TubePlayback,
+    previous: (() -> Unit)?,
+    next: (() -> Unit)?,
+    autoNext: Boolean,
+    onStarted: () -> Unit,
+    owner: Window,
+    modifier: Modifier = Modifier,
+    segments: List<SponsorSegment>? = null,
+    onSeparate: () -> Unit,
+    separateLabel: String = "Mini / Ventana aparte",
+    onFullScreen: (Boolean) -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    val canvas = remember { AwtCanvas().apply { background = Color.BLACK } }
+    val panel = remember { JPanel(BorderLayout()).apply { add(canvas, BorderLayout.CENTER) } }
+    val currentStart by rememberUpdatedState(onStarted)
+    val currentNext by rememberUpdatedState(next)
+    val currentAutoNext by rememberUpdatedState(autoNext)
+    val fullScreenChanged by rememberUpdatedState(onFullScreen)
+    var player by remember { mutableStateOf<MpvPlayer?>(null) }
+    var ready by remember { mutableStateOf(false) }
+    var ended by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var message by remember { mutableStateOf("Cargando video…") }
+    var selector by remember { mutableStateOf<String?>(null) }
+    var tooltip by remember { mutableStateOf("") }
+    val showTooltip: (String) -> Unit = { tooltip = it }
+    var subtitles by remember { mutableStateOf(emptyList<SubtitlePlaybackTrack>()) }
+    var showComments by remember { mutableStateOf(false) }
+    var full by remember { mutableStateOf(false) }
+    var loadedSegments by remember(video.id) { mutableStateOf(emptyList<SponsorSegment>()) }
+    LaunchedEffect(video.id, segments == null) {
+        if (segments == null) loadedSegments = DesktopSponsorBlock.segments(video.id)
+    }
+    val activeSegments by rememberUpdatedState(segments ?: loadedSegments)
+
+    fun seek(position: Long) {
+        if (!ready) return
+        val target = position.coerceIn(0L, duration.coerceAtLeast(0L))
+        if (player?.seek(target) == true) playback.position = target
+    }
+
+    fun togglePlay() {
+        if (failed || ended) {
+            if (ended) playback.position = 0L
+            playback.paused = false
+            retry++
+        } else if (ready) {
+            playback.paused = !playback.paused
+            player?.setPaused(playback.paused)
+        }
+    }
+
+    fun toggleMute() {
+        playback.mute = !playback.mute
+        player?.setMute(playback.mute)
+    }
+
+    fun toggleFull() {
+        full = !full
+        fullScreenChanged(full)
+    }
+
+    val keyboardAction by rememberUpdatedState<(KeyEvent) -> Boolean>({ event ->
+        when (event.keyCode) {
+            KeyEvent.VK_SPACE -> { togglePlay(); true }
+            KeyEvent.VK_LEFT -> { seek(playback.position - 5_000); true }
+            KeyEvent.VK_RIGHT -> { seek(playback.position + 5_000); true }
+            KeyEvent.VK_M -> { toggleMute(); true }
+            KeyEvent.VK_F -> { toggleFull(); true }
+            KeyEvent.VK_ESCAPE -> if (full) { toggleFull(); true } else false
+            else -> false
+        }
+    })
+    DisposableEffect(owner) {
+        val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        val dispatcher = KeyEventDispatcher { event ->
+            event.id == KeyEvent.KEY_PRESSED && keyboard.activeWindow == owner &&
+                !event.isControlDown && !event.isAltDown && !event.isMetaDown && keyboardAction(event)
+        }
+        keyboard.addKeyEventDispatcher(dispatcher)
+        onDispose { keyboard.removeKeyEventDispatcher(dispatcher) }
+    }
+    LaunchedEffect(full, owner) {
+        if (full) {
+            val device = owner.graphicsConfiguration.device
+            val previousWindow = device.fullScreenWindow
+            device.fullScreenWindow = owner
+            try { awaitCancellation() }
+            finally { if (device.fullScreenWindow === owner) device.fullScreenWindow = previousWindow }
+        }
+    }
+
+    DisposableEffect(panel) {
+        onDispose {
+            player?.close()
+            if (full) fullScreenChanged(false)
+        }
+    }
+    LaunchedEffect(retry, playback.quality) {
+        try {
+            message = "Cargando video…"
+            ready = false
+            failed = false
+            ended = false
+            selector = null
+            playback.appliedHeight = 0
+            if (withTimeoutOrNull(10_000) {
+                    while (!canvas.isDisplayable) delay(25)
+                    true
+                } != true) error("No se pudo abrir la superficie de video.")
+            val engine = player ?: MpvPlayer(canvas).also { player = it }
+            engine.stop()
+            val local = video.localPath?.takeUnless { video.downloadedAudioOnly == true }?.let(::File)?.takeIf { it.isFile }
+            val maxHeight = playback.quality.takeIf { it != 0 } ?: 1080
+            val sources = if (local == null) YTMusicApi.getVideoSources(video.id, maxHeight) else null
+            subtitles = sources?.subtitles.orEmpty()
+            val candidates = if (local != null) listOf(VideoPlaybackCandidate(local.absolutePath, 0))
+                else preferredVideoCandidates(sources?.candidates.orEmpty(), maxHeight)
+            if (candidates.isEmpty()) error("Este episodio o video no tiene una pista de video reproducible.")
+            engine.setVolume(playback.volume)
+            engine.setSpeed(playback.speed)
+            engine.setMute(playback.mute)
+            for ((index, candidate) in candidates.withIndex()) {
+                try {
+                    engine.load(candidate.url, candidate.audioUrl, startMs = playback.position, paused = playback.paused)
+                    val loaded = withTimeoutOrNull(12_000) {
+                        while (isActive) {
+                            when (engine.pollPlayback().event) {
+                                MpvPlayer.Event.READY -> return@withTimeoutOrNull true
+                                MpvPlayer.Event.FINISHED -> return@withTimeoutOrNull false
+                                null -> delay(MPV_POLL_INTERVAL_MS)
+                            }
+                        }
+                        false
+                    }
+                    check(loaded == true) { "La pista de video no pudo iniciarse." }
+                    ready = true
+                    message = ""
+                    playback.appliedHeight = candidate.height.coerceAtLeast(0)
+                    var measuredHeight = false
+                    while (isActive) {
+                        val poll = engine.pollPlayback(
+                            ready = true,
+                            segments = activeSegments,
+                            sponsorBlockEnabled = DesktopSponsorBlock.enabled,
+                            measureHeight = !measuredHeight
+                        )
+                        if (poll.event == MpvPlayer.Event.FINISHED) {
+                            ready = false
+                            ended = true
+                            message = "Reproducción finalizada"
+                            if (currentAutoNext) currentNext?.invoke()
+                            return@LaunchedEffect
+                        }
+                        val status = poll.status ?: break
+                        status.height?.let {
+                            playback.appliedHeight = it
+                            measuredHeight = true
+                        }
+                        playback.paused = status.paused
+                        val time = status.positionMs
+                        playback.position = time
+                        duration = status.durationMs
+                        if (!playback.paused && time > 0 && !playback.recorded) {
+                            playback.recorded = true
+                            currentStart()
+                        }
+                        delay(MPV_POLL_INTERVAL_MS)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (index == candidates.lastIndex) throw e
+                    ready = false
+                    message = "Probando otra pista de video…"
+                    playback.appliedHeight = 0
+                    com.marco.nuvox.util.PlatformLog.w("TubeDesktop", "Falló la pista de ${candidate.height}p", e)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            player?.stop()
+            ready = false
+            failed = true
+            message = e.message ?: "Error de reproducción."
+            com.marco.nuvox.util.PlatformLog.w("TubeDesktop", "Falló la reproducción", e)
+        }
+    }
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            SwingPanel(factory = { panel }, modifier = Modifier.weight(1f).fillMaxHeight(), background = androidx.compose.ui.graphics.Color.Black)
+            if (showComments && !full) {
+                CommentsPanel(video.id, Modifier.width(240.dp).fillMaxHeight().padding(start = 12.dp))
+            }
+        }
+        if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodyMedium)
+        val markerColor = if (DesktopSponsorBlock.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
+        val progress = if (duration > 0) (playback.position.toFloat() / duration).coerceIn(0f, 1f) else 0f
+        Slider(progress, { seek((it * duration).toLong()) }, enabled = ready && duration > 0,
+            track = { state ->
+                Box(contentAlignment = Alignment.Center) {
+                    SliderDefaults.Track(sliderState = state, enabled = ready && duration > 0)
+                    if (duration > 0 && activeSegments.isNotEmpty()) {
+                        Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                            activeSegments.forEach { segment ->
+                                val start = (segment.startMs.toFloat() / duration).coerceIn(0f, 1f) * size.width
+                                val end = (segment.endMs.toFloat() / duration).coerceIn(0f, 1f) * size.width
+                                if (end > start) drawRect(markerColor, Offset(start, 0f), Size((end - start).coerceAtLeast(1.dp.toPx()), size.height))
+                            }
+                        }
+                    }
+                }
+            })
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            if (previous != null) TubeIcon(Icons.Filled.SkipPrevious, "Anterior", showTooltip, onClick = previous)
+            val playing = ready && !playback.paused
+            TubeIcon(
+                if (failed) Icons.Filled.Refresh else if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (failed) "Reintentar" else if (playing) "Pausar (Espacio)" else "Reproducir (Espacio)",
+                showTooltip, ready || failed || ended, ::togglePlay
+            )
+            if (next != null) TubeIcon(Icons.Filled.SkipNext, "Siguiente", showTooltip, onClick = next)
+            TubeIcon(if (playback.mute) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                if (playback.mute) "Activar sonido (M)" else "Silenciar (M)", showTooltip, onClick = ::toggleMute)
+            Slider(playback.volume, { playback.volume = it; player?.setVolume(it) },
+                Modifier.width(90.dp), valueRange = 0f..100f)
+            Text("${tubeTime(playback.position)} / ${tubeTime(duration)}", style = MaterialTheme.typography.labelMedium)
+            if (!video.isDownloaded || video.downloadedAudioOnly == true) {
+                val applied = playback.appliedHeight.takeIf { it > 0 }?.let { "${it}p" }
+                val requested = playback.quality.takeIf { it > 0 }?.let { "${it}p" } ?: "Auto"
+                TextButton({ selector = if (selector == "quality") null else "quality" }) {
+                    Icon(Icons.Filled.HighQuality, "Calidad")
+                    Spacer(Modifier.width(4.dp))
+                    Text(applied ?: requested)
+                }
+            }
+            TubeIcon(Icons.Filled.Speed, "Velocidad · ${playback.speed}×", showTooltip,
+                onClick = { selector = if (selector == "speed") null else "speed" })
+            if (subtitles.isNotEmpty()) TubeIcon(Icons.Filled.ClosedCaption, "Subtítulos", showTooltip, ready,
+                onClick = { selector = if (selector == "subtitles") null else "subtitles" })
+            if (!video.id.startsWith("local:")) {
+                TubeIcon(Icons.Filled.SkipNext,
+                    if (DesktopSponsorBlock.enabled) "Desactivar SponsorBlock" else "Activar SponsorBlock",
+                    showTooltip, selected = DesktopSponsorBlock.enabled, onClick = {
+                        try {
+                            DesktopSponsorBlock.updateEnabled(!DesktopSponsorBlock.enabled)
+                        } catch (_: java.io.IOException) {
+                            message = "No se pudo guardar el ajuste de SponsorBlock."
+                        }
+                    })
+                if (!full) TubeIcon(Icons.AutoMirrored.Filled.Comment, "Comentarios", showTooltip,
+                    selected = showComments, onClick = { showComments = !showComments })
+            }
+            TubeIcon(if (full) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                if (full) "Salir de pantalla completa (F)" else "Pantalla completa (F)", showTooltip, onClick = ::toggleFull)
+            if (!full) TubeIcon(Icons.Filled.PictureInPictureAlt, separateLabel, showTooltip, onClick = onSeparate)
+        }
+        when (selector) {
+            "quality" -> Column {
+                if (playback.appliedHeight > 0) {
+                    Text("Resolución actual · ${playback.appliedHeight}p", style = MaterialTheme.typography.labelSmall)
+                }
+                TubeChoices(listOf(0, 360, 480, 720, 1080), playback.quality,
+                    { if (it == 0) "Auto" else "${it}p" }) {
+                    playback.quality = it
+                    selector = null
+                }
+            }
+            "speed" -> TubeChoices(listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f), playback.speed, { "${it}×" }) {
+                playback.speed = it
+                player?.setSpeed(it)
+                selector = null
+            }
+            "subtitles" -> Row(Modifier.horizontalScroll(rememberScrollState())) {
+                TextButton({ player?.disableSubtitles(); selector = null }) { Text("Desactivar") }
+                subtitles.forEach { track ->
+                    TextButton({ player?.addSubtitles(track.url); selector = null }) { Text(track.label) }
+                }
+            }
+        }
+        if (!full) {
+            Text(video.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(video.metaLine, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                actions()
+            }
+        }
+        Text(tooltip, Modifier.height(18.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun TubeIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+    tooltip: (String) -> Unit, enabled: Boolean = true, onClick: () -> Unit, selected: Boolean = false
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val currentTooltip by rememberUpdatedState(tooltip)
+    DisposableEffect(hovered, label) {
+        if (hovered) currentTooltip(label)
+        onDispose { if (hovered) currentTooltip("") }
+    }
+    IconButton(onClick, Modifier.hoverable(interaction), enabled = enabled) {
+        Icon(icon, label, tint = if (selected) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+    }
+}
+
+@Composable
+private fun <T> TubeChoices(options: List<T>, selected: T, label: (T) -> String, select: (T) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { value -> FilterChip(value == selected, { select(value) }, label = { Text(label(value)) }) }
+    }
+}
+
+private fun tubeTime(ms: Long): String {
+    val seconds = ms / 1_000
+    val hours = seconds / 3_600
+    val minutes = (seconds / 60) % 60
+    val rest = (seconds % 60).toString().padStart(2, '0')
+    return if (hours > 0) "$hours:${minutes.toString().padStart(2, '0')}:$rest" else "$minutes:$rest"
+}
 @Composable
 private fun CommentsPanel(id: String, modifier: Modifier) {
     var comments by remember(id) { mutableStateOf(emptyList<TubeComment>()) }

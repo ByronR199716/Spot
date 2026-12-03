@@ -112,8 +112,8 @@ private enum class SettingsCategory(
         icon = Icons.Rounded.Security
     ),
     HELP_ABOUT(
-        title = "Ayuda, Donar y Acerca de",
-        subtitle = "Preguntas frecuentes, guía interactiva, apoyar a Nuvox y versión",
+        title = "Ayuda y Acerca de",
+        subtitle = "Preguntas frecuentes, guía interactiva y versión",
         icon = Icons.Rounded.Info
     )
 }
@@ -277,8 +277,7 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onLoginClick: () -> Unit,
     onClearPlaybackHistory: (() -> Unit)? = null,
-    onSleepTimerClick: (() -> Unit)? = null,
-    onConnectClick: (() -> Unit)? = null
+    onSleepTimerClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -307,7 +306,6 @@ fun SettingsScreen(
     var editingAccount by remember { mutableStateOf<GoogleAccountProfile?>(null) }
     var accountToDelete by remember { mutableStateOf<GoogleAccountProfile?>(null) }
 
-    var showDonateSheet by remember { mutableStateOf(false) }
     var showFaqSheet by remember { mutableStateOf(false) }
     var showAboutSheet by remember { mutableStateOf(false) }
 
@@ -519,17 +517,6 @@ fun SettingsScreen(
 
                     Spacer(Modifier.height(4.dp))
 
-                    if (onConnectClick != null) {
-                        SettingsGroupCard {
-                            SettingsRow(
-                                icon = Icons.Rounded.Settings,
-                                title = "Nuvox Connect",
-                                subtitle = "Vinculá Nuvox Desktop en la misma red Wi-Fi",
-                                accent = accent,
-                                onClick = onConnectClick
-                            )
-                        }
-                    }
                     SettingsCategory.entries.forEach { item ->
                         SettingsCategoryTitleCard(
                             category = item,
@@ -568,9 +555,6 @@ fun SettingsScreen(
                 ) {
                     when (category) {
                         SettingsCategory.GENERAL_APPEARANCE -> {
-                            SettingsSectionTitle("Ícono de la app")
-                            SettingsGroupCard { LauncherIconSelector(accent) }
-
                             SettingsSectionTitle("Diseño del Reproductor")
                             SettingsGroupCard {
                                 PlayerStyleVisualSelector(
@@ -1059,15 +1043,6 @@ fun SettingsScreen(
                         SettingsCategory.HELP_ABOUT -> {
                             SettingsGroupCard {
                                 SettingsRow(
-                                    icon = Icons.Rounded.VolunteerActivism,
-                                    title = "Donar / Apoyar a Nuvox",
-                                    subtitle = "Alias de Mercado Pago, Cafecito y PayPal",
-                                    highlightIcon = true,
-                                    accent = accent,
-                                    onClick = { showDonateSheet = true }
-                                )
-                                SettingsDivider()
-                                SettingsRow(
                                     icon = Icons.Rounded.AutoAwesome,
                                     title = "Repetir guía interactiva (Pop-ups)",
                                     subtitle = "Vuelve a mostrar el recorrido de bienvenida paso a paso",
@@ -1243,10 +1218,6 @@ fun SettingsScreen(
         LyricsModelsDialog(onDismiss = { showLyricsModels = false })
     }
 
-    if (showDonateSheet) {
-        NuvoxDonateBottomSheet(onDismiss = { showDonateSheet = false })
-    }
-
     if (showFaqSheet) {
         NuvoxFaqBottomSheet(
             onStartInteractiveTour = {
@@ -1259,13 +1230,7 @@ fun SettingsScreen(
     }
 
     if (showAboutSheet) {
-        NuvoxAboutBottomSheet(
-            onOpenDonate = {
-                showAboutSheet = false
-                showDonateSheet = true
-            },
-            onDismiss = { showAboutSheet = false }
-        )
+        NuvoxAboutBottomSheet(onDismiss = { showAboutSheet = false })
     }
 }
 

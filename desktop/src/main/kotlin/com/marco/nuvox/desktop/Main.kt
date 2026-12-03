@@ -19,6 +19,8 @@ import com.marco.nuvox.player.SimilarSongsEngine
 import com.marco.nuvox.data.PlayStatsStore
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -98,6 +100,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
+import com.marco.nuvox.data.SpotifyPlaylistImporter
+import com.marco.nuvox.ui.SpotifyPlaylistImportDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -114,6 +118,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -201,12 +207,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -218,9 +226,6 @@ import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import androidx.compose.material.icons.filled.Settings
-import uk.co.caprica.vlcj.factory.MediaPlayerFactory
-import uk.co.caprica.vlcj.player.base.MediaPlayer
-import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -234,11 +239,8 @@ private val ErrorRed = Color(0xFFFF6B6B)
 // Texto principal: blanco. Se fija como color por defecto de TODA la app (ver NuvoxTheme).
 private val TextMain = Color.White
 
-private const val NO_VLC =
-    "No se encontró VLC. Instalalo con: winget install VideoLAN.VLC y reabrí Nuvox."
-
 // Carpeta de datos de Nuvox en la PC (%APPDATA%\Nuvox\datastore).
-private val dataDir: File by lazy {
+internal val dataDir: File by lazy {
     val appData = System.getenv("APPDATA") ?: System.getProperty("user.home")
     File(appData, "Nuvox/datastore").apply { mkdirs() }
 }
@@ -348,9 +350,16 @@ private data class Song(
     val durationText: String? = null
 )
 
-private fun com.marco.nuvoxtube.TubeVideo.asDesktopSong() = Song(
+private fun com.marco.nuvoxtube.TubeVideo.asDesktopSong(podcast: Boolean = false) = Song(
     id, title, channel, thumbnail, durationSeconds,
-    toFav = { FavoriteSong(id, title, channel, thumbnail, System.currentTimeMillis()) }
+    toFav = { FavoriteSong(id, title, channel, thumbnail, System.currentTimeMillis()) },
+    isPodcastEpisode = podcast
+)
+
+private fun Song.asTubeEpisode() = com.marco.nuvoxtube.TubeVideo(
+    id = videoId, title = title, channel = artist, thumbnail = thumbnail,
+    durationSeconds = durationSec, durationText = durationText.orEmpty(),
+    published = publishedText.orEmpty(), description = description.orEmpty()
 )
 
 private enum class Loop { OFF, ALL, ONE }
@@ -872,7 +881,6 @@ private fun saveSongsAsNewPlaylist(name: String, songs: List<Song>) {
 }
 
 fun main() {
-    configureBundledVlc()
     PlayStatsStore.init(File(dataDir.parentFile, "play_stats.json"))
     // Sin esto, YTMusicApi no sabe dónde guardar la sesión en PC y el login falla.
     YTMusicApi.sessionStorageFactory = { sessionStore }
@@ -880,8 +888,8 @@ fun main() {
     // Igual que MainActivity.onCreate.
     if (NewPipe.getDownloader() == null) {
         NewPipe.init(
-            OkHttpDownloaderImpl(OkHttpClient()),
-            Localization("es", "AR"),
+            OkHttpDownloaderImpl(OkHttpClient(), youtubeAcceptLanguage = "es-AR,es;q=0.9"),
+            Localization("es"),
             ContentCountry("AR")
         )
     }
@@ -940,6 +948,7 @@ fun main() {
                     LocalPodcasts provides podcasts
                 ) {
                     App(
+                        owner = window,
                         player = player,
                         favs = favs,
                         account = account,
@@ -1742,18 +1751,13 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
     )
 }
 
-// ───────────────────────────── Reproductor (VLCJ) ─────────────────────────────
+// ───────────────────────────── Reproductor (libmpv) ─────────────────────────────
 
 private class PlayerController(private val scope: CoroutineScope) {
-    private val factory: MediaPlayerFactory? = try {
-        MediaPlayerFactory("--no-video", "--quiet")
-    } catch (e: Throwable) {
-        null
-    }
-    private val player: MediaPlayer? = factory?.mediaPlayers()?.newMediaPlayer()
-
+    private val engine = runCatching { MpvPlayer() }
+    private val player = engine.getOrNull()
     private val audioSettings = com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_audio")
-    val equalizerPresets: List<String> = factory?.equalizer()?.presets().orEmpty()
+    val equalizerPresets = if (player == null) emptyList() else desktopEqualizerFilters.keys.toList()
     var equalizerPreset by mutableStateOf(audioSettings.getString("equalizer")?.takeIf { it in equalizerPresets })
         private set
 
@@ -1761,7 +1765,7 @@ private class PlayerController(private val scope: CoroutineScope) {
         val preset = name?.takeIf { it in equalizerPresets }
         try {
             audioSettings.edit { if (preset == null) remove("equalizer") else putString("equalizer", preset) }
-            player?.audio()?.setEqualizer(preset?.let { factory?.equalizer()?.newEqualizer(it) })
+            player?.setEqualizer(desktopEqualizerFilters[preset].orEmpty())
             equalizerPreset = preset
         } catch (e: java.io.IOException) {
             val error = "No se pudo guardar el ajuste del ecualizador."
@@ -1801,6 +1805,9 @@ private class PlayerController(private val scope: CoroutineScope) {
     private val history = ArrayDeque<Int>()
     private var attempts = 0
     private var job: Job? = null
+    private var playbackJob: Job? = null
+    private var sponsorJob: Job? = null
+    private var segments = emptyList<com.marco.nuvox.data.SponsorSegment>()
 
     // Si se pidió arrancar un episodio desde una posición guardada, se aplica al empezar a sonar.
     private var pendingStartSeekMs: Long = 0L
@@ -1832,7 +1839,7 @@ private class PlayerController(private val scope: CoroutineScope) {
         sleepEndsAt = System.currentTimeMillis() + minutes * 60_000L
         sleepJob = scope.launch {
             delay(minutes * 60_000L)
-            player?.controls()?.setPause(true)
+            player?.setPaused(true)
             sleepEndsAt = null
         }
     }
@@ -1841,7 +1848,7 @@ private class PlayerController(private val scope: CoroutineScope) {
         val clean = speed.coerceIn(0.5f, 2.5f)
         playbackSpeed = clean
         try {
-            player?.controls()?.setRate(clean)
+            player?.setSpeed(clean)
         } catch (_: Throwable) {
         }
     }
@@ -1853,79 +1860,47 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
 
     init {
-        if (player == null) message = NO_VLC
-        equalizerPreset?.let { selectEqualizer(it) }
-        player?.events()?.addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
-            override fun playing(mediaPlayer: MediaPlayer) {
-                trackListening(true)
-                isPlaying = true
-                loading = false
-                try {
-                    mediaPlayer.controls().setRate(playbackSpeed)
-                } catch (_: Throwable) {
+        message = engine.exceptionOrNull()?.message
+        equalizerPreset?.let { player?.setEqualizer(desktopEqualizerFilters[it].orEmpty()) }
+    }
+
+    private suspend fun monitorPlayback(p: MpvPlayer) {
+        var ready = false
+        while (currentCoroutineContext().isActive) {
+            val poll = p.pollPlayback(ready, segments, DesktopSponsorBlock.enabled)
+            when (poll.event) {
+                MpvPlayer.Event.READY -> {
+                    ready = true
+                    loading = false
+                    pendingStartSeekMs = 0
                 }
-                val targetSeek = pendingStartSeekMs
-                if (targetSeek > 0L) {
-                    pendingStartSeekMs = 0L
-                    scope.launch {
-                        delay(180)
-                        try {
-                            mediaPlayer.controls().setTime(targetSeek)
-                            positionMs = targetSeek
-                        } catch (e: Exception) {
-                        }
-                    }
-                }
-            }
-
-            override fun paused(mediaPlayer: MediaPlayer) {
-                trackListening(false)
-                isPlaying = false
-                saveCurrentEpisodeProgress(force = true)
-            }
-
-            override fun stopped(mediaPlayer: MediaPlayer) {
-                trackListening(false)
-                isPlaying = false
-                saveCurrentEpisodeProgress(force = true)
-            }
-
-            override fun timeChanged(mediaPlayer: MediaPlayer, newTime: Long) {
-                positionMs = newTime
-                saveCurrentEpisodeProgress(force = false)
-            }
-
-            override fun lengthChanged(mediaPlayer: MediaPlayer, newLength: Long) {
-                if (newLength > 0) lengthMs = newLength
-            }
-
-            // VLC no permite llamarlo de vuelta desde su propio hilo de eventos: se pasa al scope.
-            override fun finished(mediaPlayer: MediaPlayer) {
-                finishListening()
-                isPlaying = false
-                val doneSong = current
-                if (doneSong != null && doneSong.isPodcastEpisode) {
-                    appScope.launch {
+                MpvPlayer.Event.FINISHED -> {
+                    finishListening()
+                    isPlaying = false
+                    loading = false
+                    val doneSong = current
+                    if (doneSong?.isPodcastEpisode == true) appScope.launch {
                         try {
                             EpisodeProgressStore.markFinished(dataDir, doneSong.videoId)
-                        } catch (e: java.io.IOException) {
-                            val error = "No se pudo guardar el progreso del episodio."
-                            if (message != error) message = error
-                        } catch (e: Exception) {
+                        } catch (_: java.io.IOException) {
+                            message = "No se pudo guardar el progreso del episodio."
                         }
                     }
-                }
-                if (sleepStopAfterCurrent) {
-                    sleepStopAfterCurrent = false
+                    if (sleepStopAfterCurrent) sleepStopAfterCurrent = false else next(true)
                     return
                 }
-                scope.launch { next(true) }
+                else -> Unit
             }
-
-            override fun error(mediaPlayer: MediaPlayer) {
-                scope.launch { onStreamError() }
+            poll.status?.let { status ->
+                val wasPlaying = isPlaying
+                isPlaying = !status.paused && !status.buffering
+                if (isPlaying != wasPlaying) trackListening(isPlaying)
+                positionMs = status.positionMs
+                if (status.durationMs > 0) lengthMs = status.durationMs
+                saveCurrentEpisodeProgress(force = wasPlaying && !isPlaying)
             }
-        })
+            delay(MPV_POLL_INTERVAL_MS)
+        }
     }
 
     private fun saveCurrentEpisodeProgress(force: Boolean) {
@@ -1994,8 +1969,8 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
 
     /** Reproduce una sola canción y, en segundo plano, le suma canciones relacionadas a la cola. */
-    fun playWithRelated(song: Song) {
-        playQueue(listOf(song), 0, PlaySource("Canciones relacionadas"))
+    fun playWithRelated(song: Song, startPositionMs: Long = 0L) {
+        playQueue(listOf(song), 0, PlaySource("Canciones relacionadas"), startPositionMs)
         scope.launch {
             val related: List<Song> = try {
                 val seed = com.marco.nuvox.data.SearchResult(
@@ -2058,6 +2033,14 @@ private class PlayerController(private val scope: CoroutineScope) {
     private fun startCurrent() {
         finishListening()
         val song = queue.getOrNull(index) ?: return
+        playbackJob?.cancel()
+        player?.stop()
+        isPlaying = false
+        if (current?.videoId != song.videoId || attempts == 0) {
+            sponsorJob?.cancel()
+            segments = emptyList()
+            sponsorJob = scope.launch { segments = DesktopSponsorBlock.segments(song.videoId) }
+        }
         current = song
         if (attempts == 0) {
             scope.launch {
@@ -2076,11 +2059,12 @@ private class PlayerController(private val scope: CoroutineScope) {
             }
             if (song.toFav == null) resolveFavorite(song)
         }
-        loading = true
-        message = null
+        loading = player != null
+        message = engine.exceptionOrNull()?.message
         positionMs = pendingStartSeekMs
         lengthMs = song.durationSec * 1000L
         job?.cancel()
+        if (player == null) return
         job = scope.launch {
             // Si la canción está descargada y el archivo existe, suena el archivo local (anda sin internet).
             val local: String? = if (localFailedFor == song.videoId) null else localPathOf?.invoke(song.videoId)
@@ -2095,25 +2079,24 @@ private class PlayerController(private val scope: CoroutineScope) {
                     null
                 }
             }
-            val p = player
-            when {
-                p == null -> {
-                    loading = false
-                    message = NO_VLC
-                }
-                local != null -> {
-                    usingLocal = true
-                    p.media().play(File(local).absolutePath)
-                    p.audio().setVolume(volume.toInt())
-                }
-                url == null -> {
-                    loading = false
-                    message = "No se pudo obtener el audio de esta canción."
-                }
-                else -> {
-                    usingLocal = false
-                    p.media().play(url)
-                    p.audio().setVolume(volume.toInt())
+            val p = player ?: return@launch
+            val input = local?.let { File(it).absolutePath } ?: url
+            if (input == null) {
+                loading = false
+                message = "No se pudo obtener el audio de esta canción."
+                return@launch
+            }
+            usingLocal = local != null
+            playbackJob = scope.launch {
+                try {
+                    p.setVolume(volume)
+                    p.load(input, startMs = pendingStartSeekMs)
+                    monitorPlayback(p)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    com.marco.nuvox.util.PlatformLog.w("DesktopAudio", "Falló la reproducción", e)
+                    onStreamError()
                 }
             }
         }
@@ -2134,22 +2117,60 @@ private class PlayerController(private val scope: CoroutineScope) {
             YTMusicApi.reportAudioUrlRejected(song.videoId)
             startCurrent()
         } else {
+            player?.stop()
+            finishListening()
             loading = false
             isPlaying = false
             message = "No se pudo reproducir «${song.title}»."
         }
     }
 
+    var onWatchPodcast: ((Song) -> Unit)? = null
+
+    fun videoResumePosition(videoId: String): Long {
+        if (current?.videoId == videoId) return positionMs
+        return EpisodeProgressStore.get(dataDir, videoId)?.takeUnless { it.isFinished }?.positionMs ?: 0L
+    }
+
+    fun resumeFromVideo(song: Song, position: Long, from: PlaySource) {
+        val currentSong = current
+        if (currentSong?.videoId != song.videoId) {
+            if (song.isPodcastEpisode) playQueue(listOf(song), 0, from, position)
+            else playWithRelated(song, startPositionMs = position)
+            return
+        }
+        if (song.isPodcastEpisode && !currentSong.isPodcastEpisode) {
+            current = song
+            queue = queue.map { if (it.videoId == song.videoId) song else it }
+        }
+        val engine = player
+        if (engine != null && playbackJob?.isActive == true && engine.seek(position)) {
+            positionMs = position
+            engine.setPaused(false)
+            saveCurrentEpisodeProgress(force = true)
+        } else {
+            attempts = 0
+            pendingStartSeekMs = position
+            startCurrent()
+        }
+    }
+
     fun pauseForVideo() {
         job?.cancel()
         loading = false
-        player?.controls()?.setPause(true)
+        player?.setPaused(true)
     }
 
     fun togglePlay() {
         val p = player ?: return
         if (current == null) return
-        if (isPlaying) p.controls().setPause(true) else p.controls().play()
+        if (playbackJob?.isActive == true) {
+            p.setPaused(!p.isPaused())
+        } else if (!loading) {
+            attempts = 0
+            pendingStartSeekMs = 0
+            startCurrent()
+        }
     }
 
     fun next(auto: Boolean = false) {
@@ -2167,8 +2188,12 @@ private class PlayerController(private val scope: CoroutineScope) {
             else -> -1
         }
         if (target < 0) {
-            player?.controls()?.stop()
+            job?.cancel()
+            playbackJob?.cancel()
+            finishListening()
+            player?.stop()
             isPlaying = false
+            loading = false
         } else {
             if (shuffle) history.addLast(index)
             index = target
@@ -2253,7 +2278,9 @@ private class PlayerController(private val scope: CoroutineScope) {
         } else {
             saveCurrentEpisodeProgress(force = true)
             job?.cancel()
-            player?.controls()?.stop()
+            playbackJob?.cancel()
+            sponsorJob?.cancel()
+            player?.stop()
             isPlaying = false
             loading = false
             queue = emptyList()
@@ -2279,7 +2306,7 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     fun toggleMute() {
         muted = !muted
-        player?.audio()?.setMute(muted)
+        player?.setMute(muted)
     }
 
     fun enqueue(song: Song) {
@@ -2299,22 +2326,25 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
 
     fun seekTo(ms: Long) {
-        player?.controls()?.setTime(ms)
+        player?.seek(ms)
         positionMs = ms
         saveCurrentEpisodeProgress(force = true)
     }
 
     fun setVolumeLevel(v: Float) {
         volume = v
-        player?.audio()?.setVolume(v.toInt())
+        player?.setVolume(v)
     }
 
     fun release() {
+        job?.cancel()
+        playbackJob?.cancel()
+        sponsorJob?.cancel()
+        sleepJob?.cancel()
         finishListening()
         saveCurrentEpisodeProgress(force = true)
         try {
-            player?.release()
-            factory?.release()
+            player?.close()
         } catch (_: Throwable) {
         }
     }
@@ -2749,6 +2779,12 @@ private fun SongRow(
                                 onClick = { menu = false; addDialog = true }
                             )
                         }
+                        if (song.isPodcastEpisode || epProgress != null) {
+                            DropdownMenuItem(
+                                text = { Text("Ver video") },
+                                onClick = { menu = false; player.onWatchPodcast?.invoke(song) }
+                            )
+                        }
                         if (podcasts != null && (song.isPodcastEpisode || epProgress != null)) {
                             val inLater = podcasts.isLater(song.videoId)
                             DropdownMenuItem(
@@ -3044,6 +3080,7 @@ private fun PlayButton(text: String, onClick: () -> Unit) {
 
 @Composable
 private fun App(
+    owner: java.awt.Window,
     player: PlayerController,
     favs: FavoritesController,
     account: AccountController,
@@ -3075,15 +3112,45 @@ private fun App(
     var handledSearchFocus by remember { mutableIntStateOf(0) }
     val tubeScope = rememberCoroutineScope()
     val tubeState = remember { DesktopTubeState(dataDir, tubeScope) }
+    val watchPodcast by rememberUpdatedState<(Song) -> Unit>({ song ->
+        val originSection = section
+        val originStack = stack
+        val episode = song.copy(isPodcastEpisode = true)
+        val position = player.videoResumePosition(episode.videoId)
+        player.pauseForVideo()
+        searchState.listOpen = false
+        tubeState.videoRequest = TubeVideoRequest(
+            episode.asTubeEpisode(), position,
+            onBack = { section = originSection; stack = originStack },
+            onAudio = { videoPosition ->
+                player.resumeFromVideo(episode, videoPosition, PlaySource(episode.artist, originSection, originStack.lastOrNull()))
+            }
+        )
+        section = 4
+        stack = emptyList()
+    })
+    DisposableEffect(player) {
+        player.onWatchPodcast = { watchPodcast(it) }
+        onDispose { player.onWatchPodcast = null }
+    }
+    var tubeWatching by remember { mutableStateOf(false) }
+    var spotifyImportLink by remember { mutableStateOf<String?>(null) }
+    spotifyImportLink?.let { link ->
+        SpotifyPlaylistImportDialog(dataDir, link) { spotifyImportLink = null }
+    }
     val submitSearch: (String) -> Unit = { q ->
         val text = q.trim()
         if (text.isNotEmpty()) {
             searchState.text = text
             searchState.listOpen = false
-            searchSeq += 1
-            pendingSearch = PendingSearch(text, searchSeq)
-            section = 1
-            stack = emptyList()
+            if (SpotifyPlaylistImporter.extractPlaylistId(text) != null) {
+                spotifyImportLink = text
+            } else {
+                searchSeq += 1
+                pendingSearch = PendingSearch(text, searchSeq)
+                section = 1
+                stack = emptyList()
+            }
         }
     }
 
@@ -3098,6 +3165,7 @@ private fun App(
     val artwork = rememberPlaybackArtwork(player.current)
     val tint = rememberCoverTint(artwork.bitmap)
     val palette = LocalDesktopPalette.current
+    val tubeWatchVisible = tubeWatching && section == 4 && stack.isEmpty()
     BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
         val verticalNav = palette == DesktopPalette.NIGHT && maxWidth >= 925.dp
         val bottomNav = palette != DesktopPalette.OCEAN && !verticalNav
@@ -3127,15 +3195,16 @@ private fun App(
             )
         }
         Column(Modifier.fillMaxSize()) {
-            if (palette == DesktopPalette.OCEAN) navigation()
+            if (!tubeWatchVisible && palette == DesktopPalette.OCEAN) navigation()
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (verticalNav) navigation()
+                if (!tubeWatchVisible && verticalNav) navigation()
                 if (libraryVisible) {
                     PlaylistsPanel(
                         favs = favs,
                         account = account,
                         modifier = Modifier.width(libraryWidth).fillMaxHeight(),
                         open = { route -> stack = listOf(route) },
+                        onImportSpotify = { spotifyImportLink = "" },
                         goLiked = {
                             section = 2
                             stack = emptyList()
@@ -3163,8 +3232,10 @@ private fun App(
                                 onSubmit = submitSearch
                             )
                         }
-                        downloads?.notice?.let { n -> NoticeBar(n) { downloads.clearNotice() } }
-                        Spacer(Modifier.height(16.dp))
+                        if (!tubeWatchVisible) {
+                            downloads?.notice?.let { n -> NoticeBar(n) { downloads.clearNotice() } }
+                            Spacer(Modifier.height(16.dp))
+                        }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             val route = stack.lastOrNull()
                             if (route != null) {
@@ -3177,7 +3248,10 @@ private fun App(
                                             stack = emptyList()
                                         }
                                     }
-                                    1 -> SearchScreen(player, favs, open, pendingSearch) { pendingSearch = null }
+                                    1 -> SearchScreen(
+                                        player, favs, open, pendingSearch,
+                                        onImportSpotify = { spotifyImportLink = it }
+                                    ) { pendingSearch = null }
                                     5 -> DesktopSettings(
                                         dataDir,
                                         player.equalizerPresets,
@@ -3190,9 +3264,12 @@ private fun App(
                                         onLogo,
                                         player::selectEqualizer
                                     )
-                                    4 -> TubeDesktop(tubeState, onVideo = player::pauseForVideo, onAudio = { video ->
-                                        player.playWithRelated(video.asDesktopSong())
-                                    }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) })
+                                    4 -> TubeDesktop(tubeState, owner, onWatching = { tubeWatching = it },
+                                        onVideo = player::pauseForVideo, resumePosition = player::videoResumePosition,
+                                        onAudio = { video, position, podcast ->
+                                            val isPodcast = podcast || EpisodeProgressStore.get(dataDir, video.id) != null
+                                            player.resumeFromVideo(video.asDesktopSong(isPodcast), position, PlaySource("Nuvox Tube", section = 4))
+                                        }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) })
                                     2 -> LibraryScreen(player, favs, open)
                                     else -> key(account.version) { ExploreScreen(player, open) }
                                 }
@@ -3200,18 +3277,18 @@ private fun App(
                         }
                     }
                     // Desplegable del buscador: va DESPUÉS del contenido para dibujarse encima.
-                    SearchSuggestions(searchState, searchHistory) { q ->
+                    if (!tubeWatchVisible) SearchSuggestions(searchState, searchHistory) { q ->
                         focusManager.clearFocus()
                         submitSearch(q)
                     }
                 }
-                when (panel) {
+                if (!tubeWatchVisible) when (panel) {
                     1 -> QueuePanel(player, Modifier.width(detailWidth).fillMaxHeight())
                     2 -> LyricsPanel(player, Modifier.width(detailWidth).fillMaxHeight())
                 }
             }
-            if (showAccount) AccountDialog(account) { showAccount = false }
-            PlayerBar(
+            if (!tubeWatchVisible && showAccount) AccountDialog(account) { showAccount = false }
+            if (!tubeWatchVisible) PlayerBar(
                 player = player,
                 favs = favs,
                 artwork = artwork,
@@ -3228,7 +3305,7 @@ private fun App(
                     }
                 }
             }
-            if (bottomNav) navigation()
+            if (!tubeWatchVisible && bottomNav) navigation()
         }
     }
 }
@@ -3241,6 +3318,7 @@ private fun PlaylistsPanel(
     account: AccountController,
     modifier: Modifier,
     open: (Route) -> Unit,
+    onImportSpotify: () -> Unit,
     goLiked: () -> Unit
 ) {
     val playlists by remember { PlaylistsStore.getPlaylists(dataDir) }.collectAsState(initial = emptyList())
@@ -3301,6 +3379,7 @@ private fun PlaylistsPanel(
                 Spacer(Modifier.width(8.dp))
                 Text("Nueva playlist", fontWeight = FontWeight.Bold)
             }
+            TextButton(onClick = onImportSpotify) { Text("Importar de Spotify") }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = filter,
@@ -4346,7 +4425,11 @@ private fun SearchSuggestions(state: GlobalSearchState, history: List<String>, o
             .background(CardBg)
             .padding(vertical = 6.dp)
     ) {
-        if (typed.isNotEmpty()) SuggestionRow(Icons.Filled.Search, "Buscar «$typed»") { onPick(typed) }
+        if (SpotifyPlaylistImporter.extractPlaylistId(typed) != null) {
+            SuggestionRow(Icons.Filled.Add, "Importar playlist de Spotify") { onPick(typed) }
+        } else if (typed.isNotEmpty()) {
+            SuggestionRow(Icons.Filled.Search, "Buscar «$typed»") { onPick(typed) }
+        }
         matches.forEach { q -> SuggestionRow(Icons.Filled.History, q) { onPick(q) } }
     }
 }
@@ -4899,158 +4982,170 @@ private fun PodcastEpisodeCard(
     var addDialog by remember { mutableStateOf(false) }
     if (addDialog) AddToPlaylistDialog(song) { addDialog = false }
 
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(CardBg)
-            .clickable(onClick = onPlay)
-            .padding(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.Top) {
-            RemoteImage(song.thumbnail, Modifier.size(76.dp).clip(MaterialTheme.shapes.small))
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    episode.title,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp,
-                    color = if (isCurrent) Green else Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(2.dp))
-                val metaParts = buildList {
-                    if (podcastTitle.isNotBlank()) add(podcastTitle)
-                    episode.publishedText?.takeIf { it.isNotBlank() }?.let { add(it) }
-                    episode.durationText?.takeIf { it.isNotBlank() }?.let { add(it) }
-                }
-                if (metaParts.isNotEmpty()) {
-                    Text(
-                        metaParts.joinToString(" · "),
-                        color = if (onOpenChannel != null) Green else Muted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (onOpenChannel != null) Modifier.clickable { onOpenChannel() } else Modifier
-                    )
-                }
-                episode.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(desc, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            IconButton(onClick = { podcasts?.toggleLater(song) }) {
-                DesktopIcon(
-                    if (inLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                    contentDescription = "Para más tarde",
-                    tint = if (inLater) Green else Muted
-                )
-            }
-            Box {
-                IconButton(onClick = { menu = true }) {
-                    DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
-                }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text("Reproducir desde el principio") },
-                        onClick = {
-                            menu = false
-                            player.playQueue(listOf(song), 0, PlaySource(podcastTitle), startPositionMs = 0L)
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Reproducir a continuación") },
-                        onClick = { menu = false; player.playNext(song) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Agregar a la cola") },
-                        onClick = { menu = false; player.enqueue(song) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (inLater) "Quitar de «Más tarde»" else "Guardar para más tarde") },
-                        onClick = { menu = false; podcasts?.toggleLater(song) }
-                    )
-                    if (progress != null && !progress.isFinished) {
-                        DropdownMenuItem(
-                            text = { Text("Marcar como terminado") },
-                            onClick = { menu = false; podcasts.markFinished(song.videoId) }
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(if (isFav) "Quitar de favoritos" else "Agregar a favoritos") },
-                        onClick = { menu = false; favs.toggleOf(song)?.invoke() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Agregar a una playlist") },
-                        onClick = { menu = false; addDialog = true }
-                    )
-                    if (downloads != null) {
-                        val isDl = downloads.isDownloaded(song.videoId)
-                        val busy = downloads.isDownloading(song.videoId)
-                        DropdownMenuItem(
-                            text = { Text(if (busy) "Descargando…" else if (isDl) "Quitar descarga" else "Descargar episodio") },
-                            enabled = !busy,
-                            onClick = {
-                                menu = false
-                                if (isDl) downloads.remove(song.videoId) else downloads.download(song)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                onClick = {
-                    if (isCurrent) player.togglePlay() else onPlay()
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isCurrent) Green else Color.White,
-                    contentColor = Color.Black
-                ),
-                modifier = Modifier.height(34.dp)
-            ) {
-                DesktopIcon(
-                    if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                val label = when {
-                    isCurrent && isPlaying -> "Pausar"
-                    isCurrent -> "Continuar"
-                    progress != null && !progress.isFinished && progress.positionMs > 5_000L ->
-                        "Reanudar (${fmt(progress.positionMs)})"
-                    else -> "Reproducir"
-                }
-                Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
-            if (progress != null && progress.fraction > 0f) {
+    ContextMenuArea(items = {
+        listOf(
+            ContextMenuItem("Ver video") { player.onWatchPodcast?.invoke(song) },
+            ContextMenuItem("Reproducir audio") { onPlay() }
+        )
+    }) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(CardBg)
+                .clickable(onClick = onPlay)
+                .padding(14.dp)
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                RemoteImage(song.thumbnail, Modifier.size(76.dp).clip(MaterialTheme.shapes.small))
                 Spacer(Modifier.width(14.dp))
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF383838))
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxHeight()
-                            .fillMaxWidth(progress.fraction.coerceIn(0f, 1f))
-                            .background(Green)
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        episode.title,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        color = if (isCurrent) Green else Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(Modifier.height(2.dp))
+                    val metaParts = buildList {
+                        if (podcastTitle.isNotBlank()) add(podcastTitle)
+                        episode.publishedText?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        episode.durationText?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                    if (metaParts.isNotEmpty()) {
+                        Text(
+                            metaParts.joinToString(" · "),
+                            color = if (onOpenChannel != null) Green else Muted,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (onOpenChannel != null) Modifier.clickable { onOpenChannel() } else Modifier
+                        )
+                    }
+                    episode.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(desc, color = Muted, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 Spacer(Modifier.width(10.dp))
-                if (progress.isFinished) {
-                    DesktopIcon(Icons.Filled.CheckCircle, contentDescription = null, tint = Green, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Terminado", color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                } else {
-                    Text("Quedan ${fmt(progress.remainingMs)}", color = Muted, fontSize = 12.sp)
+                IconButton(onClick = { podcasts?.toggleLater(song) }) {
+                    DesktopIcon(
+                        if (inLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                        contentDescription = "Para más tarde",
+                        tint = if (inLater) Green else Muted
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menu = true }) {
+                        DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Ver video") },
+                            onClick = { menu = false; player.onWatchPodcast?.invoke(song) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Reproducir desde el principio") },
+                            onClick = {
+                                menu = false
+                                player.playQueue(listOf(song), 0, PlaySource(podcastTitle), startPositionMs = 0L)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Reproducir a continuación") },
+                            onClick = { menu = false; player.playNext(song) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Agregar a la cola") },
+                            onClick = { menu = false; player.enqueue(song) }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (inLater) "Quitar de «Más tarde»" else "Guardar para más tarde") },
+                            onClick = { menu = false; podcasts?.toggleLater(song) }
+                        )
+                        if (progress != null && !progress.isFinished) {
+                            DropdownMenuItem(
+                                text = { Text("Marcar como terminado") },
+                                onClick = { menu = false; podcasts.markFinished(song.videoId) }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (isFav) "Quitar de favoritos" else "Agregar a favoritos") },
+                            onClick = { menu = false; favs.toggleOf(song)?.invoke() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Agregar a una playlist") },
+                            onClick = { menu = false; addDialog = true }
+                        )
+                        if (downloads != null) {
+                            val isDl = downloads.isDownloaded(song.videoId)
+                            val busy = downloads.isDownloading(song.videoId)
+                            DropdownMenuItem(
+                                text = { Text(if (busy) "Descargando…" else if (isDl) "Quitar descarga" else "Descargar episodio") },
+                                enabled = !busy,
+                                onClick = {
+                                    menu = false
+                                    if (isDl) downloads.remove(song.videoId) else downloads.download(song)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = {
+                        if (isCurrent) player.togglePlay() else onPlay()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isCurrent) Green else Color.White,
+                        contentColor = Color.Black
+                    ),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    DesktopIcon(
+                        if (isCurrent && isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    val label = when {
+                        isCurrent && isPlaying -> "Pausar"
+                        isCurrent -> "Continuar"
+                        progress != null && !progress.isFinished && progress.positionMs > 5_000L ->
+                            "Reanudar (${fmt(progress.positionMs)})"
+                        else -> "Reproducir"
+                    }
+                    Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                TextButton({ player.onWatchPodcast?.invoke(song) }) { Text("Ver video") }
+                if (progress != null && progress.fraction > 0f) {
+                    Spacer(Modifier.width(14.dp))
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF383838))
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progress.fraction.coerceIn(0f, 1f))
+                                .background(Green)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    if (progress.isFinished) {
+                        DesktopIcon(Icons.Filled.CheckCircle, contentDescription = null, tint = Green, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Terminado", color = Green, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    } else {
+                        Text("Quedan ${fmt(progress.remainingMs)}", color = Muted, fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -5633,6 +5728,7 @@ private fun SearchScreen(
     favs: FavoritesController,
     open: (Route) -> Unit,
     pending: PendingSearch? = null,
+    onImportSpotify: (String) -> Unit,
     onPendingConsumed: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
@@ -5664,10 +5760,16 @@ private fun SearchScreen(
             } catch (e: Exception) {
             }
             try {
-                if (mode == 0) {
+                val spotifyLink = if (SpotifyPlaylistImporter.isShortLink(q)) {
+                    SpotifyPlaylistImporter.resolveShortLink(q)
+                        ?: error("No se pudo abrir ese enlace de Spotify.")
+                } else q
+                if (SpotifyPlaylistImporter.extractPlaylistId(spotifyLink) != null) {
+                    onImportSpotify(spotifyLink)
+                } else if (mode == 0) {
                     val resolver = com.marco.nuvox.data.SpotifyLinkResolver
-                    if (resolver.looksLikeSpotifyTrack(q)) {
-                        results = listOfNotNull(resolver.resolve(q)).map { r ->
+                    if (resolver.looksLikeSpotifyTrack(spotifyLink)) {
+                        results = listOfNotNull(resolver.resolve(spotifyLink)).map { r ->
                             Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
                         }
                     } else {
@@ -6407,6 +6509,9 @@ private fun PlayerBar(
                         } else Modifier
                     )
                 }
+            }
+            if (song != null && (song.isPodcastEpisode || LocalPodcasts.current?.progressOf(song.videoId) != null)) {
+                TextButton({ player.onWatchPodcast?.invoke(song) }) { Text("Ver video") }
             }
             IconButton(onClick = { toggleFav?.invoke() }, enabled = toggleFav != null) {
                 DesktopIcon(

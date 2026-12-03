@@ -82,7 +82,7 @@ private fun pinPlaybackShortcut(context: Context, shortcutKey: String, extra: St
     val shortcut = ShortcutInfoCompat.Builder(context, shortcutKey)
         .setShortLabel(title.ifBlank { "Nuvox" }.take(40))
         .setLongLabel(listOf(title, subtitle).filter { it.isNotBlank() }.joinToString(" - ").take(100))
-        .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
+        .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher_ondas))
         .setIntent(launchIntent)
         .build()
 

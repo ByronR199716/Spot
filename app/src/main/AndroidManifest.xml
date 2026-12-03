@@ -9,7 +9,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <queries>
@@ -29,9 +28,9 @@
         android:allowBackup="true"
         android:dataExtractionRules="@xml/backup_rules"
         android:fullBackupContent="@xml/full_backup_content"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_ondas"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_launcher_ondas"
         android:supportsRtl="true"
         android:theme="@style/Theme.Nuvox"
         android:usesCleartextTraffic="false"
@@ -49,6 +48,11 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:theme="@style/Theme.Nuvox">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
             <intent-filter android:label="@string/continue_in_nuvox">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -71,42 +75,20 @@
                 <data android:scheme="https" />
                 <data android:host="open.spotify.com" />
                 <data android:pathPrefix="/track" />
+                <data android:pathPrefix="/playlist/" />
+                <data android:pathPattern="/intl-.*/playlist/.*" />
                 <data android:pathPattern="/intl-.*/track/.*" />
             </intent-filter>
-        </activity>
 
-        <activity-alias android:name=".LauncherOriginal" android:targetActivity="com.marco.nuvox.MainActivity"
-            android:enabled="true" android:exported="true" android:label="@string/app_name"
-            android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="spotify.link" />
+                <data android:host="spoti.fi" />
             </intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherCinta" android:targetActivity="com.marco.nuvox.MainActivity"
-            android:enabled="false" android:exported="true" android:label="@string/app_name"
-            android:icon="@mipmap/ic_launcher_cinta" android:roundIcon="@mipmap/ic_launcher_cinta">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherAnillos" android:targetActivity="com.marco.nuvox.MainActivity"
-            android:enabled="false" android:exported="true" android:label="@string/app_name"
-            android:icon="@mipmap/ic_launcher_anillos" android:roundIcon="@mipmap/ic_launcher_anillos">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherOndas" android:targetActivity="com.marco.nuvox.MainActivity"
-            android:enabled="false" android:exported="true" android:label="@string/app_name"
-            android:icon="@mipmap/ic_launcher_ondas" android:roundIcon="@mipmap/ic_launcher_ondas">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
+        </activity>
 
         <!-- Servicio de reproducciÃ³n (Media3 MediaSessionService) -->
         <!-- Fix #3: android:permission limita quiÃ©n puede bindear al servicio -->

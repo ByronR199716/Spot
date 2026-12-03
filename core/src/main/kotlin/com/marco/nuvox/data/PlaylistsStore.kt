@@ -37,6 +37,10 @@ object PlaylistsStore {
 
     // Crea una playlist nueva vacía con el nombre indicado
     suspend fun createPlaylist(context: Any, name: String) {
+        saveNewPlaylist(context, name, emptyList())
+    }
+
+    suspend fun saveNewPlaylist(context: Any, name: String, songs: List<FavoriteSong>) {
         ds(context).edit { preferences ->
             val currentJson = preferences[PLAYLISTS_KEY] ?: "[]"
             val currentList = try {
@@ -48,7 +52,7 @@ object PlaylistsStore {
             val newPlaylist = Playlist(
                 id = UUID.randomUUID().toString(),
                 name = name,
-                songs = emptyList(),
+                songs = songs,
                 createdAt = System.currentTimeMillis()
             )
             currentList.add(0, newPlaylist)

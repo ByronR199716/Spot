@@ -90,9 +90,11 @@ import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.DownloadedSong
 import com.marco.nuvox.data.DownloadsStore
 import com.marco.nuvox.data.SearchResult
+import com.marco.nuvox.data.SponsorSegment
 import com.marco.nuvox.data.VideoPlaybackSources
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvox.data.downloadSong
+import com.marco.nuvox.data.fetchSponsorBlockSegments
 import com.marco.nuvox.player.PlaybackQueue
 import com.marco.nuvox.player.SleepTimer
 import com.marco.nuvox.player.bindPlayerSettings
@@ -103,11 +105,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URL
 import kotlin.math.roundToInt
 
@@ -135,50 +135,6 @@ private enum class SettingsSubMenu {
     SLEEP_TIMER,
     DOWNLOAD
 }
-
-internal data class SponsorSegment(
-    val startMs: Long,
-    val endMs: Long,
-    val category: String
-) {
-    fun contains(positionMs: Long): Boolean = positionMs in startMs..(endMs - 400L)
-
-    fun skipTarget(positionMs: Long, enabled: Boolean, playing: Boolean): Long? =
-        endMs.takeIf { enabled && playing && contains(positionMs) }
-}
-
-private suspend fun fetchSponsorBlockSegments(videoId: String): List<SponsorSegment> =
-    withContext(Dispatchers.IO) {
-        runCatching {
-            val cats = "%5B%22music_offtopic%22,%22sponsor%22,%22intro%22,%22outro%22,%22selfpromo%22%5D"
-            val url = URI.create(
-                "https://sponsor.ajay.app/api/skipSegments?videoID=$videoId&categories=$cats"
-            ).toURL()
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 5000
-                setRequestProperty("User-Agent", "NuvoxAndroid/1.6")
-            }
-            if (conn.responseCode != 200) return@withContext emptyList()
-            val raw = conn.inputStream.bufferedReader().use { it.readText() }
-            val arr = JSONArray(raw)
-            val result = mutableListOf<SponsorSegment>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val seg = obj.optJSONArray("segment") ?: continue
-                if (seg.length() >= 2) {
-                    val startMs = (seg.getDouble(0) * 1000.0).toLong()
-                    val endMs = (seg.getDouble(1) * 1000.0).toLong()
-                    val cat = obj.optString("category", "music_offtopic")
-                    if (endMs > startMs) {
-                        result.add(SponsorSegment(startMs, endMs, cat))
-                    }
-                }
-            }
-            result
-        }.getOrDefault(emptyList())
-    }
 
 suspend fun downloadVideoFile(
     context: Context,
@@ -566,14 +522,7 @@ fun VideoPlayerDialog(
                 if (currentSeg != null && skipTo != null) {
                     player.seekTo(skipTo)
                     positionMs = skipTo
-                    val label = when (currentSeg.category) {
-                        "music_offtopic" -> "Sección sin música omitida"
-                        "sponsor" -> "Patrocinador omitido"
-                        "intro" -> "Intro omitida"
-                        "outro" -> "Créditos finales omitidos"
-                        else -> "Segmento omitido"
-                    }
-                    Toast.makeText(context, "SponsorBlock: $label", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "SponsorBlock: ${currentSeg.spanishLabel()}", Toast.LENGTH_SHORT).show()
                 }
             }
             delay(300)

@@ -1,4 +1,4 @@
-// Módulo :desktop — Nuvox para PC (Compose Desktop + VLCJ).
+// Módulo :desktop — Nuvox para PC (Compose Desktop + libmpv).
 // Probar:        .\gradlew.bat :desktop:run
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
 //   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
@@ -22,6 +22,9 @@ java {
 }
 
 kotlin {
+    sourceSets.named("main") {
+        kotlin.srcDir("../shared-ui/src/main/kotlin")
+    }
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
     }
@@ -35,14 +38,8 @@ dependencies {
     implementation(compose.material3)
     implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
 
-    // Reproductor de audio (usa el VLC instalado en la PC).
-    implementation("uk.co.caprica:vlcj:4.8.3")
-
-    // DPAPI de Windows para cifrar session.json (Crypt32Util). Ya viene
-    // transitivamente con vlcj-natives, pero se declara explícito para que
-    // actualizar vlcj no rompa el cifrado de credenciales.
-    implementation("net.java.dev.jna:jna-platform-jpms:5.14.0")
-    implementation("net.java.dev.jna:jna-jpms:5.14.0")
+    implementation("net.java.dev.jna:jna:5.15.0")
+    implementation("net.java.dev.jna:jna-platform:5.15.0")
 
     // :core lo declara compileOnly (Android ya trae org.json); en PC hay que sumarlo.
     implementation("org.json:json:20240303")
@@ -52,6 +49,7 @@ dependencies {
 
 compose.desktop {
     application {
+        jvmArgs += listOfNotNull(System.getProperty("nuvox.mpv.userAgent")?.let { "-Dnuvox.mpv.userAgent=$it" })
         mainClass = "com.marco.nuvox.desktop.MainKt"
 
         nativeDistributions {
@@ -63,7 +61,7 @@ compose.desktop {
             description = "Nuvox para PC"
             appResourcesRootDir.set(windowsResources)
 
-            // Módulos de Java que NewPipe / OkHttp / DataStore / VLCJ / Swing pueden necesitar.
+            // Módulos de Java que NewPipe / OkHttp / DataStore / libmpv / Swing pueden necesitar.
             modules("java.sql", "java.naming", "jdk.unsupported", "java.logging", "java.desktop", "jdk.crypto.ec")
 
             windows {
@@ -84,9 +82,13 @@ compose.desktop {
 tasks.matching { it.name == "packageMsi" }.configureEach {
     doFirst {
         val resources = windowsResources.get().dir("windows-x64")
-        check(resources.file("vlc/libvlc.dll").asFile.isFile &&
+        check(resources.file("libmpv-2.dll").asFile.isFile &&
             resources.file("apertium/bin/apertium-transfer.exe").asFile.isFile &&
             resources.file("native-sources.txt").asFile.isFile
         ) { "Prepará los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
     }
+}
+
+tasks.withType<Test>().configureEach {
+    System.getProperty("nuvox.test.clip")?.let { systemProperty("nuvox.test.clip", it) }
 }

@@ -1,11 +1,15 @@
 package com.marco.nuvoxtube
 
 import com.marco.nuvox.util.PlatformLog as Log
+import org.schabi.newpipe.extractor.Extractor
+import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.kiosk.KioskExtractor
+import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.DateWrapper
+import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchExtractor
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
@@ -27,6 +31,14 @@ object YouTubeSearchApi {
     private val service
         get() = NewPipe.getService(0)
 
+    private val tubeLanguage = Localization("es")
+    private val tubeCountry = ContentCountry("AR")
+
+    private fun <T : Extractor> T.inTubeLocale(): T = apply {
+        forceLocalization(tubeLanguage)
+        forceContentCountry(tubeCountry)
+    }
+
     private val videoIdRegex = Regex(
         """(?:[?&]v=|/shorts/|/embed/|/live/|youtu\.be/)([A-Za-z0-9_-]{11})"""
     )
@@ -40,15 +52,9 @@ object YouTubeSearchApi {
         limit: Int = 40
     ): List<TubeVideo> {
         if (query.isBlank()) return emptyList()
-        val extractor: SearchExtractor = service.getSearchExtractor(query)
+        val extractor: SearchExtractor = service.getSearchExtractor(query).inTubeLocale()
         extractor.fetchPage()
-        return extractor.initialPage.items
-            .asSequence()
-            .filterIsInstance<StreamInfoItem>()
-            .filter { includeShorts || !it.isShortFormContent }
-            .mapNotNull { it.toTubeVideo() }
-            .take(limit)
-            .toList()
+        return videoPages(extractor, limit, includeShorts)
     }
 
     /**
@@ -72,7 +78,7 @@ object YouTubeSearchApi {
         for (seed in seeds) {
             val seedChannels = ArrayList<String>()
             runCatching {
-                val extractor: SearchExtractor = service.getSearchExtractor(seed)
+                val extractor: SearchExtractor = service.getSearchExtractor(seed).inTubeLocale()
                 extractor.fetchPage()
                 extractor.initialPage.items
                     .asSequence()
@@ -95,12 +101,14 @@ object YouTubeSearchApi {
         // monopolizado por un solo canal ni por un solo tema.
         val channels = ArrayList<String>()
         var index = 0
-        while (channels.size < 8) {
+        val maxChannels = (limit / 4).coerceIn(8, 16)
+        while (channels.size < maxChannels) {
             var added = false
             for (list in channelsBySeed) {
                 if (index < list.size) {
                     val url = list[index]
                     if (url !in channels) channels.add(url)
+                    if (channels.size == maxChannels) break
                     added = true
                 }
             }
@@ -128,13 +136,7 @@ object YouTubeSearchApi {
         // "videos" del canal (ChannelTabExtractor).
         val extractor = channelTabExtractor(channelUrl, ChannelTabs.VIDEOS)
         extractor.fetchPage()
-        return extractor.initialPage.items
-            .asSequence()
-            .filterIsInstance<StreamInfoItem>()
-            .filter { !it.isShortFormContent }
-            .mapNotNull { it.toTubeVideo() }
-            .take(limit)
-            .toList()
+        return videoPages(extractor, limit)
     }
 
     /** Shorts públicos de un canal (pestaña "Shorts" del canal). */
@@ -152,7 +154,7 @@ object YouTubeSearchApi {
 
     private fun channelTabExtractor(channelUrl: String, tab: String): ChannelTabExtractor {
         val channelId = service.channelLHFactory.getId(channelUrl)
-        return service.getChannelTabExtractorFromId(channelId, tab)
+        return service.getChannelTabExtractorFromId(channelId, tab).inTubeLocale()
     }
 
     /**
@@ -162,13 +164,43 @@ object YouTubeSearchApi {
      * [searchVideos].
      */
     fun kioskVideos(kioskId: String, limit: Int = 40): List<TubeVideo> {
-        val extractor: KioskExtractor<*> = service.kioskList.getExtractorById(kioskId, null)
+        val extractor: KioskExtractor<*> = service.kioskList.getExtractorById(kioskId, null).inTubeLocale()
         extractor.fetchPage()
-        return extractor.initialPage.items
-            .asSequence()
+        return videoPages(extractor, limit)
+    }
+
+    private fun videoPages(extractor: ListExtractor<*>, limit: Int, includeShorts: Boolean = false): List<TubeVideo> {
+        if (limit <= 0) return emptyList()
+        val videos = LinkedHashMap<String, TubeVideo>()
+        var page = extractor.initialPage
+        repeat(5) { index ->
+            for (item in page.items.filterIsInstance<StreamInfoItem>()) {
+                if (!includeShorts && item.isShortFormContent) continue
+                val video = item.toTubeVideo() ?: continue
+                videos.putIfAbsent(video.id, video)
+                if (videos.size >= limit) return videos.values.toList()
+            }
+            if (index == 4 || !page.hasNextPage() || Thread.currentThread().isInterrupted) return videos.values.toList()
+            page = try {
+                extractor.getPage(page.nextPage)
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                logError("videos/continuación", e)
+                return videos.values.toList()
+            }
+        }
+        return videos.values.toList()
+    }
+
+    fun relatedVideos(videoId: String, limit: Int = 20): List<TubeVideo> {
+        val extractor = service.getStreamExtractor("https://www.youtube.com/watch?v=$videoId").inTubeLocale()
+        extractor.fetchPage()
+        return extractor.relatedItems?.items.orEmpty().asSequence()
             .filterIsInstance<StreamInfoItem>()
-            .filter { !it.isShortFormContent }
             .mapNotNull { it.toTubeVideo() }
+            .filter { it.id != videoId }
+            .distinctBy { it.id }
             .take(limit)
             .toList()
     }

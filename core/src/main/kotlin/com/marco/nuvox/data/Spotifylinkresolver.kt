@@ -7,6 +7,13 @@ import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
 
+internal suspend fun findSharedSpotifySong(title: String, artist: String): SearchResult? {
+    val results = YTMusicApi.searchSongs("$title $artist".trim())
+        .filter { it.videoId.isNotBlank() }
+    return results.firstOrNull { artist.isNotBlank() && it.artist.contains(artist, ignoreCase = true) }
+        ?: results.firstOrNull()
+}
+
 /**
  * Convierte un link de canción de Spotify en una canción reproducible de YouTube Music.
  *
@@ -41,11 +48,7 @@ object SpotifyLinkResolver {
             val artist = metaContent(html, "og:description")
                 ?.split("·", "•")?.firstOrNull()?.trim().orEmpty()
 
-            val results = YTMusicApi.searchSongs("$title $artist".trim())
-                .filter { it.videoId.isNotBlank() }
-            // Preferimos el resultado cuyo artista coincide con el de Spotify; si no hay, el primero.
-            results.firstOrNull { artist.isNotBlank() && it.artist.contains(artist, ignoreCase = true) }
-                ?: results.firstOrNull()
+            findSharedSpotifySong(title, artist)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

@@ -44,9 +44,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
-const val NUVOX_DONATION_MP_ALIAS = "nuvox.music.mp"
-const val NUVOX_DONATION_CAFECITO_URL = "https://cafecito.app/nuvox"
-const val NUVOX_DONATION_PAYPAL_URL = "https://paypal.me/nuvoxmusic"
 const val NUVOX_WEBSITE_URL = "https://github.com/musicnuvox-bot/nuvoxmusic"
 
 data class AccountMenuActions(
@@ -83,7 +80,6 @@ fun AccountMenuButton(
     val actions = LocalAccountMenuActions.current
 
     var showMenu by remember { mutableStateOf(false) }
-    var showDonateSheet by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
 
     // Busca nueva versión en GitHub Releases (una vez por sesión, máx. cada 12 h)
@@ -330,16 +326,6 @@ fun AccountMenuButton(
                 }
 
                 AccountMenuRow(
-                    icon = Icons.Rounded.VolunteerActivism,
-                    title = "Donar / Apoyar a Nuvox",
-                    subtitle = "Mercado Pago (Alias), Cafecito o PayPal",
-                    iconTint = accentColor
-                ) {
-                    showMenu = false
-                    showDonateSheet = true
-                }
-
-                AccountMenuRow(
                     icon = Icons.Rounded.Settings,
                     title = "Ajustes",
                     subtitle = "Reproductor, apariencia, región, SponsorBlock y audio"
@@ -349,10 +335,6 @@ fun AccountMenuButton(
                 }
             }
         }
-    }
-
-    if (showDonateSheet) {
-        NuvoxDonateBottomSheet(onDismiss = { showDonateSheet = false })
     }
 
     availableUpdate?.let { info ->
@@ -457,145 +439,6 @@ private fun AccountMenuRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NuvoxDonateBottomSheet(onDismiss: () -> Unit) {
-    val context = LocalContext.current
-    val accentColor = Color(AppSettings.accentColorHex)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF161616)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.18f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.VolunteerActivism,
-                    contentDescription = null,
-                    tint = accentColor,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "Apoyar el proyecto Nuvox",
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Nuvox es gratis, sin publicidades invasivas y en mejora continua. Si te gusta la app, podés invitar un cafecito o colaborar para seguir sumando funciones.",
-                color = Color(0xFFB3B3B3),
-                fontSize = 13.sp,
-                textAlign = TextAlign.Center,
-                lineHeight = 18.sp
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF202020))
-                    .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("MERCADO PAGO / TRANSFERENCIA", color = accentColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text("Alias: $NUVOX_DONATION_MP_ALIAS", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                    Text("Tocá copiar para pegarlo en tu billetera", color = Color.Gray, fontSize = 11.sp)
-                }
-                Button(
-                    onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Alias Nuvox", NUVOX_DONATION_MP_ALIAS))
-                        Toast.makeText(context, "¡Alias copiado al portapapeles!", Toast.LENGTH_SHORT).show()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.Black),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Copiar", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            DonateLinkCard(
-                title = "Invitar un Cafecito",
-                subtitle = "Apoyo rápido desde Argentina (cafecito.app)",
-                icon = Icons.Rounded.LocalCafe,
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NUVOX_DONATION_CAFECITO_URL)))
-                    }.onFailure {
-                        Toast.makeText(context, "Pronto estará activo el link directo de Cafecito", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            DonateLinkCard(
-                title = "Donar con PayPal",
-                subtitle = "Aporte internacional desde cualquier país",
-                icon = Icons.Rounded.Public,
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(NUVOX_DONATION_PAYPAL_URL)))
-                    }.onFailure {
-                        Toast.makeText(context, "Pronto estará activo el link de PayPal", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun DonateLinkCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF202020))
-            .clickable { onClick() }
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = Color.Gray, fontSize = 12.sp)
-        }
-        Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(18.dp))
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun NuvoxFaqBottomSheet(
     onStartInteractiveTour: () -> Unit,
     onDismiss: () -> Unit
@@ -688,10 +531,7 @@ fun NuvoxFaqBottomSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NuvoxAboutBottomSheet(
-    onOpenDonate: () -> Unit,
-    onDismiss: () -> Unit
-) {
+fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val accentColor = Color(AppSettings.accentColorHex)
 
@@ -750,8 +590,6 @@ fun NuvoxAboutBottomSheet(
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            AboutCardRow(icon = Icons.Rounded.VolunteerActivism, title = "Donar", tint = accentColor, onClick = onOpenDonate)
-            Spacer(modifier = Modifier.height(8.dp))
             if (UpdateChecker.isConfigured()) {
                 CheckForUpdatesRow()
                 Spacer(modifier = Modifier.height(8.dp))

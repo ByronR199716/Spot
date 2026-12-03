@@ -5,11 +5,9 @@ $resourcesRoot = Join-Path $PSScriptRoot 'build/nuvox-native-resources'
 $resources = Join-Path $cache ('windows-x64-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $cache, $resourcesRoot, $resources | Out-Null
 
-$vlcUrl = 'https://get.videolan.org/vlc/3.0.24/win64/vlc-3.0.24-win64.zip'
 $engineUrl = 'https://apertium.projectjj.com/win32/nightly/apertium-all-dev.x86_64.zip'
 $pairUrl = 'https://deb.debian.org/debian/pool/main/a/apertium-eng-spa/apertium-eng-spa_0.8.1-2_all.deb'
 $licenseUrl = 'https://raw.githubusercontent.com/apertium/apertium/b0e6f61f/COPYING'
-$vlcSha = 'FCF30850371AD10C9373CC4F0F4501E7DEE49E3E9AE9F20C72FB2661A1CA6323'
 $engineSha = '8796E899EBDEFE891EE350ED7924ADB8BA9AC0DA12DEBC575E2B39113C6F3A49'
 $pairSha = '4F342A77A946219B943C31E25E839E49D6CDB16B410FAB5BBB34929873D9D265'
 $licenseSha = '8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643'
@@ -32,31 +30,24 @@ function Expand-Payload([string] $Archive, [string] $Destination, [string[]] $En
     if ($LASTEXITCODE -ne 0) { throw "No se pudo extraer $Archive." }
 }
 
-$vlc = Resolve-Payload 'vlc-win64.zip' $vlcUrl $vlcSha
+$mpv = Join-Path $PSScriptRoot 'native/win-x64/libmpv-2.dll'
+if (!(Test-Path -LiteralPath $mpv -PathType Leaf)) { throw "Falta $mpv." }
+Copy-Item -LiteralPath $mpv -Destination $resources
 $engine = Resolve-Payload 'apertium-win64.zip' $engineUrl $engineSha
 $pair = Resolve-Payload 'apertium-eng-spa.deb' $pairUrl $pairSha
 $license = Resolve-Payload 'apertium-COPYING.txt' $licenseUrl $licenseSha
-$vlcExtract = Join-Path $cache 'vlc-source'
 $engineExtract = Join-Path $cache 'apertium-source'
 $pairExtract = Join-Path $cache 'pair-source'
-Expand-Payload $vlc $vlcExtract @(
-    'vlc-3.0.24/libvlc.dll', 'vlc-3.0.24/libvlccore.dll', 'vlc-3.0.24/plugins',
-    'vlc-3.0.24/lua', 'vlc-3.0.24/COPYING.txt', 'vlc-3.0.24/AUTHORS.txt',
-    'vlc-3.0.24/README.txt', 'vlc-3.0.24/THANKS.txt'
-)
 Expand-Payload $engine $engineExtract
 Expand-Payload $pair $pairExtract @('data.tar.xz')
 Expand-Payload (Join-Path $pairExtract 'data.tar.xz') $pairExtract @(
     './usr/share/apertium', './usr/share/doc/apertium-eng-spa/copyright'
 )
 
-$vlcResources = Join-Path $resources 'vlc'
 $apertiumResources = Join-Path $resources 'apertium'
 $apertiumBin = Join-Path $apertiumResources 'bin'
 $apertiumShare = Join-Path $apertiumResources 'share/apertium'
-New-Item -ItemType Directory -Force -Path $vlcResources, $apertiumBin, $apertiumShare | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $vlcExtract 'vlc-3.0.24') |
-    Copy-Item -Destination $vlcResources -Recurse -Force
+New-Item -ItemType Directory -Force -Path $apertiumBin, $apertiumShare | Out-Null
 $engineBin = Join-Path $engineExtract 'apertium-all-dev/bin'
 $engineFiles = @(
     'lt-proc.exe', 'lrx-proc.exe', 'apertium-deshtml.exe', 'apertium-rehtml.exe', 'apertium-interchunk.exe',
@@ -76,11 +67,10 @@ Copy-Item -LiteralPath $license -Destination (Join-Path $apertiumResources 'COPY
 @"
 Nuvox Desktop · recursos nativos x64
 
-VLC 3.0.24 (VideoLAN)
-Binarios  $vlcUrl
-SHA-256   $vlcSha
-Fuentes   https://get.videolan.org/vlc/3.0.24/
-Licencia  vlc/COPYING.txt
+libmpv x64
+Binario   libmpv-2.dll
+SHA-256   $((Get-FileHash -LiteralPath $mpv).Hash)
+Proyecto  https://github.com/mpv-player/mpv
 
 Apertium para Windows (Apertium Project)
 Binarios  $engineUrl

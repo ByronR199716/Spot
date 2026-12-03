@@ -171,12 +171,20 @@ data class SubtitlePlaybackTrack(
     val mimeType: String
 )
 
+data class VideoPlaybackCandidate(
+    val url: String,
+    val height: Int,
+    val audioUrl: String? = null,
+    val codec: String? = null
+)
+
 data class VideoPlaybackSources(
     val progressiveUrl: String?,
     val videoOnlyUrl: String?,
     val videoOnlyHeight: Int?,
     val audioUrl: String?,
-    val subtitles: List<SubtitlePlaybackTrack> = emptyList()
+    val subtitles: List<SubtitlePlaybackTrack> = emptyList(),
+    val candidates: List<VideoPlaybackCandidate> = emptyList()
 )
 
 // --- Modelos para Podcasts ---
@@ -547,6 +555,8 @@ object YTMusicApi {
         connection.requestMethod = "POST"
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
+        val language = catalogLanguage(catalogCountry)
+        connection.setRequestProperty("Accept-Language", "$language-$catalogCountry,$language;q=0.9")
         connection.setRequestProperty("Content-Type", "application/json")
         connection.setRequestProperty("X-Origin", ORIGIN)
         connection.setRequestProperty("Referer", "$ORIGIN/")
@@ -1696,12 +1706,12 @@ object YTMusicApi {
             val extractor = youtube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
             extractor.fetchPage()
 
-            val progressive = extractor.videoStreams
-                .filter { it.isUrl }
-                .maxByOrNull { it.height }
+            val progressiveStreams = extractor.videoStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
+            val adaptiveStreams = extractor.videoOnlyStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
+            val progressive = progressiveStreams.maxByOrNull { it.height }
 
-            val videoOnly = extractor.videoOnlyStreams
-                .filter { it.isUrl && it.height <= maxHeight }
+            val videoOnly = adaptiveStreams
+                .filter { it.height <= maxHeight }
                 .maxWithOrNull(
                     compareBy({ it.height }, { if (it.format == MediaFormat.MPEG_4) 1 else 0 })
                 )
@@ -1712,7 +1722,7 @@ object YTMusicApi {
                 m4aCandidates else audioCandidates
                     ).maxByOrNull { it.averageBitrate }
 
-            if (progressive == null && videoOnly == null) return null
+            if (progressive == null && adaptiveStreams.isEmpty()) return null
 
             // Subtítulos WebVTT: Media3 los descarga y los muestra al activarlos
             // desde el botón de subtítulos.
@@ -1735,7 +1745,21 @@ object YTMusicApi {
                 videoOnlyUrl = videoOnly?.content,
                 videoOnlyHeight = videoOnly?.height,
                 audioUrl = audio?.content,
-                subtitles = subtitles
+                subtitles = subtitles,
+                candidates = buildList {
+                    for (stream in progressiveStreams) {
+                        add(VideoPlaybackCandidate(stream.content, stream.height, codec = stream.codec))
+                    }
+                    for (stream in adaptiveStreams.sortedByDescending { it.format == MediaFormat.MPEG_4 }) {
+                        val preferredAudio = audioCandidates.sortedWith(
+                            compareByDescending<AudioStream> { stream.format == MediaFormat.MPEG_4 && it.format == MediaFormat.M4A }
+                                .thenByDescending { it.averageBitrate }
+                        ).distinctBy { it.format }.take(2)
+                        for (track in preferredAudio) {
+                            add(VideoPlaybackCandidate(stream.content, stream.height, track.content, stream.codec))
+                        }
+                    }
+                }.distinct()
             )
         } catch (e: Exception) {
             PlatformLog.e("NuvoxVideo", "Fallo extrayendo video: ${e.message}", e)
@@ -2930,8 +2954,11 @@ object YTMusicApi {
             if (rawResults.size < 8) {
                 try {
                     val youtube = NewPipe.getService(0)
-                    val extractor =
-                        youtube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                    val country = catalogCountry
+                    val extractor = youtube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId").apply {
+                        forceLocalization(Localization(catalogLanguage(country)))
+                        forceContentCountry(ContentCountry(country))
+                    }
                     extractor.fetchPage()
 
                     val relatedItems = extractor.relatedItems?.items.orEmpty()

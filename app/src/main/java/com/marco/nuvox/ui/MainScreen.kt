@@ -43,6 +43,7 @@ import androidx.media3.session.MediaController
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import com.marco.nuvox.data.SpotifyLinkResolver
+import com.marco.nuvox.data.SpotifyPlaylistImporter
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -97,7 +98,6 @@ fun MainScreen(
 
     var showFullScreenPlayer by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
-    var showConnect by remember { mutableStateOf(false) }
     var activeSearchQuery by rememberSaveable { mutableStateOf("") }
     var searchSongsOnly by rememberSaveable { mutableStateOf(false) }
 
@@ -108,23 +108,46 @@ fun MainScreen(
     val context = LocalContext.current
     AppSettings.init(context)
     val accentColor = Color(AppSettings.accentColorHex)
-    if (showConnect) {
-        com.marco.nuvox.connect.AndroidConnectDialog(controller) { showConnect = false }
+
+    var playlistImportLink by remember { mutableStateOf<String?>(null) }
+    var pendingSpotifyTrack by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(incomingLink) {
+        val incoming = incomingLink ?: return@LaunchedEffect
+        val link = try {
+            if (SpotifyPlaylistImporter.extractPlaylistId(incoming) != null ||
+                SpotifyLinkResolver.extractTrackId(incoming) != null
+            ) incoming else SpotifyPlaylistImporter.resolveShortLink(incoming)
+        } catch (_: java.io.IOException) {
+            null
+        }
+        when {
+            SpotifyPlaylistImporter.extractPlaylistId(link) != null -> playlistImportLink = link
+            link != null && SpotifyLinkResolver.extractTrackId(link) != null -> pendingSpotifyTrack = link
+            else -> Toast.makeText(context, "No se pudo abrir ese enlace de Spotify", Toast.LENGTH_LONG).show()
+        }
+        onIncomingLinkConsumed()
     }
 
-    // Link de Spotify recibido (compartir → Nuvox, o tocar el link): se busca en YouTube Music y se reproduce.
-    LaunchedEffect(incomingLink, controller) {
-        val link = incomingLink ?: return@LaunchedEffect
-        // Si el reproductor todavía no está listo, esperamos: este efecto se reintenta cuando aparezca.
+    LaunchedEffect(pendingSpotifyTrack, controller) {
+        val link = pendingSpotifyTrack ?: return@LaunchedEffect
         if (controller == null) return@LaunchedEffect
         Toast.makeText(context, "Buscando la canción de Spotify...", Toast.LENGTH_SHORT).show()
-        val song: SearchResult? = SpotifyLinkResolver.resolve(link)
+        val song = SpotifyLinkResolver.resolve(link)
         if (song != null) {
             onSongClick(listOf(song), 0)
         } else {
-            Toast.makeText(context, "No se pudo abrir ese link de Spotify", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "No se pudo abrir ese enlace de Spotify", Toast.LENGTH_LONG).show()
         }
-        onIncomingLinkConsumed()
+        pendingSpotifyTrack = null
+    }
+
+    playlistImportLink?.let { link ->
+        key(link) {
+            SpotifyPlaylistImportDialog(context, link, startImmediately = link.isNotEmpty()) {
+                playlistImportLink = null
+            }
+        }
     }
 
     LaunchedEffect(incomingShortcut, controller) {
@@ -298,7 +321,6 @@ fun MainScreen(
                 onSearch = { query ->
                     showFullScreenPlayer = false
                     showSleepTimerSheet = false
-                    showConnect = false
                     openSearch(query, songsOnly = true)
                     onSharedSongConsumed()
                 },
@@ -563,7 +585,8 @@ fun MainScreen(
                             onPodcastClick = onPodcastClick,
                             onChannelClick = onChannelClick,
                             onNavigateSettings = onNavigateSettings,
-                            onRecentEpisodesClick = onRecentEpisodesClick
+                            onRecentEpisodesClick = onRecentEpisodesClick,
+                            onImportSpotify = { playlistImportLink = "" }
                         )
                     }
 
@@ -777,8 +800,7 @@ fun MainScreen(
                             onClearPlaybackHistory = {
                                 coroutineScope.launch { RecentsStore.clearRecents(context) }
                             },
-                            onSleepTimerClick = onSleepTimerClick,
-                            onConnectClick = { showConnect = true }
+                            onSleepTimerClick = onSleepTimerClick
                         )
                     }
 

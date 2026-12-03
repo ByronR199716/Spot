@@ -152,6 +152,16 @@ internal fun DesktopSettings(
         }
         if (logoError) Text("No se pudo guardar el ícono en esta PC.", color = MaterialTheme.colorScheme.error)
         HorizontalDivider()
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Omitir segmentos con SponsorBlock", modifier = Modifier.weight(1f))
+            Switch(DesktopSponsorBlock.enabled, { enabled ->
+                try {
+                    DesktopSponsorBlock.updateEnabled(enabled)
+                } catch (_: java.io.IOException) {
+                    message = "No se pudo guardar el ajuste de SponsorBlock."
+                }
+            })
+        }
         Text("Ecualizador de música", style = MaterialTheme.typography.titleMedium)
         Box {
             OutlinedButton(onClick = { menu = true }, enabled = presets.isNotEmpty()) {

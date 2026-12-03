@@ -14,8 +14,9 @@
     <application
         android:name=".TubeApp"
         android:allowBackup="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_ondas"
         android:label="Nuvox Tube"
+        android:roundIcon="@mipmap/ic_launcher_ondas"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -26,6 +27,10 @@
             android:launchMode="singleTask"
             android:supportsPictureInPicture="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -70,39 +75,6 @@
                 <data android:host="youtu.be" />
             </intent-filter>
         </activity>
-
-        <activity-alias android:name=".LauncherOriginal" android:targetActivity=".MainActivity"
-            android:enabled="true" android:exported="true" android:label="Nuvox Tube"
-            android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherCinta" android:targetActivity=".MainActivity"
-            android:enabled="false" android:exported="true" android:label="Nuvox Tube"
-            android:icon="@mipmap/ic_launcher_cinta" android:roundIcon="@mipmap/ic_launcher_cinta">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherAnillos" android:targetActivity=".MainActivity"
-            android:enabled="false" android:exported="true" android:label="Nuvox Tube"
-            android:icon="@mipmap/ic_launcher_anillos" android:roundIcon="@mipmap/ic_launcher_anillos">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
-        <activity-alias android:name=".LauncherOndas" android:targetActivity=".MainActivity"
-            android:enabled="false" android:exported="true" android:label="Nuvox Tube"
-            android:icon="@mipmap/ic_launcher_ondas" android:roundIcon="@mipmap/ic_launcher_ondas">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity-alias>
 
         <service
             android:name=".TubePlaybackService"

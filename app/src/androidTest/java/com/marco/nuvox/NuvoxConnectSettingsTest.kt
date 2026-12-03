@@ -1,6 +1,5 @@
 package com.marco.nuvox
 
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -16,7 +15,7 @@ import org.junit.runner.RunWith
 class NuvoxConnectSettingsTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun connectCanBeOpenedBeforeThePlayerIsReady() {
+    @Test fun connectIsHiddenFromSettings() {
         compose.setContent {
             NuvoxTheme {
                 MainScreen(controller = null, onSongClick = { _, _ -> })
@@ -25,7 +24,6 @@ class NuvoxConnectSettingsTest {
 
         compose.onNodeWithContentDescription("Cuenta").performClick()
         compose.onNodeWithText("Ajustes").performClick()
-        compose.onNodeWithText("Nuvox Connect").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Esperando al reproductor…").assertIsDisplayed()
+        compose.onNodeWithText("Nuvox Connect").assertDoesNotExist()
     }
 }

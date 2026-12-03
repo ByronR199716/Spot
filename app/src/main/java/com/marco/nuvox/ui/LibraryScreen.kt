@@ -156,7 +156,8 @@ fun LibraryScreen(
     onPodcastClick: (FollowedPodcast) -> Unit = {},
     onChannelClick: (FollowedChannel) -> Unit = {},
     onNavigateSettings: () -> Unit = {},
-    onRecentEpisodesClick: (() -> Unit)? = null
+    onRecentEpisodesClick: (() -> Unit)? = null,
+    onImportSpotify: () -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1959,6 +1960,19 @@ fun LibraryScreen(
                         coroutineScope.launch { sheetState.hide() }.invokeOnCompletion {
                             showCreateMenuSheet = false
                             showCreateDialog = true
+                        }
+                    }
+                )
+
+                CreateMenuItem(
+                    icon = Icons.Rounded.MusicNote,
+                    title = "Importar playlist de Spotify",
+                    subtitle = "Pegá el enlace de una playlist pública",
+                    onClick = {
+                        coroutineScope.launch {
+                            sheetState.hide()
+                            showCreateMenuSheet = false
+                            onImportSpotify()
                         }
                     }
                 )

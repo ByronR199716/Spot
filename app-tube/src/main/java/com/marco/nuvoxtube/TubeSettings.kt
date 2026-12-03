@@ -24,6 +24,10 @@ internal class TubeSettings(context: Context) {
         get() = prefs.getBoolean("audio_only", false)
         set(value) { prefs.edit().putBoolean("audio_only", value).apply() }
 
+    var sponsorBlockEnabled: Boolean
+        get() = prefs.getBoolean("sponsor_block_enabled", true)
+        set(value) { prefs.edit().putBoolean("sponsor_block_enabled", value).apply() }
+
     var downloadMode: DownloadMode
         get() = runCatching {
             DownloadMode.valueOf(prefs.getString("download_mode", null) ?: DownloadMode.FOLLOW_PLAYBACK.name)

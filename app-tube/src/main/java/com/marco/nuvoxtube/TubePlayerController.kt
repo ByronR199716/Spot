@@ -2,6 +2,7 @@ package com.marco.nuvoxtube
 
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -23,10 +24,12 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
-import com.marco.nuvox.data.SubtitlePlaybackTrack
 import com.marco.nuvox.data.DownloadsStore
+import com.marco.nuvox.data.SponsorSegment
+import com.marco.nuvox.data.SubtitlePlaybackTrack
 import com.marco.nuvox.data.VideoPlaybackSources
 import com.marco.nuvox.data.YTMusicApi
+import com.marco.nuvox.data.fetchSponsorBlockSegments
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,6 +116,8 @@ class TubePlayerController internal constructor(private val context: Context) {
 
     private var activeVideo: TubeVideo? = null
     private var loadJob: Job? = null
+    private var sponsorBlockJob: Job? = null
+    private var sponsorSegments = emptyList<SponsorSegment>()
     /** Fuentes de la última carga, para poder reintentar con otro stream. */
     private var loadedSources: VideoPlaybackSources? = null
     private var loadedQuality = settings.quality
@@ -250,7 +255,8 @@ class TubePlayerController internal constructor(private val context: Context) {
         // Progreso real del reproductor para la barra y el texto de tiempo.
         scope.launch {
             while (isActive) {
-                if (activeVideo != null) {
+                activeVideo?.let { video ->
+                    if (settings.sponsorBlockEnabled) updateSponsorBlock(video.id)
                     _state.update {
                         it.copy(
                             positionMs = player.currentPosition.coerceAtLeast(0L),
@@ -269,6 +275,7 @@ class TubePlayerController internal constructor(private val context: Context) {
     }
 
     private fun selectVideo(video: TubeVideo, startPositionMs: Long, audioOnly: Boolean) {
+        resetSponsorBlock()
         activeVideo = video
         usedProgressiveFallback = false
         usedFreshRetry = false
@@ -460,7 +467,34 @@ class TubePlayerController internal constructor(private val context: Context) {
         player.setPlaybackSpeed(speed)
     }
 
+    private fun updateSponsorBlock(videoId: String) {
+        if (sponsorBlockJob == null) {
+            sponsorBlockJob = scope.launch {
+                sponsorSegments = fetchSponsorBlockSegments(videoId)
+            }
+        }
+        if (!player.isPlaying || !player.isCurrentMediaItemSeekable ||
+            player.currentMediaItem?.mediaId != videoId
+        ) return
+
+        val position = player.currentPosition
+        val segment = sponsorSegments.asSequence()
+            .filter { position >= it.startMs && position < it.endMs }
+            .maxByOrNull { it.endMs } ?: return
+        val duration = player.duration
+        if (duration > 0 && position >= duration) return
+        seekTo(segment.endMs)
+        Toast.makeText(context, "SponsorBlock: ${segment.spanishLabel()}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun resetSponsorBlock() {
+        sponsorBlockJob?.cancel()
+        sponsorBlockJob = null
+        sponsorSegments = emptyList()
+    }
+
     fun stop() {
+        resetSponsorBlock()
         playbackRevision++
         loadJob?.cancel()
         startupWatchdogJob?.cancel()
@@ -480,6 +514,7 @@ class TubePlayerController internal constructor(private val context: Context) {
     }
 
     internal fun release() {
+        resetSponsorBlock()
         playbackRevision++
         loadJob?.cancel()
         startupWatchdogJob?.cancel()
@@ -734,6 +769,7 @@ class TubePlayerController internal constructor(private val context: Context) {
             .build()
 
         val builder = MediaItem.Builder()
+            .setMediaId(video.id)
             .setUri(url)
             .setMediaMetadata(metadata)
 
