@@ -1058,11 +1058,6 @@ private class FavoritesController(private val scope: CoroutineScope) {
 
 private data class Notice(val text: String, val error: Boolean)
 
-// %APPDATA%\Nuvox\downloads
-private val downloadsDir: File by lazy {
-    File(dataDir.parentFile, "downloads").apply { mkdirs() }
-}
-
 // Se baja de a trozos de 8 MB: googlevideo frena los pedidos de archivos enteros.
 
 
@@ -1116,11 +1111,13 @@ private class DownloadsController(private val scope: CoroutineScope) {
 
     fun download(song: Song) {
         if (isDownloaded(song.videoId) || isDownloading(song.videoId)) return
+        val folder = DesktopPreferences.audioDownloads
+        val quality = DesktopPreferences.audioQuality
         updatePending { it + song }
         DownloadStatus.markStart(song.videoId)
         appScope.launch {
             val error: String? = try {
-                fetch(song)
+                fetch(song, folder, quality)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1137,11 +1134,12 @@ private class DownloadsController(private val scope: CoroutineScope) {
     }
 
     /** Devuelve null si salió bien, o el motivo del fallo. */
-    private suspend fun fetch(song: Song): String? {
+    private suspend fun fetch(song: Song, folder: File, quality: com.marco.nuvox.player.AudioQuality): String? {
+        java.nio.file.Files.createDirectories(folder.toPath())
         var lastError = "no se pudo bajar el audio."
         for (attempt in 0 until 3) {
             val url = try {
-                YTMusicApi.getAudioUrl(song.videoId)
+                YTMusicApi.getAudioUrl(song.videoId, quality)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1151,11 +1149,11 @@ private class DownloadsController(private val scope: CoroutineScope) {
                 lastError = "no se pudo obtener el audio de esta canción."
                 break
             }
-            val tmp = File.createTempFile("audio-", ".part", downloadsDir)
+            val tmp = File.createTempFile("audio-", ".part", folder)
             try {
                 val mime = downloadMedia(http, url, tmp, 1024L * 1024 * 1024)
                 val ext = if (mime.contains("webm", ignoreCase = true)) "webm" else "m4a"
-                val dest = File(downloadsDir, "${song.videoId}.$ext")
+                val dest = File(folder, "${song.videoId}.$ext")
                 java.nio.file.Files.move(tmp.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 DownloadsStore.addDownload(
                     dataDir,
@@ -1783,11 +1781,11 @@ private class PlayerController(private val scope: CoroutineScope) {
     var syncedLyricsVisible = false
 
     fun lyricsOffsetMs(videoId: String): Long =
-        lyricsSettings.getString(videoId)?.toLongOrNull() ?: 0L
+        lyricsSettings.getString(videoId)?.toLongOrNull() ?: DesktopPreferences.lyricsOffsetMs
 
     fun saveLyricsOffset(videoId: String, offsetMs: Long): Boolean = try {
         lyricsSettings.edit {
-            if (offsetMs == 0L) remove(videoId) else putString(videoId, offsetMs.toString())
+            if (offsetMs == DesktopPreferences.lyricsOffsetMs) remove(videoId) else putString(videoId, offsetMs.toString())
         }
         true
     } catch (_: java.io.IOException) {
@@ -1905,7 +1903,7 @@ private class PlayerController(private val scope: CoroutineScope) {
     private suspend fun monitorPlayback(p: MpvPlayer) {
         var ready = false
         while (currentCoroutineContext().isActive) {
-            val poll = p.pollPlayback(ready, segments, DesktopSponsorBlock.enabled)
+            val poll = p.pollPlayback(ready, DesktopSponsorBlock.selectedSegments(segments), DesktopSponsorBlock.enabled)
             when (poll.event) {
                 MpvPlayer.Event.READY -> {
                     ready = true
@@ -2107,7 +2105,7 @@ private class PlayerController(private val scope: CoroutineScope) {
                 null
             } else {
                 try {
-                    YTMusicApi.getAudioUrl(song.videoId)
+                    YTMusicApi.getAudioUrl(song.videoId, DesktopPreferences.audioQuality)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -2532,6 +2530,12 @@ private fun PlaybackCover(
 }
 
 // ───────────────────────────── Piezas comunes ─────────────────────────────
+
+internal suspend fun clearDesktopCache() {
+    synchronized(imageCache) { imageCache.clear() }
+    YTMusicApi.clearAudioUrlCache()
+    desktopLyricsTranslator.clearCache()
+}
 
 private fun loadImage(url: String): ImageBitmap? {
     synchronized(imageCache) { imageCache[url] }?.let { return it }
@@ -3364,7 +3368,8 @@ private fun App(
                                         selectedLogo,
                                         logoError,
                                         onLogo,
-                                        player::selectEqualizer
+                                        player::selectEqualizer,
+                                        onImportSpotify = { spotifyImportLink = "" }
                                     )
                                     4 -> TubeDesktop(tubeState, owner, onWatching = { tubeWatching = it },
                                         onVideo = player::pauseForVideo, resumePosition = player::videoResumePosition,
@@ -4164,14 +4169,15 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
 private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
     val song = player.current
     var target by remember { mutableStateOf("es") }
-    var offsetMs by remember(player, song?.videoId) {
+    val defaultOffset = DesktopPreferences.lyricsOffsetMs
+    var offsetMs by remember(player, song?.videoId, defaultOffset) {
         mutableLongStateOf(song?.let { player.lyricsOffsetMs(it.videoId) } ?: 0L)
     }
     Column(modifier.background(RailBg).padding(16.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Letra", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
             if (song != null) {
-                DesktopLyricsOffsetControl(offsetMs) { nextOffset ->
+                DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
                     if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
                 }
             }
@@ -4241,7 +4247,7 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
 }
 
 @Composable
-private fun DesktopLyricsOffsetControl(offsetMs: Long, onOffset: (Long) -> Unit) {
+private fun DesktopLyricsOffsetControl(offsetMs: Long, defaultOffset: Long, onOffset: (Long) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val offsetSeconds = (offsetMs / 1000.0).toString()
     val label = when {
@@ -4254,7 +4260,7 @@ private fun DesktopLyricsOffsetControl(offsetMs: Long, onOffset: (Long) -> Unit)
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(text = { Text("Atrasar 0,5 s") }, onClick = { onOffset(offsetMs - 500L) })
             DropdownMenuItem(text = { Text("Adelantar 0,5 s") }, onClick = { onOffset(offsetMs + 500L) })
-            DropdownMenuItem(text = { Text("Restablecer a 0 s") }, onClick = { onOffset(0L) })
+            DropdownMenuItem(text = { Text("Usar ajuste predeterminado") }, onClick = { onOffset(defaultOffset) })
         }
     }
 }

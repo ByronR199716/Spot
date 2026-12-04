@@ -1336,6 +1336,8 @@ object YTMusicApi {
     private data class AudioCacheKey(val videoId: String, val quality: AudioQuality, val attempt: Int, val country: String)
     private val audioUrlCache = SynchronizedCache<AudioCacheKey, CachedAudioUrl>()
 
+    fun clearAudioUrlCache() = audioUrlCache.clear()
+
     private fun extractExpireEpoch(url: String): Long? {
         return try {
             val fromQuery = URI(url).query

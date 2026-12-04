@@ -33,10 +33,14 @@ public data class SponsorSegment(
     }
 }
 
+public val sponsorBlockCategoryIds: List<String> = listOf("music_offtopic", "sponsor", "intro", "outro", "selfpromo")
+
 public suspend fun fetchSponsorBlockSegments(videoId: String): List<SponsorSegment> =
     withContext(Dispatchers.IO) {
         val id = URLEncoder.encode(videoId, Charsets.UTF_8.name())
-        val categories = "%5B%22music_offtopic%22,%22sponsor%22,%22intro%22,%22outro%22,%22selfpromo%22%5D"
+        val categories = URLEncoder.encode(
+            JsonArray(sponsorBlockCategoryIds.map(::JsonPrimitive)).toString(), Charsets.UTF_8.name()
+        )
         val url = URI.create("https://sponsor.ajay.app/api/skipSegments?videoID=$id&categories=$categories").toURL()
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 5_000

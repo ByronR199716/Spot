@@ -373,18 +373,9 @@ fun SearchScreen(
             ).show()
             coroutineScope.launch {
                 try {
-                    val related = withContext(Dispatchers.IO) {
-                        val primary = com.marco.nuvox.player.SimilarSongsEngine.generate(
-                            context, seedSong, limit = 22, useHistory = !AppSettings.incognitoMode
-                        )
-                        if (primary.size >= 10) {
-                            primary
-                        } else {
-                            val extra = YTMusicApi.searchSongs("${seedSong.artist} exitos")
-                                .filter { it.videoId != seedSong.videoId }
-                            (primary + extra).distinctBy { it.videoId }.take(22)
-                        }
-                    }.filter { it.videoId !in hiddenSongIds }
+                    val related = com.marco.nuvox.player.SimilarSongsEngine.generateMixRelatedSongs(
+                        context, seedSong, useHistory = !AppSettings.incognitoMode
+                    ).filter { it.videoId !in hiddenSongIds }
 
                     if (related.isEmpty()) {
                         Toast.makeText(context, "No se encontraron canciones relacionadas para este mix", Toast.LENGTH_SHORT).show()

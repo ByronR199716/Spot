@@ -48,7 +48,6 @@ internal class DesktopTubeState(dir: File, private val scope: CoroutineScope) {
     val library = TubeLibrary(store::getString) { key, value ->
         store.edit { if (value == null) remove(key) else putString(key, value) }
     }
-    private val downloadDir = File(dir.parentFile, "Tube")
     var revision by mutableIntStateOf(0)
         private set
     var notice by mutableStateOf<String?>(null)
@@ -58,6 +57,7 @@ internal class DesktopTubeState(dir: File, private val scope: CoroutineScope) {
 
     fun download(video: TubeVideo) {
         if (video.id in pending || library.downloads().any { it.id == video.id && it.isDownloaded }) return
+        val downloadDir = DesktopPreferences.videoDownloads
         pending.add(video.id)
         scope.launch {
             try {

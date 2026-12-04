@@ -41,7 +41,7 @@ import javax.swing.JPanel
 internal class TubePlayback {
     var position by mutableLongStateOf(0L)
     var paused by mutableStateOf(false)
-    var quality by mutableIntStateOf(0)
+    var quality by mutableIntStateOf(DesktopPreferences.maxVideoHeight)
     var appliedHeight by mutableIntStateOf(0)
     var speed by mutableFloatStateOf(1f)
     var volume by mutableFloatStateOf(80f)
@@ -108,7 +108,7 @@ internal fun TubePlaybackView(
     LaunchedEffect(video.id, segments == null) {
         if (segments == null) loadedSegments = DesktopSponsorBlock.segments(video.id)
     }
-    val activeSegments by rememberUpdatedState(segments ?: loadedSegments)
+    val activeSegments by rememberUpdatedState(DesktopSponsorBlock.selectedSegments(segments ?: loadedSegments))
 
     fun controlPlayer(action: MpvPlayer.() -> Unit) {
         val engine = player ?: return
@@ -199,7 +199,11 @@ internal fun TubePlaybackView(
                 var created: MpvPlayer? = null
                 try {
                     withContext(mpvDispatcher) {
-                        MpvPlayer(canvas, pollDispatcher = mpvDispatcher).also { created = it }
+                        MpvPlayer(
+                            canvas,
+                            pollDispatcher = mpvDispatcher,
+                            hardwareDecoding = DesktopPreferences.hardwareDecoding
+                        ).also { created = it }
                     }.also { player = it }
                 } catch (e: CancellationException) {
                     withContext(NonCancellable + mpvDispatcher) { created?.close() }
@@ -371,7 +375,7 @@ internal fun TubePlaybackView(
                 if (playback.appliedHeight > 0) {
                     Text("Resolución actual · ${playback.appliedHeight}p", style = MaterialTheme.typography.labelSmall)
                 }
-                TubeChoices(listOf(0, 360, 480, 720, 1080), playback.quality,
+                TubeChoices(DesktopPreferences.videoHeights, playback.quality,
                     { if (it == 0) "Auto" else "${it}p" }) {
                     playback.quality = it
                     selector = null

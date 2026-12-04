@@ -24,7 +24,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -35,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.marco.nuvox.BuildConfig
+import com.marco.nuvox.NuvoxProjectLinks
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.LibraryBackup
 import com.marco.nuvox.data.LibraryImportResult
@@ -43,8 +44,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-
-const val NUVOX_WEBSITE_URL = "https://github.com/musicnuvox-bot/nuvoxmusic"
 
 data class AccountMenuActions(
     val onHistory: () -> Unit = {},
@@ -533,18 +532,8 @@ fun NuvoxFaqBottomSheet(
 @Composable
 fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val accentColor = Color(AppSettings.accentColorHex)
-
-    val pkgInfo = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
-    }
-    val versionName = pkgInfo?.versionName ?: "1.6"
-    val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        pkgInfo?.longVersionCode ?: 7L
-    } else {
-        @Suppress("DEPRECATION")
-        (pkgInfo?.versionCode ?: 7).toLong()
-    }
+    val versionName = BuildConfig.VERSION_NAME
+    val versionCode = BuildConfig.VERSION_CODE
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -559,34 +548,7 @@ fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(76.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(accentColor, Color(0xFF0E5A2A))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(46.dp))
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Text("v$versionName ($versionCode)", color = accentColor, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-            Text("Nuvox Music", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Cliente avanzado de música, podcasts y video", color = Color.Gray, fontSize = 12.sp)
+            NuvoxAboutContent(versionName)
 
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -600,7 +562,7 @@ fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
                 onClick = {
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Probá Nuvox Music para Android (Música, Podcasts, SponsorBlock y Descargas): $NUVOX_WEBSITE_URL")
+                        putExtra(Intent.EXTRA_TEXT, "Probá Nuvox Music para Android (Música, Podcasts, SponsorBlock y Descargas): ${NuvoxProjectLinks.REPOSITORY}")
                     }
                     context.startActivity(Intent.createChooser(intent, "Compartir Nuvox"))
                 }

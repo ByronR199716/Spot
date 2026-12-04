@@ -15,6 +15,20 @@ import java.util.Locale
 
 /** Ordena el mismo conjunto de relacionados con señales locales y límites por artista. */
 object SimilarSongsEngine {
+    suspend fun generateMixRelatedSongs(
+        context: Any,
+        seed: SearchResult,
+        useHistory: Boolean = true
+    ): List<SearchResult> {
+        val limit = 22
+        val primary = generate(context, seed, limit = limit, useHistory = useHistory)
+        if (primary.size >= 10) return primary
+
+        val extra = YTMusicApi.searchSongs("${seed.artist} exitos")
+            .filter { it.videoId != seed.videoId }
+        return (primary + extra).distinctBy { it.videoId }.take(limit)
+    }
+
     suspend fun generate(
         context: Any,
         seed: SearchResult,

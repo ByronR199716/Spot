@@ -78,7 +78,12 @@ object LibraryBackup {
         return json.encodeToString(export)
     }
 
-    suspend fun importLibrary(context: Any, jsonString: String, downloadsDir: File): LibraryImportResult {
+    suspend fun importLibrary(
+        context: Any,
+        jsonString: String,
+        downloadsDir: File,
+        additionalDownloadDirs: List<File> = emptyList()
+    ): LibraryImportResult {
         val export = try {
             decodeBackup(jsonString)
         } catch (e: Exception) {
@@ -103,10 +108,10 @@ object LibraryBackup {
         var restored = 0
         var skipped = 0
         if (export.downloads.isNotEmpty()) restore("descargas") {
-            val root = downloadsDir.canonicalFile.toPath()
+            val roots = (listOf(downloadsDir) + additionalDownloadDirs).map { it.canonicalFile.toPath() }
             for (download in export.downloads.distinctBy { it.videoId to it.isVideo }) {
                 val local = File(download.localPath).canonicalFile
-                if (local.toPath().startsWith(root) && local.isFile) {
+                if (local.isFile && roots.any { local.toPath().startsWith(it) }) {
                     if (DownloadsStore.restoreDownload(context, download.copy(localPath = local.path))) restored++
                 } else skipped++
             }

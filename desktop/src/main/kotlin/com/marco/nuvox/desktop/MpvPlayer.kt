@@ -41,7 +41,8 @@ internal class MpvNativeEvent(pointer: Pointer) : Structure(pointer) {
 internal class MpvPlayer(
     canvas: Canvas? = null,
     userAgent: String? = System.getProperty("nuvox.mpv.userAgent"),
-    private val pollDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val pollDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    hardwareDecoding: Boolean = true
 ) : AutoCloseable {
     enum class Event { READY, FINISHED }
 
@@ -75,7 +76,7 @@ internal class MpvPlayer(
             option("cache-pause", "yes")
             option("cache-pause-initial", if (canvas == null) "yes" else "no")
             option("cache-pause-wait", if (canvas == null) "2" else "1")
-            option("hwdec", "auto-safe")
+            option("hwdec", if (hardwareDecoding) "auto-safe" else "no")
             option("video-sync", "audio")
             if (canvas == null) {
                 option("vid", "no")

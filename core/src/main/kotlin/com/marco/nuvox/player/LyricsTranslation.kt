@@ -54,6 +54,10 @@ class LyricsTranslator(private val engine: LyricsTranslationEngine, private val 
     private val request = Mutex()
     private val lineBreak = Regex("\\s*\\R\\s*")
 
+    suspend fun clearCache() = withContext(Dispatchers.IO) {
+        request.withLock { cache.clear() }
+    }
+
     suspend fun translate(lyrics: LyricsResult, source: String?, target: String): LyricsTranslationResult =
         withContext(Dispatchers.IO) {
             request.withLock {
@@ -124,6 +128,13 @@ class LyricsTranslationCache(
 
     private val fileName = Regex("[a-f0-9]{64}\\.json")
     private val lifetimeMs = 7L * 24 * 60 * 60 * 1_000
+
+    internal fun clear() {
+        if (!directory.exists()) return
+        val files = directory.listFiles { file -> file.isFile && fileName.matches(file.name) }
+            ?: throw IOException("No se pudo leer la caché de traducciones.")
+        files.forEach { java.nio.file.Files.deleteIfExists(it.toPath()) }
+    }
 
     internal fun read(key: String, lineCount: Int): List<String>? = bestEffort {
         val file = File(directory, "$key.json")

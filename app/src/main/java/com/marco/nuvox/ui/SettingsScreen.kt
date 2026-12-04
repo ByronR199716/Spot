@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.marco.nuvox.BuildConfig
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.AppSettings.PlayerLayoutStyle
 import com.marco.nuvox.data.AppSettings.StreamingQuality
@@ -1065,7 +1066,7 @@ fun SettingsScreen(
                                     icon = Icons.Rounded.Info,
                                     title = "Acerca de Nuvox e Info del dispositivo",
                                     subtitle = "Sesiones protegidas con AES-256 • Tocar para más detalles",
-                                    badgeText = "v$versionName",
+                                    badgeText = "v${BuildConfig.VERSION_NAME}",
                                     accent = accent,
                                     onClick = { showAboutSheet = true }
                                 )

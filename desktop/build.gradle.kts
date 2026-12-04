@@ -15,6 +15,7 @@ plugins {
 }
 
 val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
+val desktopPackageVersion = "1.4.6"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -51,6 +52,7 @@ compose.desktop {
     application {
         providers.gradleProperty("desktopJavaHome").orNull?.let { javaHome = it }
         jvmArgs += listOfNotNull(System.getProperty("nuvox.mpv.userAgent")?.let { "-Dnuvox.mpv.userAgent=$it" })
+        jvmArgs += "-Dnuvox.desktop.version=$desktopPackageVersion"
         mainClass = "com.marco.nuvox.desktop.MainKt"
 
         nativeDistributions {
@@ -58,7 +60,7 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             packageName = "Nuvox"
             // Subir en cada versión nueva (formato X.Y.Z) para que el MSI actualice.
-            packageVersion = "1.4.6"
+            packageVersion = desktopPackageVersion
             description = "Nuvox para PC"
             appResourcesRootDir.set(windowsResources)
 

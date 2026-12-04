@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.marco.nuvox.ui.NuvoxAboutContent
 
 @Composable
 internal fun TubeSettingsScreen(
@@ -98,8 +99,10 @@ internal fun TubeSettingsScreen(
                 }
                 TubeRow("Borrar historial", Icons.Rounded.Delete, "Eliminar el historial de este dispositivo") { confirmClearHistory = true }
                 Section("Acerca de")
-                val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
-                TubeRow("Nuvox Tube", Icons.Rounded.Info, "Versión $version", enabled = false) {}
+                NuvoxAboutContent(
+                    BuildConfig.VERSION_NAME,
+                    Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp)
+                )
             }
         }
     }
