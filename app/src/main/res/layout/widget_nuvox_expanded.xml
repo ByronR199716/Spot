@@ -40,9 +40,9 @@
                 android:layout_height="20dp"
                 android:layout_alignParentTop="true"
                 android:layout_alignParentEnd="true"
-                android:src="@drawable/ic_widget_nuvox_waves"
+                android:src="@mipmap/ic_spot"
                 android:tint="#FFFFFF"
-                android:contentDescription="Nuvox" />
+                android:contentDescription="SpotMusic" />
 
             <ImageButton
                 android:id="@+id/widget_fav"
@@ -73,7 +73,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Nuvox Music"
+                    android:text="SpotMusic"
                     android:textColor="#FFFFFF"
                     android:textSize="16sp"
                     android:textStyle="bold" />

@@ -140,7 +140,7 @@ fun PodcastCategoryScreen(
                     list.isEmpty() -> item(key = "category_empty", span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             text = "No se encontraron podcasts en esta categoría. " +
-                                    "Probá de nuevo más tarde.",
+                                    "Prueba de nuevo más tarde.",
                             color = CategorySubtle,
                             fontSize = 14.sp,
                             modifier = Modifier.padding(vertical = 32.dp)

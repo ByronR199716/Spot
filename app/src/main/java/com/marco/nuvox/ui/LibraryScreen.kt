@@ -512,7 +512,7 @@ fun LibraryScreen(
         filteredDownloads.forEach { song ->
             val explicitPid = song.playlistId?.takeIf { it.isNotBlank() }
             val parentFolder = runCatching { File(song.localPath).parentFile }.getOrNull()
-            val diskFolderName = parentFolder?.name?.takeIf { it.isNotBlank() && !it.equals("Nuvox", ignoreCase = true) && !it.equals("downloads", ignoreCase = true) }
+            val diskFolderName = parentFolder?.name?.takeIf { it.isNotBlank() && !it.equals("SpotMusic", ignoreCase = true) && !it.equals("downloads", ignoreCase = true) }
             val matchedPl = if (explicitPid == null) playlists.firstOrNull { pl -> pl.songs.any { it.videoId == song.videoId } } else null
             val matchedAl = if (explicitPid == null && matchedPl == null) savedAlbums.firstOrNull { al -> al.songs.any { it.videoId == song.videoId } } else null
             when {
@@ -871,7 +871,7 @@ fun LibraryScreen(
                                     val message = if (query.isNotBlank())
                                         "No se encontraron canales para \"$query\"."
                                     else
-                                        "Aún no seguís a ningún canal o artista."
+                                        "Aún no sigues a ningún canal o artista."
                                     EmptyLibraryMessage(message)
                                 }
                             } else {
@@ -968,7 +968,7 @@ fun LibraryScreen(
                                         val message = if (query.isNotBlank())
                                             "No se encontraron podcasts para \"$query\"."
                                         else
-                                            "Aún no seguís ningún podcast."
+                                            "Aún no sigues ningún podcast."
                                         EmptyLibraryMessage(message)
                                     }
                                 } else {
@@ -1209,7 +1209,7 @@ fun LibraryScreen(
                                 val message = if (query.isNotBlank())
                                     "No se encontraron canales para \"$query\"."
                                 else
-                                    "Aún no seguís a ningún canal o artista. Tocá \"Seguir\" en un artista, canal o reproductor para verlo acá."
+                                    "Aún no sigues a ningún canal o artista. Toca \"Seguir\" en un artista, canal o reproductor para verlo aquí."
                                 EmptyLibraryMessage(message)
                             }
                         } else {
@@ -1262,7 +1262,7 @@ fun LibraryScreen(
                                             FollowingMessage("No se encontraron episodios para \"$query\".")
                                         } else {
                                             FollowingMessage(
-                                                message = "No se pudieron cargar los episodios. Revisá tu conexión e intentá de nuevo.",
+                                                message = "No se pudieron cargar los episodios. Revisa tu conexión e intenta de nuevo.",
                                                 onRetry = {
                                                     forceNextFeedRefresh = true
                                                     feedReloadKey++
@@ -1301,7 +1301,7 @@ fun LibraryScreen(
                                     val message = if (query.isNotBlank())
                                         "No se encontraron podcasts para \"$query\"."
                                     else
-                                        "Aún no seguís ningún podcast. Tocá \"Agregar podcast\" para sumar el primero."
+                                        "Aún no sigues ningún podcast. Toca \"Agregar podcast\" para sumar el primero."
                                     EmptyLibraryMessage(message)
                                 }
                             } else {
@@ -1330,7 +1330,7 @@ fun LibraryScreen(
                                 val message = if (query.isNotBlank())
                                     "No se encontraron descargas para \"$query\"."
                                 else
-                                    "Todavía no descargaste ninguna canción o video. Tocá el ícono de descarga en el reproductor o en el menú ⋮."
+                                    "Todavía no descargaste ninguna canción o video. Toca el ícono de descarga en el reproductor o en el menú ⋮."
                                 EmptyLibraryMessage(message)
                             }
                         } else {
@@ -1541,7 +1541,7 @@ fun LibraryScreen(
             title = {
                 Column {
                     Text(
-                        text = if (isBatch) "Descargar ${targetSongs.size} elementos" else "Elegí el formato de descarga",
+                        text = if (isBatch) "Descargar ${targetSongs.size} elementos" else "Elige el formato de descarga",
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 19.sp
@@ -1549,7 +1549,7 @@ fun LibraryScreen(
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = if (isBatch) {
-                            "Podés bajar toda la lista solo en audio o con video incluido"
+                            "Puedes bajar toda la lista solo en audio o con video incluido"
                         } else {
                             targetSongs.first().title
                         },
@@ -1743,7 +1743,7 @@ fun LibraryScreen(
                         )
                     )
                     if (result == PinResult.LIMIT_REACHED) {
-                        snackbarHostState.showSnackbar("Ya tenés 4 ítems pineados")
+                        snackbarHostState.showSnackbar("Ya tienes 4 ítems pineados")
                     }
                 }
                 songForOptionsSheet = null
@@ -1845,7 +1845,7 @@ fun LibraryScreen(
                         )
                     )
                     if (result == PinResult.LIMIT_REACHED) {
-                        snackbarHostState.showSnackbar("Ya tenés 4 ítems pineados")
+                        snackbarHostState.showSnackbar("Ya tienes 4 ítems pineados")
                     }
                 }
                 playlistForOptionsSheet = null
@@ -1876,7 +1876,7 @@ fun LibraryScreen(
             },
             text = {
                 Text(
-                    text = "¿Seguro que querés eliminar \"${target.name}\" de Tu Biblioteca?",
+                    text = "¿Seguro que quieres eliminar \"${target.name}\" de Tu Biblioteca?",
                     color = Color(0xFFB3B3B3)
                 )
             },
@@ -1925,7 +1925,7 @@ fun LibraryScreen(
                         )
                     )
                     if (result == PinResult.LIMIT_REACHED) {
-                        snackbarHostState.showSnackbar("Ya tenés 4 ítems pineados")
+                        snackbarHostState.showSnackbar("Ya tienes 4 ítems pineados")
                     }
                 }
                 creatorForOptionsSheet = null
@@ -1967,7 +1967,7 @@ fun LibraryScreen(
                 CreateMenuItem(
                     icon = Icons.Rounded.MusicNote,
                     title = "Importar playlist de Spotify",
-                    subtitle = "Pegá el enlace de una playlist pública",
+                    subtitle = "Pega el enlace de una playlist pública",
                     onClick = {
                         coroutineScope.launch {
                             sheetState.hide()
@@ -2710,7 +2710,7 @@ fun UnifiedChannelsCarousel(
 ) {
     Column {
         Text(
-            text = "Canales que seguís",
+            text = "Canales que sigues",
             color = Color.White,
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,

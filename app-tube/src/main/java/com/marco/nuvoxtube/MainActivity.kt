@@ -114,6 +114,14 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(background = Color.Black, surface = Color.Black)
             ) {
+              ec.spotmusic.access.AccessGate(
+                accent = Color(0xFFE0284F),
+                updatePlatform = null,
+                onLocked = {
+                    mediaController?.stop()
+                    mediaController?.clearMediaItems()
+                },
+              ) {
                 val activePlayback = playback
                 if (activePlayback != null && mediaController != null) {
                     CompositionLocalProvider(LocalTubeMediaController provides mediaController) {
@@ -125,6 +133,7 @@ class MainActivity : ComponentActivity() {
                         else CircularProgressIndicator()
                     }
                 }
+              }
             }
         }
     }
@@ -224,7 +233,7 @@ fun NuvoxTubeApp(
         linkError = null
         val current = { viewModel.isCurrentExternalLink(request) }
         when (val link = request.link) {
-            null -> if (current()) linkError = "Compartí un enlace válido de un video, Short o playlist de YouTube."
+            null -> if (current()) linkError = "Comparte un enlace válido de un video, Short o playlist de YouTube."
             is TubeLink.Playlist -> {
                 val playlist = loadExternalLink { linkedPlaylist(link) }
                 if (!current()) return@LaunchedEffect
@@ -2060,6 +2069,6 @@ private fun Context.openTubeLinkSettings() {
     if (!settings.any { action ->
             runCatching { startActivity(Intent(action, packageUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         }) {
-        Toast.makeText(this, "Abrí los ajustes de SpotTube desde Android.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Abre los ajustes de SpotTube desde Android.", Toast.LENGTH_LONG).show()
     }
 }

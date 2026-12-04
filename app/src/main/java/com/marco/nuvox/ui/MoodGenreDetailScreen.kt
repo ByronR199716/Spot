@@ -91,7 +91,7 @@ fun MoodGenreDetailScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                tell("No se pudo completar la acción. Probá de nuevo.")
+                tell("No se pudo completar la acción. Prueba de nuevo.")
             } finally {
                 actionInProgress = false
             }
@@ -197,7 +197,7 @@ fun MoodGenreDetailScreen(
             // actual. Para chips reales que cambien de categoría sin volver
             // atrás, hace falta rediseñar la navegación (traer la lista de
             // categorías hermanas y cambiar `params` in-place) — no incluido
-            // acá, avisar si se quiere ese alcance.
+            // aquí, avisar si se quiere ese alcance.
             Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Box(
                     modifier = Modifier
@@ -284,7 +284,7 @@ fun MoodGenreDetailScreen(
                                     // tiene un campo dedicado de conteo de
                                     // reproducciones ("146 M reproducciones") —
                                     // si YTMusicApi.getMoodCategoryPlaylists lo
-                                    // expone en el futuro, mostrarlo acá en vez
+                                    // expone en el futuro, mostrarlo aquí en vez
                                     // de/además de subtitle.
                                     if (item.subtitle.isNotBlank()) {
                                         Text(

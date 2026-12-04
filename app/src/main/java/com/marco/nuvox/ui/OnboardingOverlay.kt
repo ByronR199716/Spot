@@ -88,32 +88,32 @@ private val ONBOARDING_STEPS = listOf(
     OnboardingStep(
         badge = "PASO 1 DE 6 • TU ESPACIO",
         title = "Tu perfil y tus cuentas",
-        description = "Tocá tu avatar arriba a la derecha para vincular o cambiar entre varias cuentas de Google sin que se pisen, y para entrar a Descargas offline e Historial de reproducción.",
-        highlightTip = "Podés cambiar de perfil en 1 toque cuando quieras.",
+        description = "Toca tu avatar arriba a la derecha para vincular o cambiar entre varias cuentas de Google sin que se pisen, y para entrar a Descargas offline e Historial de reproducción.",
+        highlightTip = "Puedes cambiar de perfil en 1 toque cuando quieras.",
         icon = Icons.Rounded.AccountCircle,
         position = BubblePosition.TOP_RIGHT_ACCOUNT
     ),
     OnboardingStep(
         badge = "PASO 2 DE 6 • INICIO Y PODCASTS",
         title = "Música y Podcasts a tu medida",
-        description = "Usá las píldoras superiores para filtrar entre Música y Podcasts. En las fichas de Podcast podés activar la campana de alertas, auto-descargar episodios y calificar programas. Los episodios guardan el minuto exacto donde los dejaste.",
-        highlightTip = "En Inicio las carátulas van limpias: mantené presionada una para descargar, agregar a playlist o compartir.",
+        description = "Usa las píldoras superiores para filtrar entre Música y Podcasts. En las fichas de Podcast puedes activar la campana de alertas, auto-descargar episodios y calificar programas. Los episodios guardan el minuto exacto donde los dejaste.",
+        highlightTip = "En Inicio las carátulas van limpias: mantén presionada una para descargar, agregar a playlist o compartir.",
         icon = Icons.Rounded.Podcasts,
         position = BubblePosition.TOP_LEFT_PILLS
     ),
     OnboardingStep(
         badge = "PASO 3 DE 6 • REPRODUCTOR PRO",
         title = "Video con SponsorBlock, Letras y Karaoke",
-        description = "En el reproductor contás con salto automático de intros/espónsors (SponsorBlock), gestos de brillo y volumen en pantalla, letras sincronizadas y modo Karaoke a pantalla completa.",
-        highlightTip = "También podés agregar el Widget de SpotMusic en la pantalla de inicio de tu celular.",
+        description = "En el reproductor cuentas con salto automático de intros/espónsors (SponsorBlock), gestos de brillo y volumen en pantalla, letras sincronizadas y modo Karaoke a pantalla completa.",
+        highlightTip = "También puedes agregar el Widget de SpotMusic en la pantalla de inicio de tu celular.",
         icon = Icons.Rounded.OndemandVideo,
         position = BubblePosition.CENTER_PLAYER_VIDEO
     ),
     OnboardingStep(
         badge = "PASO 4 DE 6 • BUSCADOR INTELIGENTE",
         title = "Categorías, Conciertos y Reconocedor",
-        description = "En Buscar tenés conciertos en vivo, audiolibros y rankings de Spotify. Tocá el micrófono para que Google identifique la canción que suena o la melodía que tarareás.",
-        highlightTip = "Usá los 3 puntos de cualquier canción para iniciar un Mix IA o descargarla offline.",
+        description = "En Buscar tienes conciertos en vivo, audiolibros y rankings de Spotify. Toca el micrófono para que Google identifique la canción que suena o la melodía que tarareas.",
+        highlightTip = "Usa los 3 puntos de cualquier canción para iniciar un Mix IA o descargarla offline.",
         icon = Icons.Rounded.Mic,
         position = BubblePosition.BOTTOM_SEARCH
     ),
@@ -121,15 +121,15 @@ private val ONBOARDING_STEPS = listOf(
         badge = "PASO 5 DE 6 • TU BIBLIOTECA",
         title = "Pulso Musical y Listas Inteligentes",
         description = "Tu Biblioteca genera automáticamente las listas 'En repetición', 'Recién sumadas' y 'Joyas olvidadas', limpia canciones duplicadas y te permite fijar hasta 4 favoritos arriba.",
-        highlightTip = "Tus descargas y tu historial los encontrás en el menú de tu perfil.",
+        highlightTip = "Tus descargas y tu historial los encuentras en el menú de tu perfil.",
         icon = Icons.Rounded.LibraryMusic,
         position = BubblePosition.BOTTOM_LIBRARY
     ),
     OnboardingStep(
         badge = "PASO 6 DE 6 • AJUSTES",
         title = "Todo en una lista clara",
-        description = "Entrá desde tu avatar > Ajustes: apariencia y país, reproducción, ecualizador, privacidad, copia de seguridad (exportar y restaurar) y ayuda, todo ordenado en categorías simples.",
-        highlightTip = "Podés volver a ver esta guía desde Ajustes > Ayuda y Acerca de.",
+        description = "Entra desde tu avatar > Ajustes: apariencia y país, reproducción, ecualizador, privacidad, copia de seguridad (exportar y restaurar) y ayuda, todo ordenado en categorías simples.",
+        highlightTip = "Puedes volver a ver esta guía desde Ajustes > Ayuda y Acerca de.",
         icon = Icons.Rounded.Settings,
         position = BubblePosition.TOP_RIGHT_ACCOUNT
     )

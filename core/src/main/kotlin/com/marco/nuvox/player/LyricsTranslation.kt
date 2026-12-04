@@ -68,7 +68,7 @@ class LyricsTranslator(private val engine: LyricsTranslationEngine, private val 
                 } catch (problem: LyricsTranslationUnavailable) {
                     LyricsTranslationResult.Unavailable(problem.message.orEmpty())
                 } catch (_: Exception) {
-                    LyricsTranslationResult.Unavailable("No se pudo traducir la letra. Reintentá más tarde.")
+                    LyricsTranslationResult.Unavailable("No se pudo traducir la letra. Reintenta más tarde.")
                 }
             }
         }
@@ -89,16 +89,16 @@ class LyricsTranslator(private val engine: LyricsTranslationEngine, private val 
             return LyricsTranslationResult.Ready(TranslatedLyrics(it))
         }
         val detected = source ?: engine.detectLanguage(distinct.joinToString("\n").take(4_000))
-            ?: return LyricsTranslationResult.Unavailable("No se pudo detectar el idioma. Elegí el idioma original.")
+            ?: return LyricsTranslationResult.Unavailable("No se pudo detectar el idioma. Elige el idioma original.")
         if (detected == target) return LyricsTranslationResult.Unavailable("La letra ya está en el idioma de destino.")
         if (detected !in languages || target !in languages) {
-            return LyricsTranslationResult.Unavailable("El motor no admite este idioma. Revisá el idioma original y el destino.")
+            return LyricsTranslationResult.Unavailable("El motor no admite este idioma. Revisa el idioma original y el destino.")
         }
         val translated = engine.translateLines(distinct, detected, target)
         if (translated.size != distinct.size || translated.any(String::isBlank) ||
             translated.sumOf(String::length) > 48_000
         ) {
-            return LyricsTranslationResult.Unavailable("La traducción quedó incompleta. Reintentá más tarde.")
+            return LyricsTranslationResult.Unavailable("La traducción quedó incompleta. Reintenta más tarde.")
         }
         val byLine = distinct.zip(translated.map { lineBreak.replace(it.trim(), " ") }).toMap()
         val aligned = original.map { byLine[it] ?: it }

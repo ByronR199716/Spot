@@ -94,7 +94,7 @@ fun RecentEpisodesScreen(
     }
 
     // "Podcasts": el canal del episodio coincide con el nombre de un podcast
-    // que seguís. "Reproducido": ya terminado.
+    // que sigues. "Reproducido": ya terminado.
     val followedTitles = remember(followedPodcasts) {
         followedPodcasts.map { it.title.trim().lowercase() }.toSet()
     }
@@ -159,9 +159,9 @@ fun RecentEpisodesScreen(
         if (filtered.isEmpty()) {
             val message = when {
                 episodes.isEmpty() ->
-                    "Todavía no hay episodios recientes. Cuando escuches un podcast o un episodio largo, va a aparecer acá con tu avance."
+                    "Todavía no hay episodios recientes. Cuando escuches un podcast o un episodio largo, va a aparecer aquí con tu avance."
                 filter == RecentsFilter.PODCASTS ->
-                    "No hay episodios recientes de los podcasts que seguís."
+                    "No hay episodios recientes de los podcasts que sigues."
                 else ->
                     "Todavía no terminaste ningún episodio."
             }

@@ -55,7 +55,7 @@ class MusicDownloadWorker(
             // permiso y funciona en todos los Android soportados.
             val musicDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
                 ?: context.filesDir  // fallback a almacenamiento interno si el externo no está disponible
-            val baseNuvoxDir = File(musicDir, "Nuvox").apply { mkdirs() }
+            val baseNuvoxDir = File(musicDir, "SpotMusic").apply { mkdirs() }
 
             val targetDir = if (!playlistName.isNullOrBlank()) {
                 val safeFolder = playlistName.replace(Regex("[\\\\/:*?\"<>|]"), "").trim()

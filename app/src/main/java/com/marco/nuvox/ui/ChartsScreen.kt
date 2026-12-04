@@ -58,7 +58,7 @@ private fun HomeItem.toSearchResult() = SearchResult(
 // Sin verificar: si Charts trae un shelf de "Top videos musicales" (16:9),
 // hoy lo trata como canción normal y lo intenta reproducir en audio directo
 // — no tiene el menú "Ver video"/"Solo audio" que sí tiene ExploreScreen
-// (VideoPlayerDialog). Agregar ese mecanismo acá si hace falta.
+// (VideoPlayerDialog). Agregar ese mecanismo aquí si hace falta.
 @Composable
 fun ChartsScreen(
     browseId: String,

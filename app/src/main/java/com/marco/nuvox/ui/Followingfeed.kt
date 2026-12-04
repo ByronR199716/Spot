@@ -118,7 +118,7 @@ fun FollowingEmptyState(onExploreClick: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(16.dp))
         Text(
-            text = "Todavía no seguís ningún podcast",
+            text = "Todavía no sigues ningún podcast",
             color = Color.White,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
@@ -126,7 +126,7 @@ fun FollowingEmptyState(onExploreClick: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Seguí tus podcasts favoritos y acá vas a ver sus episodios más recientes.",
+            text = "Sigue tus podcasts favoritos y aquí vas a ver sus episodios más recientes.",
             color = Color.Gray,
             fontSize = 14.sp,
             textAlign = TextAlign.Center

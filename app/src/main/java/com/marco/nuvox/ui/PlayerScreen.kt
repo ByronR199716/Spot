@@ -2870,7 +2870,7 @@ private fun LyricsBody(
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    text = "No se pudo cargar la letra. Revisá tu conexión.",
+                    text = "No se pudo cargar la letra. Revisa tu conexión.",
                     color = Color.White,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center

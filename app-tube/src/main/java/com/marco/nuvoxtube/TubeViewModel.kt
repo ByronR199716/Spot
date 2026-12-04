@@ -93,7 +93,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val root = application.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: File(application.filesDir, "music")
-            val directory = File(root, "NuvoxTube")
+            val directory = File(root, "SpotTube")
             try {
                 for (download in downloads.first()) {
                     download.legacyTubeSibling(directory)?.let { DownloadsStore.restoreDownload(application, it) }
@@ -255,9 +255,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                     isLoading = false,
                     error = when {
                         items.isNotEmpty() -> null
-                        failed -> "No se pudieron cargar los videos. Revisá tu conexión."
+                        failed -> "No se pudieron cargar los videos. Revisa tu conexión."
                         mode == FeedMode.SUBSCRIPTIONS ->
-                            "Todavía no seguís ningún canal. Suscribite desde un video para ver sus novedades acá."
+                            "Todavía no sigues ningún canal. Suscribite desde un video para ver sus novedades aquí."
                         mode == FeedMode.LIBRARY ->
                             when (librarySection) {
                                 LibrarySection.HISTORY -> "Todavía no viste ningún video."

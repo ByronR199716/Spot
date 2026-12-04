@@ -589,7 +589,7 @@ class TubePlayerController internal constructor(private val context: Context) {
                     it.copy(
                         isBuffering = false,
                         error = "No se pudo obtener la fuente de este video. " +
-                            "Revisá tu conexión y tocá para reintentar."
+                            "Revisa tu conexión y toca para reintentar."
                     )
                 }
                 return@launch

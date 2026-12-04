@@ -53,7 +53,7 @@ private fun matches(value: String, expected: ByteString): Boolean =
         MessageDigest.isEqual(it.toByteArray(), expected.toByteArray())
     } == true
 private fun elapsedMs() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-private fun deviceName(name: String) = name.filterNot(Char::isISOControl).take(60).ifBlank { "Nuvox" }
+private fun deviceName(name: String) = name.filterNot(Char::isISOControl).take(60).ifBlank { "SpotMusic" }
 
 fun InetAddress.isConnectLanAddress(): Boolean =
     this is Inet4Address && (isSiteLocalAddress || isLinkLocalAddress)

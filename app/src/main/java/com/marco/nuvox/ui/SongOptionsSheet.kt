@@ -280,7 +280,7 @@ fun SongOptionsSheet(
                     OptionRow(
                         icon = Icons.Rounded.PushPin,
                         label = "Crear acceso directo en Inicio",
-                        subtitle = "Abrí este contenido desde el inicio del teléfono",
+                        subtitle = "Abre este contenido desde el inicio del teléfono",
                         tint = Color.White,
                         onClick = onPinToShortcut
                     )

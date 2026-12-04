@@ -1896,7 +1896,7 @@ private fun LazyListScope.podcastsTab(
         if (recentEpisodes.isEmpty()) {
             item(key = "podcast_saved_empty") {
                 Text(
-                    text = "Todavía no tenés episodios guardados o escuchados recientemente.",
+                    text = "Todavía no tienes episodios guardados o escuchados recientemente.",
                     color = Color(0xFFB3B3B3),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
@@ -1967,7 +1967,7 @@ private fun LazyListScope.podcastsTab(
             item(key = "podcast_search_empty") {
                 Text(
                     text = "No se encontraron podcasts para \"${query.trim()}\". " +
-                            "Probá con otro tema o con una palabra más corta.",
+                            "Prueba con otro tema o con una palabra más corta.",
                     color = Color(0xFFB3B3B3),
                     fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 32.dp)

@@ -11,7 +11,7 @@ import kotlinx.serialization.json.Json
 
 // Mismo patrón que FollowedArtist (ver ArtistsStore.kt): browseId es el
 // identificador único del programa (show) en YT Music, análogo a lo que
-// "name" cumple para FollowedArtist — pero acá sí hay un id estable, así que
+// "name" cumple para FollowedArtist — pero aquí sí hay un id estable, así que
 // se usa ese en vez de comparar por texto.
 @Serializable
 data class FollowedPodcast(

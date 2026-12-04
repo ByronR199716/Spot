@@ -13,9 +13,9 @@
         android:layout_height="18dp"
         android:layout_alignParentTop="true"
         android:layout_alignParentEnd="true"
-        android:src="@drawable/ic_widget_nuvox_waves"
+        android:src="@mipmap/ic_spot"
         android:tint="#1DB954"
-        android:contentDescription="Nuvox" />
+        android:contentDescription="SpotMusic" />
 
     <!-- Portada del Álbum -->
     <ImageView
@@ -58,7 +58,7 @@
             android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Nuvox Music"
+            android:text="SpotMusic"
             android:textColor="#FFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />

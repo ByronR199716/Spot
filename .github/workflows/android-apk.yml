@@ -58,19 +58,19 @@ jobs:
           NUVOX_KEY_ALIAS: ${{ secrets.ALIAS }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-configuration-cache :app:assembleRelease :app-tube:assembleRelease
+          ./gradlew --no-configuration-cache -PspotVersionCode=$((100 + ${{ github.run_number }})) -PspotVersionName=1.0.${{ github.run_number }} :app:assembleRelease :app-tube:assembleRelease
           mkdir -p salida
-          cp app/build/outputs/apk/release/*.apk salida/Spot-Musica.apk
-          cp app-tube/build/outputs/apk/release/*.apk salida/Spot-Tube.apk
+          cp app/build/outputs/apk/release/*.apk salida/SpotMusic.apk
+          cp app-tube/build/outputs/apk/release/*.apk salida/SpotTube.apk
 
       - name: Compilar APK (debug)
         if: steps.firma.outputs.firmado != 'true'
         run: |
           chmod +x gradlew
-          ./gradlew --no-configuration-cache :app:assembleDebug :app-tube:assembleDebug
+          ./gradlew --no-configuration-cache -PspotVersionCode=$((100 + ${{ github.run_number }})) -PspotVersionName=1.0.${{ github.run_number }} :app:assembleDebug :app-tube:assembleDebug
           mkdir -p salida
-          cp app/build/outputs/apk/debug/*.apk salida/Spot-Musica-debug.apk
-          cp app-tube/build/outputs/apk/debug/*.apk salida/Spot-Tube-debug.apk
+          cp app/build/outputs/apk/debug/*.apk salida/SpotMusic.apk
+          cp app-tube/build/outputs/apk/debug/*.apk salida/SpotTube.apk
 
       - name: Borrar llave
         if: always()

@@ -147,7 +147,7 @@ fun AddToPlaylistDialog(
                 if (playlists.isEmpty()) {
                     if (!isCreatingNew) {
                         Text(
-                            text = "Todavía no tenés playlists guardadas. Tocá \"Nueva playlist\" arriba para crear la primera.",
+                            text = "Todavía no tienes playlists guardadas. Toca \"Nueva playlist\" arriba para crear la primera.",
                             color = Color.Gray,
                             fontSize = 14.sp
                         )

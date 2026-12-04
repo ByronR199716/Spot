@@ -104,7 +104,7 @@ fun EqualizerSettingsSection(vm: EqualizerViewModel = viewModel()) {
         val i = info
         if (i == null) {
             Text(
-                text = "Reproducí una canción para que el sistema informe las bandas disponibles. " +
+                text = "Reproduce una canción para que el sistema informe las bandas disponibles. " +
                         "Si ya está sonando y no aparecen, este dispositivo no trae ecualizador.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Color(0xFFB3B3B3),

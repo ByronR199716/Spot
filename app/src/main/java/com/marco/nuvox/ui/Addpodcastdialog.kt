@@ -240,7 +240,7 @@ fun AddPodcastDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            "No se encontraron podcasts para \"${query.trim()}\". Probá con otro tema o con una palabra más corta.",
+                            "No se encontraron podcasts para \"${query.trim()}\". Prueba con otro tema o con una palabra más corta.",
                             color = Color.Gray,
                             fontSize = 14.sp
                         )

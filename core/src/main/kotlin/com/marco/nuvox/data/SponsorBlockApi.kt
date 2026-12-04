@@ -45,7 +45,7 @@ public suspend fun fetchSponsorBlockSegments(videoId: String): List<SponsorSegme
         val conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 5_000
             readTimeout = 5_000
-            setRequestProperty("User-Agent", "NuvoxAndroid/1.6")
+            setRequestProperty("User-Agent", "SpotMusicAndroid/1.0")
         }
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return@withContext emptyList()

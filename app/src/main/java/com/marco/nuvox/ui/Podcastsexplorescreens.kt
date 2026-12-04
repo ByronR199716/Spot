@@ -498,7 +498,7 @@ private object SpotifyPodcastChartsApi {
 // ============================================================================
 // FILTRO "SOLO ARGENTINA" PARA PODCASTS
 // ============================================================================
-// YT Music no informa el país de un podcast, así que "argentino" se define acá:
+// YT Music no informa el país de un podcast, así que "argentino" se define aquí:
 //  1) figura en las listas de Argentina de esta pantalla (Top / Tendencias) o en EXTRA_TITLES;
 //  2) su autor es uno de esas listas o un medio argentino conocido (AR_OUTLETS); o
 //  3) su título o autor menciona Argentina, Buenos Aires o Tucumán.
@@ -623,7 +623,7 @@ fun PodcastsEntryCard(onClick: () -> Unit) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Explorá rankings, nuevos lanzamientos y categorías",
+                text = "Explora rankings, nuevos lanzamientos y categorías",
                 color = Color.White.copy(alpha = 0.9f),
                 fontSize = 13.sp
             )
@@ -1901,9 +1901,9 @@ fun PodcastTopicScreen(
                     ) {
                         Text(
                             text = if (argentinaOnly) {
-                                "Todavía no encontramos podcasts argentinos para \"$title\". Probá con otro tema."
+                                "Todavía no encontramos podcasts argentinos para \"$title\". Prueba con otro tema."
                             } else {
-                                "No se encontraron podcasts para \"$title\". Probá con otro tema."
+                                "No se encontraron podcasts para \"$title\". Prueba con otro tema."
                             },
                             color = Color.Gray,
                             fontSize = 14.sp
@@ -2493,7 +2493,7 @@ private fun AudiobookCategoryDetailView(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Explorá toda la colección de ${category.title.lowercase()} y elegí cuál escuchar",
+                        text = "Explora toda la colección de ${category.title.lowercase()} y elige cuál escuchar",
                         color = Color(0xFFD0D0D0),
                         fontSize = 13.sp
                     )

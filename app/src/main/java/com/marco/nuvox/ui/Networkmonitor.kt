@@ -156,7 +156,7 @@ fun OfflineEmptyState(
             text = if (isOffline)
                 "Tus descargas te esperan. Ve a Tu Biblioteca para escuchar música sin conexión."
             else
-                "Algo salió mal de nuestro lado. Probá de nuevo en un rato.",
+                "Algo salió mal de nuestro lado. Prueba de nuevo en un rato.",
             color = Color(0xFFA7A7A7),
             fontSize = 14.sp,
             textAlign = TextAlign.Center

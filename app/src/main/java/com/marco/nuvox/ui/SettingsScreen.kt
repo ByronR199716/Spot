@@ -464,7 +464,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = selectedCategory?.subtitle ?: "Personalizá cada detalle de tu experiencia en SpotMusic",
+                    text = selectedCategory?.subtitle ?: "Personaliza cada detalle de tu experiencia en SpotMusic",
                     color = SubtleText,
                     fontSize = 12.sp,
                     maxLines = 2,
@@ -515,6 +515,9 @@ fun SettingsScreen(
                             onLoginClick()
                         }
                     )
+
+                    // "Mi acceso" de SpotMusic (tiempo restante del código).
+                    ec.spotmusic.access.AccessStatusCard()
 
                     Spacer(Modifier.height(4.dp))
 
@@ -569,7 +572,7 @@ fun SettingsScreen(
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.Style,
                                     title = "Modo de pantalla del reproductor",
-                                    subtitle = "Cambiá entre carátula centrada o fondo inmersivo vertical",
+                                    subtitle = "Cambia entre carátula centrada o fondo inmersivo vertical",
                                     options = PlayerLayoutStyle.entries.map { it to it.label },
                                     selected = AppSettings.playerLayoutStyle,
                                     badgeOverride = AppSettings.playerLayoutStyle.shortLabel,
@@ -597,7 +600,7 @@ fun SettingsScreen(
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.ColorLens,
                                     title = "Color de acento principal",
-                                    subtitle = "Personalizá botones, indicadores y resaltados de SpotMusic",
+                                    subtitle = "Personaliza botones, indicadores y resaltados de SpotMusic",
                                     options = AppSettings.AVAILABLE_ACCENT_COLORS,
                                     selected = AppSettings.accentColorHex,
                                     accent = accent,
@@ -804,7 +807,7 @@ fun SettingsScreen(
                                 SettingsSwitchRow(
                                     icon = Icons.Rounded.Fullscreen,
                                     title = "Mantener pantalla encendida en Letras",
-                                    subtitle = "Evita que el teléfono se bloquee mientras seguís la letra",
+                                    subtitle = "Evita que el teléfono se bloquee mientras sigues la letra",
                                     checked = AppSettings.keepScreenOnLyrics,
                                     accent = accent,
                                     onCheckedChange = { AppSettings.updateKeepScreenOnLyrics(it) }
@@ -854,7 +857,7 @@ fun SettingsScreen(
                                 SettingsRow(
                                     icon = Icons.Rounded.Download,
                                     title = "Modelos de traducción",
-                                    subtitle = "Consultá y eliminá los modelos descargados",
+                                    subtitle = "Consulta y elimina los modelos descargados",
                                     accent = accent,
                                     onClick = { showLyricsModels = true }
                                 )
@@ -982,7 +985,7 @@ fun SettingsScreen(
                                 SettingsSwitchRow(
                                     icon = Icons.Rounded.VisibilityOff,
                                     title = "Sesión privada (Modo Incógnito)",
-                                    subtitle = "Escuchá música sin guardar historial de reproducción ni búsquedas",
+                                    subtitle = "Escucha música sin guardar historial de reproducción ni búsquedas",
                                     checked = AppSettings.incognitoMode,
                                     accent = accent,
                                     onCheckedChange = { AppSettings.updateIncognitoMode(it) }
@@ -1106,7 +1109,7 @@ fun SettingsScreen(
                 } else {
                     Toast.makeText(
                         context,
-                        "La sesión de ${selected.name} expiró. Iniciá sesión nuevamente.",
+                        "La sesión de ${selected.name} expiró. Inicia sesión nuevamente.",
                         Toast.LENGTH_LONG
                     ).show()
                     onLoginClick()
@@ -1265,7 +1268,7 @@ private fun PlayerStyleVisualSelector(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "Tocá una tarjeta para cambiar cómo se ve el reproductor en vertical",
+            text = "Toca una tarjeta para cambiar cómo se ve el reproductor en vertical",
             color = SubtleText,
             fontSize = 12.sp
         )
@@ -1724,9 +1727,9 @@ private fun AccountHeroCard(
                         loggedIn ->
                             "Recomendaciones y biblioteca sincronizadas"
                         totalAccounts > 0 ->
-                            "Tenés $totalAccounts ${if (totalAccounts == 1) "cuenta guardada" else "cuentas guardadas"}. Tocá para activar una."
+                            "Tienes $totalAccounts ${if (totalAccounts == 1) "cuenta guardada" else "cuentas guardadas"}. Toca para activar una."
                         else ->
-                            "Conectá una o varias cuentas de Google para personalizar SpotMusic."
+                            "Conecta una o varias cuentas de Google para personalizar SpotMusic."
                     },
                     color = SubtleText,
                     fontSize = 12.sp,
@@ -1885,7 +1888,7 @@ private fun AccountSwitcherDialog(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Tocá una cuenta para cambiar tu sesión al instante",
+                    text = "Toca una cuenta para cambiar tu sesión al instante",
                     color = SubtleText,
                     fontSize = 12.sp
                 )
@@ -1949,7 +1952,7 @@ private fun AccountSwitcherDialog(
                             }
                             Text(
                                 text = acc.email.ifBlank {
-                                    if (isActive) "En uso actualmente" else "Tocá para activar"
+                                    if (isActive) "En uso actualmente" else "Toca para activar"
                                 },
                                 color = if (isActive) accent else SubtleText,
                                 fontSize = 11.sp,
@@ -2061,7 +2064,7 @@ private fun EditAccountDialog(
     var name by remember(account) { mutableStateOf(account.name) }
     var email by remember(account) {
         mutableStateOf(
-            if (account.email.startsWith("Sesión") || account.email.startsWith("Tocá")) ""
+            if (account.email.startsWith("Sesión") || account.email.startsWith("Toca")) ""
             else account.email
         )
     }

@@ -40,7 +40,7 @@ internal class AndroidLyricsTranslation(private val context: Context) : LyricsTr
                 .filterNot { models.isModelDownloaded(it).awaitResult() }
             if (missing.isNotEmpty()) {
                 if (!hasInternetWifi()) {
-                    throw LyricsTranslationUnavailable("Conectate a Wi‑Fi para descargar el modelo y reintentá.")
+                    throw LyricsTranslationUnavailable("Conectate a Wi‑Fi para descargar el modelo y reintenta.")
                 }
                 val conditions = DownloadConditions.Builder().requireWifi().build()
                 val downloaded = withTimeoutOrNull(90_000) {
@@ -48,7 +48,7 @@ internal class AndroidLyricsTranslation(private val context: Context) : LyricsTr
                     true
                 }
                 if (downloaded == null) {
-                    throw LyricsTranslationUnavailable("La descarga del modelo sigue pendiente. Reintentá en unos minutos.")
+                    throw LyricsTranslationUnavailable("La descarga del modelo sigue pendiente. Reintenta en unos minutos.")
                 }
             }
             val options = TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build()

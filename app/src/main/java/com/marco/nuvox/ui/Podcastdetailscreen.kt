@@ -383,7 +383,7 @@ fun PodcastDetailScreen(
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Escuchá \"$name\" en SpotMusic:\nhttps://music.youtube.com/browse/$activeBrowseId"
+                                    "Escucha \"$name\" en SpotMusic:\nhttps://music.youtube.com/browse/$activeBrowseId"
                                 )
                             }
                             context.startActivity(
@@ -777,7 +777,7 @@ fun PodcastDetailScreen(
                             item(key = "about_section") {
                                 val aboutDescription = remember(episodes, podcastDetails.name) {
                                     episodes.firstOrNull { !it.description.isNullOrBlank() }?.description
-                                        ?: "Programa de podcast disponible en SpotMusic. Seguí a ${podcastDetails.name} para recibir los últimos episodios, activar descargas automáticas y retomar cada entrega desde el minuto exacto donde la dejaste."
+                                        ?: "Programa de podcast disponible en SpotMusic. Sigue a ${podcastDetails.name} para recibir los últimos episodios, activar descargas automáticas y retomar cada entrega desde el minuto exacto donde la dejaste."
                                 }
                                 Column(
                                     modifier = Modifier
@@ -1252,7 +1252,7 @@ fun PodcastDetailScreen(
                             type = "text/plain"
                             putExtra(
                                 Intent.EXTRA_TEXT,
-                                "🎙️ Escuchá \"${podcastDetails.name}\" en Nuvox [Código: ${
+                                "🎙️ Escucha \"${podcastDetails.name}\" en Nuvox [Código: ${
                                     activeBrowseId.take(
                                         10
                                     ).uppercase()

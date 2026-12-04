@@ -87,12 +87,12 @@ object SpotifyPlaylistImporter {
                 val link = resolveShortLink(text) ?: error("No se pudo abrir el enlace corto de Spotify.")
                 extractPlaylistId(link)
             } else null
-            checkNotNull(id) { "Ingresá un enlace válido a una playlist pública de Spotify." }
+            checkNotNull(id) { "Ingresa un enlace válido a una playlist pública de Spotify." }
             val request = spotifyRequest("https://open.spotify.com/embed/playlist/$id")
             client.newCall(request).awaitResponse { response ->
                 when (response.code) {
                     401, 403, 404, 410 -> error(UNAVAILABLE)
-                    429 -> error("Spotify limitó las solicitudes. Volvé a intentar más tarde.")
+                    429 -> error("Spotify limitó las solicitudes. Vuelve a intentar más tarde.")
                 }
                 check(response.isSuccessful) { "Spotify no pudo cargar la playlist." }
                 val page = response.peekBody(MAX_EMBED_BYTES + 1)
@@ -100,7 +100,7 @@ object SpotifyPlaylistImporter {
                 parseEmbed(page.string())
             }
         } catch (e: IOException) {
-            throw IllegalStateException("No se pudo conectar con Spotify. Revisá tu conexión y volvé a intentar.", e)
+            throw IllegalStateException("No se pudo conectar con Spotify. Revisa tu conexión y vuelve a intentar.", e)
         }
 
         val tracks = embed.tracks.take(LIMIT)

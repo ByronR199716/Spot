@@ -56,7 +56,7 @@ class QueuePersistenceManager(
     }
 
     // Con capacity = CONFLATED solo puede haber, a lo sumo, un pedido más
-    // esperando después del que ya sacamos del canal — lo consumimos acá
+    // esperando después del que ya sacamos del canal — lo consumimos aquí
     // para no escribir una snapshot vieja si llegó una más nueva durante
     // el debounce.
     private fun latestPending(initial: Snapshot): Snapshot =

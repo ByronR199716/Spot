@@ -87,7 +87,7 @@ object LibraryBackup {
         val export = try {
             decodeBackup(jsonString)
         } catch (e: Exception) {
-            return LibraryImportResult.Error("El archivo no tiene un formato válido de backup de Nuvox.")
+            return LibraryImportResult.Error("El archivo no tiene un formato válido de backup de SpotMusic.")
         }
 
         val failedSections = mutableListOf<String>()

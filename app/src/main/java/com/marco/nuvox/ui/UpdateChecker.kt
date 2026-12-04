@@ -35,7 +35,7 @@ sealed interface UpdateResult {
  * El chequeo manual ([checkNow]) ignora la versión omitida.
  */
 object UpdateChecker {
-    // TODO: completar con tu repo real, por ejemplo "tuUsuario/Nuvox".
+    // TODO: completar con tu repo real, por ejemplo "tuUsuario/tuRepo".
     // Mientras tenga el valor de ejemplo, el chequeo no hace nada.
     private const val GITHUB_REPO = "TU_USUARIO/TU_REPO"
 
@@ -143,7 +143,7 @@ object UpdateChecker {
             connectTimeout = 8000
             readTimeout = 8000
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "Nuvox-UpdateChecker")
+            setRequestProperty("User-Agent", "SpotMusic-UpdateChecker")
         }
         try {
             val code = conn.responseCode

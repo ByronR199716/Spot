@@ -149,7 +149,7 @@ suspend fun deleteDownload(context: Context, song: DownloadedSong): Boolean {
     val deleted = DownloadsStore.deleteDownloadedFile(context, song)
     if (deleted) {
         val parent = File(song.localPath).parentFile
-        if (parent != null && parent.name != "Nuvox" && parent.list()?.isEmpty() == true) parent.delete()
+        if (parent != null && parent.name != "SpotMusic" && parent.list()?.isEmpty() == true) parent.delete()
     } else {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
             android.widget.Toast.makeText(context, "No se pudo eliminar ${song.title}", android.widget.Toast.LENGTH_SHORT).show()

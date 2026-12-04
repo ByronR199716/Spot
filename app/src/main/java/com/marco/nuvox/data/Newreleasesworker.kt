@@ -53,7 +53,7 @@ class NewReleasesWorker(
     //
     // Si en el futuro se agrega una lista explícita de "artistas seguidos"
     // o de favoritos sueltos (no solo canciones en playlists), sumar esa
-    // fuente acá también, con distinct() para no duplicar.
+    // fuente aquí también, con distinct() para no duplicar.
     private suspend fun artistNamesFromPlaylists(context: Context): List<String> {
         val playlists = PlaylistsStore.getPlaylists(context).first()
         return playlists

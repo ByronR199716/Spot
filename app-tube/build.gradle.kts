@@ -61,8 +61,9 @@ android {
         applicationId = "ec.spotmusic.tube"
         minSdk = 24
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.2"
+        // SpotMusic: el workflow pasa -PspotVersionCode=100+N y -PspotVersionName=1.0.N (release build-N).
+        versionCode = providers.gradleProperty("spotVersionCode").orNull?.toIntOrNull() ?: 100
+        versionName = providers.gradleProperty("spotVersionName").orNull ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

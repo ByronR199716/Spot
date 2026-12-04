@@ -91,7 +91,7 @@ class TubeDownloadWorker(
             val extension = if (audioOnly) "m4a" else "mp4"
             val musicRoot = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
                 ?: File(context.filesDir, "music")
-            val tubeDir = File(musicRoot, "NuvoxTube").apply { mkdirs() }
+            val tubeDir = File(musicRoot, "SpotTube").apply { mkdirs() }
             val file = File(tubeDir, "$safeTitle - $videoId.$extension")
             val record = DownloadedSong(
                 videoId = videoId,

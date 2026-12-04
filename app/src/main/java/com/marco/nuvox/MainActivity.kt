@@ -34,6 +34,7 @@ import com.marco.nuvox.ui.NuvoxOnboardingOverlay
 import com.marco.nuvox.ui.PlaybackShortcut
 import com.marco.nuvox.ui.playbackShortcut
 import com.marco.nuvox.ui.theme.NuvoxTheme
+import ec.spotmusic.access.AccessGate
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.ContentCountry
@@ -190,6 +191,15 @@ class MainActivity : ComponentActivity() {
                 val controller = controllerState.value
                 val coroutineScope = rememberCoroutineScope()
 
+                // Pantalla de código de SpotMusic: nada de la app se muestra sin un código válido.
+                AccessGate(
+                    accent = Color(0xFF9B3CF0),
+                    updatePlatform = "android",
+                    onLocked = {
+                        controller?.stop()
+                        controller?.clearMediaItems()
+                    },
+                ) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         MainScreen(
@@ -216,9 +226,9 @@ class MainActivity : ComponentActivity() {
                                 else -> "Reproducir"
                             }
                             val prompt = when {
-                                isPlaylist -> "¿Querés importar esta playlist en SpotMusic?"
-                                isShortLink -> "¿Querés abrir este enlace en SpotMusic?"
-                                else -> "¿Querés reproducir esa canción en SpotMusic?"
+                                isPlaylist -> "¿Quieres importar esta playlist en SpotMusic?"
+                                isShortLink -> "¿Quieres abrir este enlace en SpotMusic?"
+                                else -> "¿Quieres reproducir esa canción en SpotMusic?"
                             }
                             AlertDialog(
                                 onDismissRequest = {
@@ -247,6 +257,7 @@ class MainActivity : ComponentActivity() {
                         // Guía interactiva paso a paso (aparece la primera vez o al repetirla desde Cuenta)
                         NuvoxOnboardingOverlay()
                     }
+                }
                 }
             }
         }

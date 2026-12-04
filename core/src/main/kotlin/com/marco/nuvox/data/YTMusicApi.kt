@@ -2029,7 +2029,7 @@ object YTMusicApi {
                                 ?: tracks.first().artist
                             header = PlaylistHeader(
                                 title = panelTitle,
-                                subtitleText = "Banda sonora y canciones similares en Nuvox",
+                                subtitleText = "Banda sonora y canciones similares en SpotMusic",
                                 viewsText = null,
                                 trackCountText = "${tracks.size} canciones",
                                 durationText = formatTotalSecondsForHeader(tracks.sumOf { it.duration }),

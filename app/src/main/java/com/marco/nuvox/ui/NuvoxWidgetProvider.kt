@@ -52,7 +52,7 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val title = prefs.getString(KEY_TITLE, "Sin reproducir") ?: "Sin reproducir"
-        val artist = prefs.getString(KEY_ARTIST, "Tocá para escuchar") ?: "Tocá para escuchar"
+        val artist = prefs.getString(KEY_ARTIST, "Toca para escuchar") ?: "Toca para escuchar"
         val thumb = prefs.getString(KEY_THUMB, "") ?: ""
         val isPlaying = prefs.getBoolean(KEY_PLAYING, false)
 
@@ -288,7 +288,7 @@ class NuvoxWidgetProvider : AppWidgetProvider() {
             ids.forEach { widgetId ->
                 val views = RemoteViews(context.packageName, R.layout.nuvox_app_widget)
                 views.setTextViewText(R.id.widget_title, title)
-                views.setTextViewText(R.id.widget_artist, artist.ifBlank { "Tocá para escuchar" })
+                views.setTextViewText(R.id.widget_artist, artist.ifBlank { "Toca para escuchar" })
                 views.setImageViewResource(
                     R.id.widget_play_pause,
                     if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play

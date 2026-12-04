@@ -3,7 +3,7 @@
     <string name="continue_in_nuvox">Continuar en SpotMusic</string>
     <string name="widget_brand">NUVOX MUSIC</string>
     <string name="widget_default_title">SpotMusic</string>
-    <string name="widget_default_artist">Tocá para escuchar música</string>
+    <string name="widget_default_artist">Toca para escuchar música</string>
     <string name="widget_playing_in_nuvox">Reproduciendo en SpotMusic</string>
     <string name="widget_action_previous">Anterior</string>
     <string name="widget_action_play_pause">Reproducir o pausar</string>

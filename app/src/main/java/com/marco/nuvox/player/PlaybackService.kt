@@ -176,6 +176,9 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+        // Para la música cuando el código vence, aunque la app esté cerrada.
+        ec.spotmusic.access.AccessPlaybackGuard.attach(this, exoPlayer, serviceScope)
+
         // Lo último que sonaba (si hay), para reanudarlo cuando llegue la playlist.
         getSharedPreferences(RESUME_PREFS, MODE_PRIVATE).let { prefs ->
             pendingResumeId = prefs.getString(K_RESUME_ID, null)?.takeIf { it.isNotEmpty() }

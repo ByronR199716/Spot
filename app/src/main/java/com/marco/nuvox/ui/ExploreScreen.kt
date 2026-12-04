@@ -429,7 +429,7 @@ fun ExploreScreen(
             }
         }
 
-        // Si el feed NO trajo una sección de Ánimo y géneros por su cuenta, la mostramos acá abajo con el mismo diseño YT Music
+        // Si el feed NO trajo una sección de Ánimo y géneros por su cuenta, la mostramos aquí abajo con el mismo diseño YT Music
         if (feedMoodSectionIndex == -1 && (isLoadingMoods || flatMoodCategories.isNotEmpty())) {
             item { Spacer(modifier = Modifier.height(16.dp)) }
             item {

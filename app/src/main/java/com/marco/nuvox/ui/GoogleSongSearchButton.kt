@@ -44,8 +44,8 @@ internal fun GoogleSongSearchButton(tint: Color) {
             title = { Text("Buscar una canción con Google") },
             text = {
                 Text(
-                    if (launcher != null) "En Google, tocá el micrófono y elegí «Buscar una canción»."
-                    else "Para identificar música por sonido, instalá o habilitá la app de Google. En SpotMusic podés buscar por título, artista o letra."
+                    if (launcher != null) "En Google, toca el micrófono y elige «Buscar una canción»."
+                    else "Para identificar música por sonido, instala o habilita la app de Google. En SpotMusic puedes buscar por título, artista o letra."
                 )
             },
             confirmButton = {

@@ -78,7 +78,7 @@ object LyricsRepository {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                LyricsResult.Error("No se pudo consultar LRCLIB. Probá de nuevo.")
+                LyricsResult.Error("No se pudo consultar LRCLIB. Prueba de nuevo.")
             }
             cache.put(key, result)
             result
@@ -213,11 +213,11 @@ object LyricsRepository {
         val url = base.newBuilder().addPathSegment(endpoint)
         parameters.forEach { (key, value) -> url.addQueryParameter(key, value) }
         return http.newCall(Request.Builder().url(url.build())
-            .header("User-Agent", "Nuvox/3.0.1 (https://github.com/musicnuvox-bot/nuvoxmusic)")
+            .header("User-Agent", "SpotMusic/1.0 (https://github.com/ByronR199716/Spot)")
             .build()).awaitText()
     }
 
     private fun serviceError(code: Int): LyricsResult.Error =
-        LyricsResult.Error(if (code == 429) "LRCLIB está recibiendo demasiadas consultas. Reintentá más tarde."
+        LyricsResult.Error(if (code == 429) "LRCLIB está recibiendo demasiadas consultas. Reintenta más tarde."
             else "No se pudo consultar LRCLIB (HTTP $code).")
 }

@@ -287,7 +287,7 @@ fun ArtistScreen(
                 item { Spacer(modifier = Modifier.height(24.dp)) }
             }
 
-            // --- TUS FAVORITOS DE ESTE ARTISTA (si tenés) ---
+            // --- TUS FAVORITOS DE ESTE ARTISTA (si tienes) ---
             if (favoritesOfArtist.isNotEmpty()) {
                 item {
                     Text(

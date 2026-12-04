@@ -314,7 +314,7 @@ fun PlaylistDetailScreen(
                 ) {
                     Text(
                         text = if (catalogAlbumErrored)
-                            "No se pudo cargar este álbum o playlist. Probá de nuevo más tarde."
+                            "No se pudo cargar este álbum o playlist. Prueba de nuevo más tarde."
                         else
                             "Esta playlist ya no existe.",
                         color = Color.Gray,
@@ -406,7 +406,7 @@ fun PlaylistDetailScreen(
         }
 
         val density = LocalDensity.current
-        // WindowInsets.statusBars es @Composable: se lee acá, no dentro de una corrutina.
+        // WindowInsets.statusBars es @Composable: se lee aquí, no dentro de una corrutina.
         val statusBarTopPx = WindowInsets.statusBars.getTop(density)
         val listState = rememberLazyListState()
         val screenBg = Color(0xFF121212)
@@ -909,7 +909,7 @@ fun PlaylistDetailScreen(
                             )
                         )
                         if (result == PinResult.LIMIT_REACHED) {
-                            snackbarHostState.showSnackbar("Ya tenés 4 ítems pineados")
+                            snackbarHostState.showSnackbar("Ya tienes 4 ítems pineados")
                         }
                     }
                 },
@@ -1002,7 +1002,7 @@ fun PlaylistDetailScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Solo Audio (${targetSongs.size} canciones)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                Text("Escuchá toda la playlist sin conexión", color = Color(0xFFA7A7A7), fontSize = 11.sp)
+                                Text("Escucha toda la playlist sin conexión", color = Color(0xFFA7A7A7), fontSize = 11.sp)
                             }
                         }
 

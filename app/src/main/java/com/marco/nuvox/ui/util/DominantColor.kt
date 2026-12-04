@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
  * cambiá SOLO la línea marcada con "SWATCH" para conservar el look actual.
  */
 
-// Poné acá el mismo color de respaldo que usaba tu implementación anterior.
+// Poné aquí el mismo color de respaldo que usaba tu implementación anterior.
 private val DefaultFallback = Color(0xFF2A2A2A)
 
 /** Caché en memoria por URL: cambiar de canción y volver no recalcula nada. LruCache es thread-safe. */

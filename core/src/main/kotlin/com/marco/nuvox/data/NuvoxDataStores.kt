@@ -58,7 +58,7 @@ object NuvoxDataStores {
         } catch (e: Exception) {
             throw IllegalStateException(
                 "NuvoxDataStores: no se pudo deducir la carpeta de datos. " +
-                    "Pasá un Context de Android, una carpeta (File) o fijá NuvoxDataStores.baseDir.", e
+                    "Pasa un Context de Android, una carpeta (File) o fija NuvoxDataStores.baseDir.", e
             )
         }
     }

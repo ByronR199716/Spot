@@ -180,7 +180,7 @@ suspend fun downloadVideoFile(
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, "${safeTitle}_${song.artist}.mp4")
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/Nuvox")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/SpotMusic")
                 }
                 val resolver = appCtx.contentResolver
                 val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)

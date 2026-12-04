@@ -76,7 +76,7 @@ fun DownloadsScreen(
             val explicitPid = song.playlistId?.takeIf { it.isNotBlank() }
             val parentFolder = runCatching { File(song.localPath).parentFile }.getOrNull()
             val diskFolderName = parentFolder?.name?.takeIf {
-                it.isNotBlank() && !it.equals("Nuvox", ignoreCase = true) && !it.equals("downloads", ignoreCase = true)
+                it.isNotBlank() && !it.equals("SpotMusic", ignoreCase = true) && !it.equals("downloads", ignoreCase = true)
             }
             val matchedPl = if (explicitPid == null) playlists.firstOrNull { pl -> pl.songs.any { it.videoId == song.videoId } } else null
             val matchedAl = if (explicitPid == null && matchedPl == null) albums.firstOrNull { al -> al.songs.any { it.videoId == song.videoId } } else null

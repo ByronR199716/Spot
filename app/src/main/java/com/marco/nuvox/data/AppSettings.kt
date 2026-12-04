@@ -605,7 +605,7 @@ object AppSettings {
             val newProfile = GoogleAccountProfile(
                 id = "acc_${System.currentTimeMillis()}",
                 name = nextAccountName(),
-                email = "Tocá el lápiz para agregar tu correo o alias",
+                email = "Toca el lápiz para agregar tu correo o alias",
                 colorHex = ACCOUNT_COLORS[googleAccounts.size % ACCOUNT_COLORS.size],
                 photoUrl = currentPhoto
             )

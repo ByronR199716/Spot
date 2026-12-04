@@ -105,7 +105,7 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
             override fun onStartDiscoveryFailed(type: String, error: Int) {
-                scope.launch { notice = "No se pudo buscar por Wi-Fi. Podés ingresar la dirección que muestra Desktop." }
+                scope.launch { notice = "No se pudo buscar por Wi-Fi. Puedes ingresar la dirección que muestra Desktop." }
             }
             override fun onStopDiscoveryFailed(type: String, error: Int) = Unit
             override fun onServiceFound(info: NsdServiceInfo) {
@@ -128,7 +128,7 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
     }
     fun beginPairing(create: (String, () -> Socket) -> ConnectClient) {
         if (wifi.get() == null) {
-            notice = "Conectá el teléfono a una red Wi-Fi."
+            notice = "Conecta el teléfono a una red Wi-Fi."
             return
         }
         client = create("Android ${Build.MODEL}") {
@@ -148,9 +148,9 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
                 val resolved = withTimeoutOrNull(8_000) { discovery.resolveConnectService(info) }
                 val endpoint = resolved?.connectEndpoint()
                 when {
-                    endpoint == null -> notice = "No pude encontrar la dirección de esa PC. Volvé a habilitar Connect en Desktop."
+                    endpoint == null -> notice = "No pude encontrar la dirección de esa PC. Vuelve a habilitar Connect en Desktop."
                     resolved?.attributes?.get(CONNECT_PAIRING_ATTRIBUTE)?.decodeToString() != CONNECT_PAIRING_COMPARISON ->
-                        notice = "Esta versión de Desktop usa el código anterior. Actualizala o ingresá ese código abajo."
+                        notice = "Esta versión de Desktop usa el código anterior. Actualizala o ingresa ese código abajo."
                     else -> connect(endpoint)
                 }
             } finally {
@@ -177,7 +177,7 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
         Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (client == null) {
-                Text("En la PC, abrí SpotMusic Connect y tocá Habilitar vinculación. Usá la misma red Wi-Fi.")
+                Text("En la PC, abre SpotMusic Connect y toca Habilitar vinculación. Usa la misma red Wi-Fi.")
                 if (!browse) OutlinedButton(onClick = { withPermission { browse = true } }) { Text("Buscar equipos") }
                 if (browse && devices.isEmpty()) Text("Buscando equipos…")
                 devices.values.sortedBy { it.serviceName }.forEach { info ->
@@ -207,7 +207,7 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
                                 ticket != null -> beginPairing { name, openSocket ->
                                     ConnectClient(ticket, name, scope, player, openSocket = openSocket, library = library)
                                 }
-                                else -> notice = "Ingresá la dirección completa que muestra Desktop."
+                                else -> notice = "Ingresa la dirección completa que muestra Desktop."
                             }
                         }
                     }) { Text("Vincular") }
@@ -235,7 +235,7 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
                         Text("Permitir sincronizar favoritos y playlists", Modifier.padding(top = 12.dp))
                     }
                     if (syncEnabled) {
-                        if (!state.remoteLibraryEnabled) Text("Activá la opción también en Desktop.")
+                        if (!state.remoteLibraryEnabled) Text("Activa la opción también en Desktop.")
                         OutlinedButton(enabled = state.remoteLibraryEnabled && !actionRunning, onClick = {
                             perform("Bibliotecas sincronizadas.") { session.syncLibrary() }
                         }) { Text("Sincronizar ahora") }

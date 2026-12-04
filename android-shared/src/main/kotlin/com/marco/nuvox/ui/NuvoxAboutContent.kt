@@ -44,6 +44,11 @@ internal fun NuvoxAboutContent(versionName: String, modifier: Modifier = Modifie
                 Text("v$versionName", color = Color.LightGray, style = MaterialTheme.typography.bodyMedium)
             }
         }
+        // "Mi acceso": tiempo restante del código.
+        ec.spotmusic.access.AccessStatusCard()
+        // Enlaces al proyecto original ocultos a pedido del usuario (como en PremiumMusic).
+        // El código fuente sigue público en https://github.com/ByronR199716/Spot (GPL-3.0).
+        /*
         FilledTonalButton(
             onClick = { uriHandler.openUri(NuvoxProjectLinks.REPOSITORY) },
             modifier = Modifier.fillMaxWidth()
@@ -52,5 +57,6 @@ internal fun NuvoxAboutContent(versionName: String, modifier: Modifier = Modifie
             onClick = { uriHandler.openUri(NuvoxProjectLinks.RELEASES) },
             modifier = Modifier.fillMaxWidth()
         ) { Text("Releases") }
+        */
     }
 }

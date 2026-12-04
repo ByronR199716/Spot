@@ -30,11 +30,11 @@ internal fun TubeLinkTools(onDismiss: () -> Unit, onOpen: (TubeLink) -> Unit, on
                         if (it.length <= MAX_TUBE_SHARE_LENGTH) input = it
                         invalid = false
                     },
-                    label = { Text("Pegá un enlace") },
+                    label = { Text("Pega un enlace") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                     isError = invalid,
                     supportingText = {
-                        if (invalid) Text("Usá un enlace válido de un video, Short o playlist de YouTube.")
+                        if (invalid) Text("Usa un enlace válido de un video, Short o playlist de YouTube.")
                     },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

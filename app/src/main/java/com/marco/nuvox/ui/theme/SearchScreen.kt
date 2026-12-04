@@ -1049,7 +1049,7 @@ fun SearchScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Las canciones que toques al buscar aparecerán acá. Escribe arriba para buscar música nueva.",
+                                    text = "Las canciones que toques al buscar aparecerán aquí. Escribe arriba para buscar música nueva.",
                                     color = Color(0xFFA7A7A7),
                                     fontSize = 13.sp,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -1524,7 +1524,7 @@ fun SearchScreen(
                     if (result == PinResult.LIMIT_REACHED) {
                         Toast.makeText(
                             context,
-                            "Ya tenés $MAX_PINNED_ITEMS elementos pineados. Despiná alguno para agregar otro.",
+                            "Ya tienes $MAX_PINNED_ITEMS elementos pineados. Desfija alguno para agregar otro.",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
