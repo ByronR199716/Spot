@@ -5,6 +5,7 @@ import androidx.compose.ui.res.loadImageBitmap
 import androidx.compose.ui.res.useResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -124,15 +125,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -177,6 +182,7 @@ import com.marco.nuvox.data.FavoriteSong
 import com.marco.nuvox.data.FavoritesStore
 import com.marco.nuvox.data.FollowedPodcast
 import com.marco.nuvox.data.HomeSection
+import com.marco.nuvox.data.MoodGenreCategory
 import com.marco.nuvox.data.OkHttpDownloaderImpl
 import com.marco.nuvox.data.Playlist
 import com.marco.nuvox.data.PlaylistsStore
@@ -440,14 +446,15 @@ private data class CardUi(
     val subtitle: String,
     val thumbnail: String,
     val wide: Boolean,
-    val type: String
+    val type: String,
+    val moodCategory: MoodGenreCategory?
 )
 
 private data class SectionUi(val title: String, val cards: List<CardUi>)
 
 private fun HomeSection.toUi() = SectionUi(
     title,
-    items.map { CardUi(it.id, it.title, it.subtitle, it.thumbnail, it.isWideThumbnail, it.type.toString()) }
+    items.map { CardUi(it.id, it.title, it.subtitle, it.thumbnail, it.isWideThumbnail, it.type.toString(), it.moodCategory) }
 )
 
 // Pantallas de detalle que se apilan sobre la sección actual.
@@ -462,7 +469,7 @@ private sealed interface Route {
 
     data class Artist(val name: String) : Route
     data object MoodsHome : Route
-    data class Mood(val title: String, val params: String) : Route
+    data class Mood(val category: MoodGenreCategory) : Route
     data class Chart(val title: String, val browseId: String, val params: String?) : Route
     data object History : Route
     data class MyPlaylist(val id: String) : Route
@@ -1757,6 +1764,22 @@ private class PlayerController(private val scope: CoroutineScope) {
     private val engine = runCatching { MpvPlayer() }
     private val player = engine.getOrNull()
     private val audioSettings = com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_audio")
+    private val lyricsSettings by lazy { com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_lyrics_offsets") }
+    var syncedLyricsVisible = false
+
+    fun lyricsOffsetMs(videoId: String): Long =
+        lyricsSettings.getString(videoId)?.toLongOrNull() ?: 0L
+
+    fun saveLyricsOffset(videoId: String, offsetMs: Long): Boolean = try {
+        lyricsSettings.edit {
+            if (offsetMs == 0L) remove(videoId) else putString(videoId, offsetMs.toString())
+        }
+        true
+    } catch (_: java.io.IOException) {
+        message = "No se pudo guardar el ajuste de sincronización de la letra."
+        false
+    }
+
     val equalizerPresets = if (player == null) emptyList() else desktopEqualizerFilters.keys.toList()
     var equalizerPreset by mutableStateOf(audioSettings.getString("equalizer")?.takeIf { it in equalizerPresets })
         private set
@@ -1899,7 +1922,7 @@ private class PlayerController(private val scope: CoroutineScope) {
                 if (status.durationMs > 0) lengthMs = status.durationMs
                 saveCurrentEpisodeProgress(force = wasPlaying && !isPlaying)
             }
-            delay(MPV_POLL_INTERVAL_MS)
+            delay(if (syncedLyricsVisible) 100L else MPV_POLL_INTERVAL_MS)
         }
     }
 
@@ -4043,8 +4066,18 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
 private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
     val song = player.current
     var target by remember { mutableStateOf("es") }
+    var offsetMs by remember(player, song?.videoId) {
+        mutableLongStateOf(song?.let { player.lyricsOffsetMs(it.videoId) } ?: 0L)
+    }
     Column(modifier.background(RailBg).padding(16.dp)) {
-        Text("Letra", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Letra", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+            if (song != null) {
+                DesktopLyricsOffsetControl(offsetMs) { nextOffset ->
+                    if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+                }
+            }
+        }
         if (song == null) {
             Spacer(Modifier.height(12.dp))
             Text("Poné una canción para ver su letra.", color = Muted)
@@ -4087,7 +4120,9 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
                     )
                 }
                 when (res) {
-                    is LyricsResult.Synced -> SyncedLyrics(res.lines, player, mode, translation)
+                    is LyricsResult.Synced -> key(song.videoId) {
+                        SyncedLyrics(res.lines, player, offsetMs, mode, translation)
+                    }
                     is LyricsResult.PlainOnly -> LazyColumn {
                         item {
                             val text = remember(res, translation, mode) {
@@ -4108,22 +4143,58 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
 }
 
 @Composable
+private fun DesktopLyricsOffsetControl(offsetMs: Long, onOffset: (Long) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val offsetSeconds = (offsetMs / 1000.0).toString()
+    val label = when {
+        offsetMs == 0L -> "Sync"
+        offsetMs > 0L -> "Sync +${offsetSeconds} s"
+        else -> "Sync ${offsetSeconds} s"
+    }
+    Box {
+        TextButton(onClick = { expanded = true }) { Text(label, maxLines = 1) }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(text = { Text("Atrasar 0,5 s") }, onClick = { onOffset(offsetMs - 500L) })
+            DropdownMenuItem(text = { Text("Adelantar 0,5 s") }, onClick = { onOffset(offsetMs + 500L) })
+            DropdownMenuItem(text = { Text("Restablecer a 0 s") }, onClick = { onOffset(0L) })
+        }
+    }
+}
+
+@Composable
 private fun SyncedLyrics(
-    lines: List<LyricLine>, player: PlayerController, mode: LyricsDisplayMode, translation: TranslatedLyrics?
+    lines: List<LyricLine>,
+    player: PlayerController,
+    offsetMs: Long,
+    mode: LyricsDisplayMode,
+    translation: TranslatedLyrics?
 ) {
-    val active = LyricsRepository.currentLineIndex(lines, player.positionMs)
+    DisposableEffect(player) {
+        player.syncedLyricsVisible = true
+        onDispose { player.syncedLyricsVisible = false }
+    }
+    val active by remember(lines, player, offsetMs) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            LyricsRepository.currentLineIndex(lines, player.positionMs + offsetMs)
+        }
+    }
     val state = rememberLazyListState()
-    LaunchedEffect(active) {
-        if (active >= 0) state.animateScrollToItem((active - 2).coerceAtLeast(0))
+    LaunchedEffect(lines, active) {
+        state.animateScrollToItem((active - 2).coerceAtLeast(0))
     }
     LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         itemsIndexed(lines) { i, line ->
+            val isActive = i == active
+            val alpha by animateFloatAsState(if (isActive) 1f else 0.35f, tween(300))
             Text(
                 (translation?.displayLine(line.text, i, mode) ?: line.text).ifBlank { "♪" },
-                fontSize = if (i == active) 20.sp else 16.sp,
-                fontWeight = if (i == active) FontWeight.ExtraBold else FontWeight.Normal,
-                color = if (i == active) Color.White else Muted,
-                modifier = Modifier.clickable { player.seekTo(line.timeMs) }
+                fontSize = 18.sp,
+                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Normal,
+                color = Color.White.copy(alpha = alpha),
+                modifier = Modifier.clickable {
+                    val position = (line.timeMs - offsetMs).coerceAtLeast(0L)
+                    player.seekTo(if (player.lengthMs > 0L) position.coerceAtMost(player.lengthMs) else position)
+                }.then(if (isActive) Modifier else Modifier.blur(1.5.dp))
             )
         }
     }
@@ -4280,6 +4351,7 @@ private fun DetailHost(
 /** Qué pasa al tocar una tarjeta de Inicio / Explorar. */
 private fun openCard(card: CardUi, player: PlayerController, open: (Route) -> Unit) {
     when {
+        card.moodCategory != null -> open(Route.Mood(card.moodCategory))
         card.id.startsWith("MPSP") || card.type.contains("PODCAST", ignoreCase = true) ->
             open(Route.Podcast(card.id, card.title, card.subtitle, card.thumbnail))
         card.type == "SONG" ->
@@ -5511,16 +5583,7 @@ private fun MadeForYou(
         ) {
             item { SurpriseCard(onSurprise) }
             items(section.cards) { card ->
-                MediaCard(
-                    title = card.title,
-                    subtitle = card.subtitle,
-                    thumbnail = card.thumbnail,
-                    wide = card.wide,
-                    round = card.type == "ARTIST",
-                    big = true,
-                    songForMenu = cardSongOrNull(card),
-                    player = player
-                ) { onCard(card) }
+                FeedCard(card, Modifier.width(190.dp), player, big = true) { onCard(card) }
             }
         }
     }
@@ -5706,17 +5769,35 @@ private fun SectionRow(
         Spacer(Modifier.height(8.dp))
         LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             items(section.cards) { card ->
-                MediaCard(
-                    title = card.title,
-                    subtitle = card.subtitle,
-                    thumbnail = card.thumbnail,
-                    wide = card.wide,
-                    round = card.type == "ARTIST",
-                    songForMenu = cardSongOrNull(card),
-                    player = player
-                ) { onClick(card) }
+                FeedCard(card, Modifier.width(190.dp), player) { onClick(card) }
             }
         }
+    }
+}
+
+@Composable
+private fun FeedCard(
+    card: CardUi,
+    moodModifier: Modifier,
+    player: PlayerController?,
+    big: Boolean = false,
+    onClick: () -> Unit
+) {
+    val category = card.moodCategory
+    if (category != null) {
+        MoodCategoryCard(category, moodModifier, onClick)
+    } else {
+        MediaCard(
+            title = card.title,
+            subtitle = card.subtitle,
+            thumbnail = card.thumbnail,
+            wide = card.wide,
+            round = card.type == "ARTIST",
+            big = big,
+            songForMenu = cardSongOrNull(card),
+            player = player,
+            onClick = onClick
+        )
     }
 }
 
@@ -6304,15 +6385,7 @@ private fun SectionScreen(r: Route.Section, player: PlayerController, open: (Rou
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             gridItems(r.cards) { card ->
-                MediaCard(
-                    title = card.title,
-                    subtitle = card.subtitle,
-                    thumbnail = card.thumbnail,
-                    wide = card.wide,
-                    round = card.type == "ARTIST",
-                    songForMenu = cardSongOrNull(card),
-                    player = player
-                ) { openCard(card, player, open) }
+                FeedCard(card, Modifier.fillMaxWidth(), player) { openCard(card, player, open) }
             }
         }
     }
@@ -6395,17 +6468,8 @@ private fun MoodsHomeScreen(open: (Route) -> Unit, onBack: () -> Unit) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(sec.title, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(top = 12.dp))
                     }
-                    gridItems(sec.categories) { c ->
-                        Box(
-                            Modifier
-                                .height(72.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(c.colorArgb or 0xFF000000))
-                                .clickable { open(Route.Mood(c.title, c.params)) }
-                                .padding(14.dp)
-                        ) {
-                            Text(c.title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Color.White)
-                        }
+                    gridItems(sec.categories) { category ->
+                        MoodCategoryCard(category, Modifier.fillMaxWidth()) { open(Route.Mood(category)) }
                     }
                 }
             }
@@ -6414,10 +6478,34 @@ private fun MoodsHomeScreen(open: (Route) -> Unit, onBack: () -> Unit) {
 }
 
 @Composable
+private fun MoodCategoryCard(category: MoodGenreCategory, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(52.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(CardBg)
+            .clickable(role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(6.dp).fillMaxHeight().background(Color(category.colorArgb or 0xFF000000L)))
+        Text(
+            category.title,
+            modifier = Modifier.padding(horizontal = 12.dp),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun MoodPlaylistsScreen(r: Route.Mood, open: (Route) -> Unit, onBack: () -> Unit) {
+    val category = r.category
     Column(Modifier.fillMaxSize()) {
-        BackBar(r.title, onBack)
-        Loader(r, { YTMusicApi.getMoodCategoryPlaylists(r.params) }) { list ->
+        BackBar(category.title, onBack)
+        Loader(category, {
+            YTMusicApi.getMoodCategoryPlaylists(params = category.params, browseId = category.browseId)
+        }) { list ->
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(170.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),

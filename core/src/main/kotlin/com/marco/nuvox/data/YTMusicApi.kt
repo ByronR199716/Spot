@@ -60,7 +60,8 @@ data class ArtistDetails(
 data class MoodGenreCategory(
     val title: String,
     val params: String,
-    val colorArgb: Long
+    val colorArgb: Long,
+    val browseId: String
 )
 
 data class MoodGenreSection(
@@ -132,7 +133,8 @@ data class HomeItem(
     val thumbnail: String,
     val rank: Int? = null,
     val isWideThumbnail: Boolean = false,
-    val colorArgb: Long? = null
+    val colorArgb: Long? = null,
+    val moodCategory: MoodGenreCategory? = null
 )
 
 data class HomeSection(
@@ -3162,26 +3164,7 @@ object YTMusicApi {
                         ?: button.optJSONObject("text")?.optString("text")
                         ?: continue
 
-                    val clickCommand = button.optJSONObject("clickCommand")
-                        ?: button.optJSONObject("navigationEndpoint")
-                    val browseEndpoint = clickCommand?.optJSONObject("browseEndpoint")
-                    val params = browseEndpoint?.optString("params")
-                        ?.takeIf { it.isNotBlank() }
-                        ?: browseEndpoint?.optString("browseId")
-                        ?: ""
-
-                    if (params.isBlank()) continue
-
-                    val rawColors = mutableListOf<Long>()
-                    findAllLongColorValues(button, rawColors)
-
-                    categories.add(
-                        MoodGenreCategory(
-                            title = title,
-                            params = params,
-                            colorArgb = colorForCategory(title, rawColors.firstOrNull())
-                        )
-                    )
+                    parseMoodCategory(button, title)?.let(categories::add)
                 }
 
                 if (categories.isNotEmpty()) {
@@ -3194,23 +3177,45 @@ object YTMusicApi {
         return@withContext sections
     }
 
-    private val moodPlaylistsCache = SynchronizedCache<Pair<String, String>, List<MoodPlaylist>>()
+    private fun parseMoodCategory(button: JSONObject, title: String): MoodGenreCategory? {
+        val endpoint = button.optJSONObject("clickCommand")?.optJSONObject("browseEndpoint")
+            ?: button.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+            ?: return null
+        val browseId = endpoint.optString("browseId")
+        val params = endpoint.optString("params")
+        if (browseId.isBlank() && params.isBlank()) return null
 
-    suspend fun getMoodCategoryPlaylists(params: String): List<MoodPlaylist> =
+        val rawColors = mutableListOf<Long>()
+        findAllLongColorValues(button, rawColors)
+        return MoodGenreCategory(
+            title = title,
+            params = params,
+            colorArgb = colorForCategory(title, rawColors.firstOrNull()),
+            browseId = browseId.ifBlank { MOODS_AND_GENRES_CATEGORY_BROWSE_ID }
+        )
+    }
+
+    private val moodPlaylistsCache = SynchronizedCache<Triple<String, String, String>, List<MoodPlaylist>>()
+
+    suspend fun getMoodCategoryPlaylists(
+        params: String,
+        browseId: String = MOODS_AND_GENRES_CATEGORY_BROWSE_ID
+    ): List<MoodPlaylist> =
         withContext(Dispatchers.IO) {
             val country = catalogCountry
-            moodPlaylistsCache.getOrPut(country to params) { fetchMoodCategoryPlaylistsFromNetwork(params, country) }
-                ?: emptyList()
+            moodPlaylistsCache.getOrPut(Triple(country, browseId, params)) {
+                fetchMoodCategoryPlaylistsFromNetwork(browseId, params, country)
+            } ?: emptyList()
         }
 
-    private fun fetchMoodCategoryPlaylistsFromNetwork(params: String, country: String): List<MoodPlaylist>? {
+    private fun fetchMoodCategoryPlaylistsFromNetwork(browseId: String, params: String, country: String): List<MoodPlaylist>? {
         val playlists = mutableListOf<MoodPlaylist>()
         try {
+            val paramsField = if (params.isBlank()) "" else ", \"params\": ${JSONObject.quote(params)}"
             val jsonPayload = """
                 {
                     "context": ${buildContext(country = country)},
-                    "browseId": "$MOODS_AND_GENRES_CATEGORY_BROWSE_ID",
-                    "params": "$params"
+                    "browseId": ${JSONObject.quote(browseId)}$paramsField
                 }
             """.trimIndent()
 
@@ -3591,7 +3596,7 @@ object YTMusicApi {
                 val categorySections = topCategories.map { category ->
                     async {
                         val playlists = runCatching {
-                            getMoodCategoryPlaylists(category.params)
+                            getMoodCategoryPlaylists(category.params, category.browseId)
                         }.getOrDefault(emptyList())
 
                         if (playlists.isNotEmpty()) {
@@ -3623,11 +3628,12 @@ object YTMusicApi {
                             items = allCategories.map { cat ->
                                 HomeItem(
                                     type = HomeItemType.PLAYLIST,
-                                    id = "mood:${cat.params}",
+                                    id = if (cat.params.isNotBlank()) "mood:${cat.params}" else "mood_browse:${cat.browseId}",
                                     title = cat.title,
                                     subtitle = "Ánimo y géneros",
                                     thumbnail = "",
-                                    colorArgb = cat.colorArgb
+                                    colorArgb = cat.colorArgb,
+                                    moodCategory = cat
                                 )
                             }
                         )
@@ -4353,35 +4359,20 @@ object YTMusicApi {
                 ?: navButton.optJSONObject("buttonText")?.optString("text")
                 ?: "Desconocido"
 
-            val clickCommand = navButton.optJSONObject("clickCommand")
-                ?: navButton.optJSONObject("navigationEndpoint")
-            val browseEndpoint = clickCommand?.optJSONObject("browseEndpoint")
-            val browseId = browseEndpoint?.optString("browseId") ?: ""
-            val params = browseEndpoint?.optString("params") ?: ""
+            val category = parseMoodCategory(navButton, title) ?: return null
 
             val thumbnail = extractThumbnailUrl(navButton.optJSONObject("thumbnailRenderer"))
                 .ifBlank { extractThumbnailUrl(navButton.optJSONObject("thumbnail")) }
 
-            val rawColors = mutableListOf<Long>()
-            findAllLongColorValues(navButton, rawColors)
-            val colorArgb = colorForCategory(title, rawColors.firstOrNull())
-
-            val id = when {
-                params.isNotBlank() -> "mood:$params"
-                browseId.isNotBlank() -> browseId
-                else -> ""
-            }
-
-            if (id.isNotBlank()) {
-                return HomeItem(
-                    type = HomeItemType.PLAYLIST,
-                    id = id,
-                    title = title,
-                    subtitle = "Ánimo y géneros",
-                    thumbnail = thumbnail,
-                    colorArgb = colorArgb
-                )
-            }
+            return HomeItem(
+                type = HomeItemType.PLAYLIST,
+                id = if (category.params.isNotBlank()) "mood:${category.params}" else category.browseId,
+                title = title,
+                subtitle = "Ánimo y géneros",
+                thumbnail = thumbnail,
+                colorArgb = category.colorArgb,
+                moodCategory = category
+            )
         }
 
         return null
