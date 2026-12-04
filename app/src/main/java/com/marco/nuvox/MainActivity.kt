@@ -216,9 +216,9 @@ class MainActivity : ComponentActivity() {
                                 else -> "Reproducir"
                             }
                             val prompt = when {
-                                isPlaylist -> "¿Querés importar esta playlist en Nuvox?"
-                                isShortLink -> "¿Querés abrir este enlace en Nuvox?"
-                                else -> "¿Querés reproducir esa canción en Nuvox?"
+                                isPlaylist -> "¿Querés importar esta playlist en SpotMusic?"
+                                isShortLink -> "¿Querés abrir este enlace en SpotMusic?"
+                                else -> "¿Querés reproducir esa canción en SpotMusic?"
                             }
                             AlertDialog(
                                 onDismissRequest = {

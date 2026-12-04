@@ -41,7 +41,7 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
     if (controller == null) {
         AlertDialog(
             onDismissRequest = onClose,
-            title = { Text("Nuvox Connect") },
+            title = { Text("SpotMusic Connect") },
             text = { Text("Esperando al reproductor…") },
             confirmButton = { TextButton(onClick = onClose) { Text("Cerrar") } }
         )
@@ -173,11 +173,11 @@ internal fun AndroidConnectDialog(controller: Player?, onClose: () -> Unit) {
             } finally { actionRunning = false }
         }
     }
-    AlertDialog(onDismissRequest = onClose, title = { Text("Nuvox Connect") }, text = {
+    AlertDialog(onDismissRequest = onClose, title = { Text("SpotMusic Connect") }, text = {
         Column(Modifier.heightIn(max = 540.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (client == null) {
-                Text("En la PC, abrí Nuvox Connect y tocá Habilitar vinculación. Usá la misma red Wi-Fi.")
+                Text("En la PC, abrí SpotMusic Connect y tocá Habilitar vinculación. Usá la misma red Wi-Fi.")
                 if (!browse) OutlinedButton(onClick = { withPermission { browse = true } }) { Text("Buscar equipos") }
                 if (browse && devices.isEmpty()) Text("Buscando equipos…")
                 devices.values.sortedBy { it.serviceName }.forEach { info ->

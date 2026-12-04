@@ -187,7 +187,7 @@ private fun HomeTopBar(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Nuvox Tube",
+                    text = "SpotTube",
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 20.sp
@@ -225,7 +225,7 @@ private fun SearchRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
-        placeholder = { Text("Buscar en Nuvox Tube", color = MutedText, fontSize = 14.sp) },
+        placeholder = { Text("Buscar en SpotTube", color = MutedText, fontSize = 14.sp) },
         singleLine = true,
         shape = RoundedCornerShape(10.dp),
         colors = TextFieldDefaults.colors(

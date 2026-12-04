@@ -372,18 +372,18 @@ fun PodcastDetailScreen(
                     IconButton(onClick = { showNuvoxCodeDialog = true }) {
                         Icon(
                             imageVector = Icons.Rounded.QrCode2,
-                            contentDescription = "Código Nuvox",
+                            contentDescription = "Código SpotMusic",
                             tint = Color(0xFF1ED760)
                         )
                     }
                     IconButton(
                         onClick = {
-                            val name = details?.name ?: "Podcast en Nuvox"
+                            val name = details?.name ?: "Podcast en SpotMusic"
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Escuchá \"$name\" en Nuvox:\nhttps://music.youtube.com/browse/$activeBrowseId"
+                                    "Escuchá \"$name\" en SpotMusic:\nhttps://music.youtube.com/browse/$activeBrowseId"
                                 )
                             }
                             context.startActivity(
@@ -777,7 +777,7 @@ fun PodcastDetailScreen(
                             item(key = "about_section") {
                                 val aboutDescription = remember(episodes, podcastDetails.name) {
                                     episodes.firstOrNull { !it.description.isNullOrBlank() }?.description
-                                        ?: "Programa de podcast disponible en Nuvox. Seguí a ${podcastDetails.name} para recibir los últimos episodios, activar descargas automáticas y retomar cada entrega desde el minuto exacto donde la dejaste."
+                                        ?: "Programa de podcast disponible en SpotMusic. Seguí a ${podcastDetails.name} para recibir los últimos episodios, activar descargas automáticas y retomar cada entrega desde el minuto exacto donde la dejaste."
                                 }
                                 Column(
                                     modifier = Modifier
@@ -1165,7 +1165,7 @@ fun PodcastDetailScreen(
             shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
-                    text = "Código Nuvox",
+                    text = "Código SpotMusic",
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 18.sp
@@ -1262,7 +1262,7 @@ fun PodcastDetailScreen(
                         context.startActivity(
                             Intent.createChooser(
                                 shareIntent,
-                                "Compartir Código Nuvox"
+                                "Compartir Código SpotMusic"
                             )
                         )
                     },

@@ -58,7 +58,7 @@ internal fun LyricsModelsDialog(onDismiss: () -> Unit) {
                 Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Nuvox descarga cada modelo por Wi‑Fi cuando lo necesitás para traducir.")
+                Text("SpotMusic descarga cada modelo por Wi‑Fi cuando lo necesitás para traducir.")
                 if (busy) Text(if (pending == null) "Consultando modelos…" else "Eliminando modelo…")
                 error?.let { Text(it) }
                 if (!busy && error == null && models?.isEmpty() == true) Text("Todavía no hay modelos descargados.")
@@ -81,7 +81,7 @@ internal fun LyricsModelsDialog(onDismiss: () -> Unit) {
             onDismissRequest = { selected = null },
             title = { Text("Eliminar el modelo de " + lyricsLanguageName(code)) },
             text = {
-                Text("Las traducciones en caché seguirán disponibles. Si necesitás crear otra, Nuvox descargará el modelo de nuevo por Wi‑Fi.")
+                Text("Las traducciones en caché seguirán disponibles. Si necesitás crear otra, SpotMusic descargará el modelo de nuevo por Wi‑Fi.")
             },
             confirmButton = {
                 TextButton(onClick = {

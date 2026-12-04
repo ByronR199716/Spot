@@ -104,7 +104,7 @@ internal fun LyricsTranslationControls(
                         }
                         if (showInfo) {
                             Text(
-                                "Nuvox usa Google Translate para esta traducción automática. Google excluye las garantías expresas e implícitas de exactitud, fiabilidad, comerciabilidad, idoneidad para un fin determinado y no infracción.",
+                                "SpotMusic usa Google Translate para esta traducción automática. Google excluye las garantías expresas e implícitas de exactitud, fiabilidad, comerciabilidad, idoneidad para un fin determinado y no infracción.",
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(8.dp)
                             )

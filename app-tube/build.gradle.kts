@@ -58,7 +58,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.marco.nuvoxtube"
+        applicationId = "ec.spotmusic.tube"
         minSdk = 24
         targetSdk = 37
         versionCode = 3

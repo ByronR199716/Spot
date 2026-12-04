@@ -28,9 +28,9 @@
         android:allowBackup="true"
         android:dataExtractionRules="@xml/backup_rules"
         android:fullBackupContent="@xml/full_backup_content"
-        android:icon="@mipmap/ic_launcher_ondas"
+        android:icon="@mipmap/ic_spot"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_ondas"
+        android:roundIcon="@mipmap/ic_spot_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Nuvox"
         android:usesCleartextTraffic="false"
@@ -114,7 +114,7 @@
         <receiver
             android:name="com.marco.nuvox.ui.NuvoxWidgetProvider"
             android:exported="true"
-            android:label="Nuvox Reproductor"
+            android:label="SpotMusic Reproductor"
             android:permission="${applicationId}.WIDGET_CONTROL">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

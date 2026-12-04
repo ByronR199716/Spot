@@ -57,7 +57,7 @@ class TubeDownloadWorker(
         const val KEY_AUDIO_ONLY = "audioOnly"
 
         private const val CHANNEL_ID   = "nuvox_tube_downloads"
-        private const val CHANNEL_NAME = "Descargas Nuvox Tube"
+        private const val CHANNEL_NAME = "Descargas SpotTube"
 
         /** Tope de seguridad: 1 GB (videos pueden ser grandes). */
         private const val MAX_DOWNLOAD_BYTES = 1024L * 1024 * 1024
@@ -252,7 +252,7 @@ class TubeDownloadWorker(
                     CHANNEL_NAME,
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Progreso de descargas de Nuvox Tube"
+                    description = "Progreso de descargas de SpotTube"
                     setShowBadge(false)
                 }
                 manager.createNotificationChannel(channel)

@@ -28,7 +28,7 @@ internal fun ContinueSharedSong(song: SharedSongSearch, onSearch: (String) -> Un
     if (song.query != null) return
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text("Continuar en Nuvox") },
+        title = { Text("Continuar en SpotMusic") },
         text = {
             if (resolving) Text("Buscando el título en el enlace de Google…")
             else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

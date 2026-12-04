@@ -318,7 +318,7 @@ fun AccountMenuButton(
                 AccountMenuRow(
                     icon = Icons.Rounded.History,
                     title = "Historial de reproducción",
-                    subtitle = "Últimas canciones que escuchaste en Nuvox"
+                    subtitle = "Últimas canciones que escuchaste en SpotMusic"
                 ) {
                     showMenu = false
                     actions.onHistory()
@@ -367,7 +367,7 @@ private fun NuvoxUpdateDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    text = "Nuvox ${info.versionName} ya está disponible.",
+                    text = "SpotMusic ${info.versionName} ya está disponible.",
                     color = Color(0xFFD1D5DB),
                     fontSize = 14.sp
                 )
@@ -448,12 +448,12 @@ fun NuvoxFaqBottomSheet(
             "¿Cómo cambio entre el reproductor clásico y pantalla completa?" to
                     "En el reproductor tocá el ícono de expandir arriba a la derecha (al lado de Canción/Video), o entrá en Ajustes > Apariencia > Estilo del reproductor para elegir el modo inmersivo estilo Spotify.",
             "¿Cómo busco una canción tarareando, cantando o escuchando?" to
-                    "En Buscar, tocá el micrófono y acercá el celular a la música o tarareá. En el resultado de Google, tocá Compartir y elegí Nuvox. Se abre la pestaña Canciones con el título compartido. Tocá la versión que querés escuchar.",
+                    "En Buscar, tocá el micrófono y acercá el celular a la música o tarareá. En el resultado de Google, tocá Compartir y elegí SpotMusic. Se abre la pestaña Canciones con el título compartido. Tocá la versión que querés escuchar.",
             "¿Cómo funcionan las múltiples cuentas de Google?" to
                     "En el menú de tu foto de perfil o en Ajustes > Cuentas podés vincular varias cuentas y cambiar entre ellas con un toque sin perder tus sesiones.",
             "¿Cómo descargo canciones o playlists enteras para escuchar sin internet?" to
                     "Tocá los 3 puntos (⋮) en cualquier canción, episodio de podcast o playlist y elegí 'Descargar'. Todo queda guardado en Tu Biblioteca > Descargas.",
-            "¿Qué hace SponsorBlock en Nuvox?" to
+            "¿Qué hace SponsorBlock en SpotMusic?" to
                     "Detecta y salta automáticamente introducciones habladas sin música en videoclips y segmentos publicitarios en podcasts.",
             "¿Cómo hago una copia de seguridad si cambio de celular?" to
                     "Abrí el menú de tu perfil arriba a la derecha y tocá 'Exportar copia de seguridad (.json)'. Luego importala desde el mismo menú en tu nuevo teléfono."
@@ -474,7 +474,7 @@ fun NuvoxFaqBottomSheet(
         ) {
             Text("Ayuda y Preguntas Frecuentes", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
             Spacer(modifier = Modifier.height(6.dp))
-            Text("Todo lo que necesitás saber para aprovechar Nuvox al máximo", color = Color.Gray, fontSize = 13.sp)
+            Text("Todo lo que necesitás saber para aprovechar SpotMusic al máximo", color = Color.Gray, fontSize = 13.sp)
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -558,13 +558,13 @@ fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
             }
             AboutCardRow(
                 icon = Icons.Rounded.Share,
-                title = "Compartir Nuvox con amigos",
+                title = "Compartir SpotMusic con amigos",
                 onClick = {
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, "Probá Nuvox Music para Android (Música, Podcasts, SponsorBlock y Descargas): ${NuvoxProjectLinks.REPOSITORY}")
+                        putExtra(Intent.EXTRA_TEXT, "Probá SpotMusic para Android (Música, Podcasts, SponsorBlock y Descargas): ${NuvoxProjectLinks.REPOSITORY}")
                     }
-                    context.startActivity(Intent.createChooser(intent, "Compartir Nuvox"))
+                    context.startActivity(Intent.createChooser(intent, "Compartir SpotMusic"))
                 }
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -581,7 +581,7 @@ fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
                         Estilo reproductor: ${AppSettings.playerLayoutStyle.name}
                     """.trimIndent()
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("Info Dispositivo Nuvox", info))
+                    cm.setPrimaryClip(ClipData.newPlainText("Info Dispositivo SpotMusic", info))
                     Toast.makeText(context, "Información del dispositivo copiada", Toast.LENGTH_SHORT).show()
                 }
             )

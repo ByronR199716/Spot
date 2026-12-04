@@ -14,9 +14,9 @@
     <application
         android:name=".TubeApp"
         android:allowBackup="true"
-        android:icon="@mipmap/ic_launcher_ondas"
-        android:label="Nuvox Tube"
-        android:roundIcon="@mipmap/ic_launcher_ondas"
+        android:icon="@mipmap/ic_spot"
+        android:label="SpotTube"
+        android:roundIcon="@mipmap/ic_spot_round"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">

@@ -921,7 +921,7 @@ private fun TubeSearchRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp),
-        placeholder = { Text("Buscar en Nuvox Tube", color = MutedText, fontSize = 14.sp) },
+        placeholder = { Text("Buscar en SpotTube", color = MutedText, fontSize = 14.sp) },
         singleLine = true,
         shape = RoundedCornerShape(10.dp),
         colors = TextFieldDefaults.colors(
@@ -974,7 +974,7 @@ private fun TubeTopBar(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Nuvox Tube",
+                    text = "SpotTube",
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 20.sp
@@ -1141,7 +1141,7 @@ private fun TubePlayerScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = listOf(video.views, video.published, "Sin anuncios (Motor Nuvox)")
+                        text = listOf(video.views, video.published, "Sin anuncios (Motor SpotTube)")
                             .filter { it.isNotBlank() }
                             .joinToString(" • "),
                         color = MutedText,
@@ -2042,7 +2042,7 @@ internal fun Context.openInYouTube(url: String) {
     } catch (_: ActivityNotFoundException) {
         // The browser or another external handler can still open the video.
     }
-    val chooser = Intent.createChooser(intent, "Abrir fuera de Nuvox Tube")
+    val chooser = Intent.createChooser(intent, "Abrir fuera de SpotTube")
         .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(this, MainActivity::class.java)))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching {
@@ -2060,6 +2060,6 @@ private fun Context.openTubeLinkSettings() {
     if (!settings.any { action ->
             runCatching { startActivity(Intent(action, packageUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         }) {
-        Toast.makeText(this, "Abrí los ajustes de Nuvox Tube desde Android.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Abrí los ajustes de SpotTube desde Android.", Toast.LENGTH_LONG).show()
     }
 }

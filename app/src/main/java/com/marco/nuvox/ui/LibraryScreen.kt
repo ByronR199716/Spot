@@ -382,7 +382,7 @@ fun LibraryScreen(
                 SmartAutoPlaylist(
                     id = "smart_recent",
                     title = "Recién sumadas",
-                    subtitle = "Lo último que guardaste en Nuvox",
+                    subtitle = "Lo último que guardaste en SpotMusic",
                     badge = "FRESCO",
                     accentColor = Color(0xFF3B82F6),
                     icon = Icons.Rounded.AutoAwesome,
@@ -2003,7 +2003,7 @@ fun LibraryScreen(
                                         context = context,
                                         seedSong = repeat.songs.first(),
                                         relatedSongs = repeat.songs.drop(1),
-                                        customName = "Fusión Nuvox"
+                                        customName = "Fusión SpotMusic"
                                     )
                                     snackbarHostState.showSnackbar("Fusión creada en tu Biblioteca")
                                 }
@@ -3380,7 +3380,7 @@ private fun SpotifyNestedFilterRow(
                 if (activeSubFilter != null) {
                     val subLabel = when (activeSubFilter) {
                         "por_ti" -> "Por ti"
-                        "de_nuvox" -> "De Nuvox"
+                        "de_nuvox" -> "De SpotMusic"
                         "descargado" -> "Descargado"
                         else -> activeSubFilter
                     }
@@ -3402,7 +3402,7 @@ private fun SpotifyNestedFilterRow(
                         onClick = { onSelectSub("por_ti") }
                     )
                     LibraryFilterChip(
-                        text = "De Nuvox",
+                        text = "De SpotMusic",
                         isSelected = false,
                         onClick = { onSelectSub("de_nuvox") }
                     )
@@ -3609,7 +3609,7 @@ private fun SpotifyLocalFilesGridItem(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = if (localCount > 0) "Playlist • $localCount archivos" else "Playlist • Nuvox",
+            text = if (localCount > 0) "Playlist • $localCount archivos" else "Playlist • SpotMusic",
             color = Color.Gray,
             fontSize = 11.sp,
             maxLines = 1,
@@ -3748,7 +3748,7 @@ private fun SpotifyLocalFilesView(
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = if (!hasPermission)
-                            "¿Tienes una canción o un podcast personal que no está en Nuvox?"
+                            "¿Tienes una canción o un podcast personal que no está en SpotMusic?"
                         else
                             "No se encontraron archivos de música en tu dispositivo.",
                         color = Color(0xFFB3B3B3),
@@ -3801,7 +3801,7 @@ private fun SpotifyPermissionSettingsDialog(
         shape = RoundedCornerShape(20.dp),
         title = {
             Text(
-                text = "¿Quieres permitir que Nuvox acceda a los archivos de este dispositivo?",
+                text = "¿Quieres permitir que SpotMusic acceda a los archivos de este dispositivo?",
                 color = Color.Black,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 18.sp,

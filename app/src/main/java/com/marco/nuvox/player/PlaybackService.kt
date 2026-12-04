@@ -136,7 +136,7 @@ class PlaybackService : MediaSessionService() {
             val uri = dataSpec.uri
             if (uri.scheme == PlaybackQueue.NUVOX_URI_SCHEME) {
                 val videoId = uri.lastPathSegment
-                    ?: throw IOException("URI de Nuvox sin videoId: $uri")
+                    ?: throw IOException("URI de SpotMusic sin videoId: $uri")
                 val resolved = PlaybackQueue.resolveStreamUri(videoId)
                 dataSpec.buildUpon().setUri(resolved).build()
             } else {

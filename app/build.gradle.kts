@@ -59,7 +59,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.marco.nuvox"
+        applicationId = "ec.spotmusic.app"
         minSdk = 24
         targetSdk = 37
         versionCode = 27

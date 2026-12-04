@@ -1467,7 +1467,7 @@ fun VideoPlayerDialog(
                                                 )
                                                 Spacer(modifier = Modifier.height(2.dp))
                                                 val meta = buildString {
-                                                    append(item.artist.ifBlank { "Nuvox" })
+                                                    append(item.artist.ifBlank { "SpotMusic" })
                                                     if (item.durationText.isNotBlank()) {
                                                         append("  •  ")
                                                         append(item.durationText)

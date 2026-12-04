@@ -102,7 +102,7 @@ object AppSettings {
     )
 
     val AVAILABLE_ACCENT_COLORS: List<Pair<Long, String>> = listOf(
-        0xFF1ED760L to "Verde Nuvox",
+        0xFF1ED760L to "Verde SpotMusic",
         0xFF3B82F6L to "Azul Eléctrico",
         0xFFA855F7L to "Violeta Neón",
         0xFFFF4081L to "Rosa Intenso",

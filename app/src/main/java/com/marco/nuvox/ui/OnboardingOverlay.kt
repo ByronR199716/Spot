@@ -105,7 +105,7 @@ private val ONBOARDING_STEPS = listOf(
         badge = "PASO 3 DE 6 • REPRODUCTOR PRO",
         title = "Video con SponsorBlock, Letras y Karaoke",
         description = "En el reproductor contás con salto automático de intros/espónsors (SponsorBlock), gestos de brillo y volumen en pantalla, letras sincronizadas y modo Karaoke a pantalla completa.",
-        highlightTip = "También podés agregar el Widget de Nuvox en la pantalla de inicio de tu celular.",
+        highlightTip = "También podés agregar el Widget de SpotMusic en la pantalla de inicio de tu celular.",
         icon = Icons.Rounded.OndemandVideo,
         position = BubblePosition.CENTER_PLAYER_VIDEO
     ),
@@ -452,7 +452,7 @@ private fun OnboardingBubbleCard(
                     letterSpacing = 0.6.sp
                 )
                 Text(
-                    text = "Bienvenido a Nuvox",
+                    text = "Bienvenido a SpotMusic",
                     color = Color(0xFFA7A7A7),
                     fontSize = 11.sp
                 )

@@ -284,7 +284,7 @@ fun PlayerScreen(
     }
 
     fun showUnavailable(feature: String) {
-        Toast.makeText(context, "$feature no está disponible todavía en Nuvox", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "$feature no está disponible todavía en SpotMusic", Toast.LENGTH_SHORT).show()
     }
 
     val queueSongs by PlaybackQueue.queueFlow.collectAsStateWithLifecycle()

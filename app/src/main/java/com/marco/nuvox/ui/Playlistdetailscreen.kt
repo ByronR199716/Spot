@@ -1123,7 +1123,7 @@ private fun ProPlaylistOptionsBottomSheet(
             ProSheetOptionRow(
                 icon = Icons.Rounded.LibraryAdd,
                 title = "Guardar una copia en tu biblioteca local",
-                subtitle = "Crea una versión editable en tus playlists de Nuvox",
+                subtitle = "Crea una versión editable en tus playlists de SpotMusic",
                 accentTint = Color(0xFF3B82F6),
                 onClick = onSaveLocalCopy
             )

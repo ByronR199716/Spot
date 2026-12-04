@@ -464,7 +464,7 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = selectedCategory?.subtitle ?: "Personalizá cada detalle de tu experiencia en Nuvox",
+                    text = selectedCategory?.subtitle ?: "Personalizá cada detalle de tu experiencia en SpotMusic",
                     color = SubtleText,
                     fontSize = 12.sp,
                     maxLines = 2,
@@ -533,7 +533,7 @@ fun SettingsScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Nuvox Music v$versionName",
+                            text = "SpotMusic v$versionName",
                             color = Color.White.copy(alpha = 0.5f),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
@@ -597,7 +597,7 @@ fun SettingsScreen(
                                 SettingsChoiceRow(
                                     icon = Icons.Rounded.ColorLens,
                                     title = "Color de acento principal",
-                                    subtitle = "Personalizá botones, indicadores y resaltados de Nuvox",
+                                    subtitle = "Personalizá botones, indicadores y resaltados de SpotMusic",
                                     options = AppSettings.AVAILABLE_ACCENT_COLORS,
                                     selected = AppSettings.accentColorHex,
                                     accent = accent,
@@ -950,7 +950,7 @@ fun SettingsScreen(
                                 SettingsRow(
                                     icon = Icons.Rounded.RestorePage,
                                     title = "Restaurar copia de seguridad (.json)",
-                                    subtitle = "Importa un archivo de respaldo de Nuvox en este dispositivo",
+                                    subtitle = "Importa un archivo de respaldo de SpotMusic en este dispositivo",
                                     accent = accent,
                                     onClick = {
                                         importBackupLauncher.launch(arrayOf("application/json", "*/*"))
@@ -1057,14 +1057,14 @@ fun SettingsScreen(
                                 SettingsRow(
                                     icon = Icons.Rounded.HelpOutline,
                                     title = "Preguntas frecuentes (FAQ)",
-                                    subtitle = "Guía rápida de todas las funciones de Nuvox",
+                                    subtitle = "Guía rápida de todas las funciones de SpotMusic",
                                     accent = accent,
                                     onClick = { showFaqSheet = true }
                                 )
                                 SettingsDivider()
                                 SettingsRow(
                                     icon = Icons.Rounded.Info,
-                                    title = "Acerca de Nuvox e Info del dispositivo",
+                                    title = "Acerca de SpotMusic e Info del dispositivo",
                                     subtitle = "Sesiones protegidas con AES-256 • Tocar para más detalles",
                                     badgeText = "v${BuildConfig.VERSION_NAME}",
                                     accent = accent,
@@ -1147,7 +1147,7 @@ fun SettingsScreen(
     accountToDelete?.let { acc ->
         ConfirmDialog(
             title = "¿Eliminar ${acc.name}?",
-            text = "Se quitará esta cuenta de Nuvox y se borrarán sus credenciales guardadas.",
+            text = "Se quitará esta cuenta de SpotMusic y se borrarán sus credenciales guardadas.",
             confirmLabel = "Eliminar cuenta",
             isDestructive = true,
             accent = accent,
@@ -1726,7 +1726,7 @@ private fun AccountHeroCard(
                         totalAccounts > 0 ->
                             "Tenés $totalAccounts ${if (totalAccounts == 1) "cuenta guardada" else "cuentas guardadas"}. Tocá para activar una."
                         else ->
-                            "Conectá una o varias cuentas de Google para personalizar Nuvox."
+                            "Conectá una o varias cuentas de Google para personalizar SpotMusic."
                     },
                     color = SubtleText,
                     fontSize = 12.sp,

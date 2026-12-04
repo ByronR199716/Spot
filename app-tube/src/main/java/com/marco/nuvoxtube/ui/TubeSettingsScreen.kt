@@ -69,7 +69,7 @@ internal fun TubeSettingsScreen(
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Section("General")
-                TubeRow("Enlaces compatibles", Icons.Rounded.Link, "Abrir videos con Nuvox Tube", action = onLinksClick)
+                TubeRow("Enlaces compatibles", Icons.Rounded.Link, "Abrir videos con SpotTube", action = onLinksClick)
                 TubeRow("Permisos y almacenamiento", Icons.Rounded.Security, "Ajustes de Android") {
                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
                 }
@@ -143,7 +143,7 @@ private fun ConfirmClearHistory(onClearHistory: () -> Unit, dismiss: () -> Unit)
         shape = dialogShape, containerColor = panelColor, titleContentColor = Color.White, textContentColor = Color.LightGray,
         onDismissRequest = dismiss,
         title = { Text("Borrar historial") },
-        text = { Text("Se eliminarán los videos de tu historial local de Nuvox Tube.") },
+        text = { Text("Se eliminarán los videos de tu historial local de SpotTube.") },
         confirmButton = {
             TextButton(onClick = {
                 onClearHistory()
