@@ -50,20 +50,23 @@ Each app in the Nuvox suite maintains its own release cycle inside this monorepo
 
 ## Screenshots
 
-> Replace or add your images inside `docs/screenshots/`.
+### Nuvox Desktop (Windows)
+![Nuvox Desktop - Mix & Queue](docs/screenshots/desktop-mix-queue.jpg)
+![Nuvox Desktop - Synced Lyrics](docs/screenshots/desktop-lyrics.jpg)
+![Nuvox Desktop - Tube](docs/screenshots/desktop-tube.jpg)
 
-<div align="center">
-  <img src="docs/screenshots/android-music.png" alt="Nuvox Android" width="240" />
-  <img src="docs/screenshots/android-tube.png" alt="Nuvox Tube" width="240" />
-</div>
+### Nuvox Android
+<p align="center">
+  <img src="docs/screenshots/android-home.jpg" width="30%" alt="Nuvox Android Home" />
+  <img src="docs/screenshots/android-player.jpg" width="30%" alt="Nuvox Android Player" />
+  <img src="docs/screenshots/android-lyrics.jpg" width="30%" alt="Nuvox Android Lyrics" />
+</p>
 
-<br />
-
-<div align="center">
-  <img src="docs/screenshots/desktop.png" alt="Nuvox Desktop" width="760" />
-</div>
-
----
+### Nuvox Tube
+<p align="center">
+  <img src="docs/screenshots/tube-home.jpg" width="35%" alt="Nuvox Tube Home" />
+  <img src="docs/screenshots/tube-player.jpg" width="35%" alt="Nuvox Tube Player" />
+</p>
 
 ## Project Architecture
 
