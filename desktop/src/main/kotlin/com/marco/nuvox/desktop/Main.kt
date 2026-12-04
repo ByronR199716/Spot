@@ -59,6 +59,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -84,12 +85,14 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.Refresh
@@ -100,6 +103,8 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import com.marco.nuvox.data.SpotifyPlaylistImporter
 import com.marco.nuvox.ui.SpotifyPlaylistImportDialog
@@ -108,6 +113,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -200,6 +207,10 @@ import com.marco.nuvox.data.SessionStorage
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvox.data.toFavoriteSong
 import com.marco.nuvox.data.toSearchResult
+import com.marco.nuvox.data.SearchResult
+import com.marco.nuvox.data.SongAlbumInfo
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import com.marco.nuvox.player.LyricLine
 import com.marco.nuvox.player.LyricsRepository
 import com.marco.nuvox.player.LyricsResult
@@ -362,10 +373,14 @@ private fun com.marco.nuvoxtube.TubeVideo.asDesktopSong(podcast: Boolean = false
     isPodcastEpisode = podcast
 )
 
-private fun Song.asTubeEpisode() = com.marco.nuvoxtube.TubeVideo(
+private fun Song.asTubeVideo() = com.marco.nuvoxtube.TubeVideo(
     id = videoId, title = title, channel = artist, thumbnail = thumbnail,
     durationSeconds = durationSec, durationText = durationText.orEmpty(),
     published = publishedText.orEmpty(), description = description.orEmpty()
+)
+
+private fun Song.asSearchResult() = SearchResult(
+    videoId, title, artist, durationSec, thumbnail, "", durationText.orEmpty(), publishedText.orEmpty()
 )
 
 private enum class Loop { OFF, ALL, ONE }
@@ -1996,10 +2011,7 @@ private class PlayerController(private val scope: CoroutineScope) {
         playQueue(listOf(song), 0, PlaySource("Canciones relacionadas"), startPositionMs)
         scope.launch {
             val related: List<Song> = try {
-                val seed = com.marco.nuvox.data.SearchResult(
-                    videoId = song.videoId, title = song.title, artist = song.artist, duration = song.durationSec,
-                    thumbnail = song.thumbnail, views = "", durationText = "", publishedTime = ""
-                )
+                val seed = song.asSearchResult()
                 SimilarSongsEngine.generate(dataDir, seed, limit = 22).map { r ->
                     Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
                 }
@@ -2149,6 +2161,50 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
 
     var onWatchPodcast: ((Song) -> Unit)? = null
+    var onWatchSongVideo: ((Song) -> Unit)? = null
+    var onOpenSongRoute: ((Route) -> Unit)? = null
+    var songActionNotice by mutableStateOf<Notice?>(null)
+        private set
+    var generatingMix by mutableStateOf(false)
+        private set
+
+    fun clearSongActionNotice() {
+        songActionNotice = null
+    }
+
+    fun generateMix(song: Song) {
+        if (generatingMix || song.videoId.isBlank() || song.isPodcastEpisode) return
+        generatingMix = true
+        songActionNotice = Notice("Generando Mix de «${song.title}»…", false)
+        scope.launch {
+            try {
+                val seed = song.asSearchResult()
+                val related = SimilarSongsEngine.generateMixRelatedSongs(dataDir, seed)
+                if (related.isEmpty()) {
+                    songActionNotice = Notice("No se encontraron canciones relacionadas para este Mix.", true)
+                    return@launch
+                }
+                val playlist = PlaylistsStore.createMixPlaylistFromSong(dataDir, seed, related)
+                songActionNotice = Notice("Se guardó «${playlist.name}».", false)
+                onOpenSongRoute?.invoke(Route.MyPlaylist(playlist.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                songActionNotice = Notice("No se pudo generar y guardar el Mix.", true)
+            } finally {
+                generatingMix = false
+            }
+        }
+    }
+
+    fun copySongLink(song: Song) {
+        songActionNotice = try {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(song.asTubeVideo().watchUrl), null)
+            Notice("Enlace copiado.", false)
+        } catch (_: Exception) {
+            Notice("No se pudo copiar el enlace.", true)
+        }
+    }
 
     fun videoResumePosition(videoId: String): Long {
         if (current?.videoId == videoId) return positionMs
@@ -2634,13 +2690,6 @@ private fun MediaCard(
         else -> if (big) 190.dp else 152.dp
     }
     val h = if (isWide) (w * 0.56f) else w
-    val downloads = LocalDownloads.current
-    var menu by remember { mutableStateOf(false) }
-    var addDialog by remember { mutableStateOf(false) }
-    if (addDialog && songForMenu != null) {
-        AddToPlaylistDialog(songForMenu) { addDialog = false }
-    }
-
     val shape = palette.panelShape
     Column(
         Modifier.width(w).clip(shape)
@@ -2664,44 +2713,15 @@ private fun MediaCard(
                     Text(subtitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (songForMenu != null) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xAA000000))
-                        .clickable { menu = true },
-                    contentAlignment = Alignment.Center
-                ) {
-                    DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Opciones", tint = Color.White, modifier = Modifier.size(18.dp))
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        if (player != null) {
-                            DropdownMenuItem(
-                                text = { Text("Reproducir a continuación") },
-                                onClick = { menu = false; player.playNext(songForMenu) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Agregar a la cola") },
-                                onClick = { menu = false; player.enqueue(songForMenu) }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Agregar a una playlist") },
-                            onClick = { menu = false; addDialog = true }
-                        )
-                        if (downloads != null) {
-                            val isDl = downloads.isDownloaded(songForMenu.videoId)
-                            val busy = downloads.isDownloading(songForMenu.videoId)
-                            DropdownMenuItem(
-                                text = { Text(if (busy) "Descargando…" else if (isDl) "Quitar descarga" else "Descargar") },
-                                enabled = !busy,
-                                onClick = {
-                                    menu = false
-                                    if (isDl) downloads.remove(songForMenu.videoId) else downloads.download(songForMenu)
-                                }
-                            )
+            if (songForMenu != null && player != null) {
+                Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                    SongOptionsMenu(songForMenu, player) { openMenu ->
+                        Box(
+                            Modifier.size(30.dp).clip(CircleShape).background(Color(0xAA000000))
+                                .clickable(role = Role.Button, onClick = openMenu),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            DesktopIcon(Icons.Filled.MoreVert, "Opciones de canción", Modifier.size(18.dp), tint = Color.White)
                         }
                     }
                 }
@@ -2780,68 +2800,9 @@ private fun SongRow(
                 }
             }
             if (player != null) {
-                var menu by remember { mutableStateOf(false) }
-                var addDialog by remember { mutableStateOf(false) }
-                if (addDialog) AddToPlaylistDialog(song) { addDialog = false }
-                Box {
-                    IconButton(onClick = { menu = true }) {
-                        DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Más opciones", tint = Muted)
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Reproducir a continuación") },
-                            onClick = { menu = false; player.playNext(song) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Agregar a la cola") },
-                            onClick = { menu = false; player.enqueue(song) }
-                        )
-                        if (song.toFav != null) {
-                            DropdownMenuItem(
-                                text = { Text("Agregar a una playlist") },
-                                onClick = { menu = false; addDialog = true }
-                            )
-                        }
-                        if (song.isPodcastEpisode || epProgress != null) {
-                            DropdownMenuItem(
-                                text = { Text("Ver video") },
-                                onClick = { menu = false; player.onWatchPodcast?.invoke(song) }
-                            )
-                        }
-                        if (podcasts != null && (song.isPodcastEpisode || epProgress != null)) {
-                            val inLater = podcasts.isLater(song.videoId)
-                            DropdownMenuItem(
-                                text = { Text(if (inLater) "Quitar de más tarde" else "Guardar episodio para más tarde") },
-                                onClick = {
-                                    menu = false
-                                    podcasts.toggleLater(song.copy(isPodcastEpisode = true))
-                                }
-                            )
-                            if (epProgress != null && !epProgress.isFinished) {
-                                DropdownMenuItem(
-                                    text = { Text("Marcar como terminado") },
-                                    onClick = { menu = false; podcasts.markFinished(song.videoId) }
-                                )
-                            }
-                        }
-                        if (downloads != null) {
-                            val isDl = downloads.isDownloaded(song.videoId)
-                            val busy = downloads.isDownloading(song.videoId)
-                            DropdownMenuItem(
-                                text = { Text(if (busy) "Descargando…" else if (isDl) "Quitar descarga" else "Descargar") },
-                                enabled = !busy,
-                                onClick = {
-                                    menu = false
-                                    if (isDl) downloads.remove(song.videoId) else downloads.download(song)
-                                }
-                            )
-                        }
-                        if (onRemove != null) {
-                            DropdownMenuItem(
-                                text = { Text("Quitar de esta lista") },
-                                onClick = { menu = false; onRemove(song) }
-                            )
-                        }
+                SongOptionsMenu(song, player, onRemove) { openMenu ->
+                    IconButton(onClick = openMenu) {
+                        DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Opciones de canción", tint = Muted)
                     }
                 }
             }
@@ -2873,6 +2834,118 @@ private fun SongRow(
             }
         }
     }
+}
+
+@Composable
+private fun SongOptionsMenu(
+    song: Song,
+    player: PlayerController,
+    onRemove: ((Song) -> Unit)? = null,
+    trigger: @Composable (openMenu: () -> Unit) -> Unit
+) {
+    val downloads = LocalDownloads.current
+    val podcasts = LocalPodcasts.current
+    val progress = podcasts?.progressOf(song.videoId)
+    val isEpisode = song.isPodcastEpisode || progress != null
+    val hasVideo = song.videoId.isNotBlank()
+    val hasArtist = !isEpisode && song.artist.isNotBlank()
+    var expanded by remember(song.videoId) { mutableStateOf(false) }
+    var addToPlaylist by remember(song.videoId) { mutableStateOf(false) }
+    var requestedAlbum by remember(song.videoId) { mutableStateOf(false) }
+    var album by remember(song.videoId) { mutableStateOf<SongAlbumInfo?>(null) }
+    LaunchedEffect(song.videoId, requestedAlbum, isEpisode) {
+        if (requestedAlbum && !isEpisode && hasVideo) {
+            album = YTMusicApi.getSongAlbum(song.videoId)?.takeIf { it.browseId.isNotBlank() }
+        }
+    }
+    if (addToPlaylist) AddToPlaylistDialog(song) { addToPlaylist = false }
+
+    Box {
+        trigger {
+            requestedAlbum = true
+            expanded = true
+        }
+        val dismiss = { expanded = false }
+        DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
+            SongMenuItem("Reproducir siguiente", Icons.Filled.SkipNext, dismiss) { player.playNext(song) }
+            SongMenuItem("Agregar a la cola", Icons.AutoMirrored.Filled.QueueMusic, dismiss) { player.enqueue(song) }
+            HorizontalDivider()
+            if (song.toFav != null) {
+                SongMenuItem("Agregar a una playlist", Icons.AutoMirrored.Filled.PlaylistAdd, dismiss) {
+                    addToPlaylist = true
+                }
+            }
+            if (!isEpisode && hasVideo) {
+                SongMenuItem("Generar Mix", Icons.Rounded.AutoAwesome, dismiss, enabled = !player.generatingMix) {
+                    player.generateMix(song)
+                }
+            }
+            if (downloads != null) {
+                val downloaded = downloads.isDownloaded(song.videoId)
+                val busy = downloads.isDownloading(song.videoId)
+                SongMenuItem(
+                    if (busy) "Descargando…" else if (downloaded) "Quitar descarga" else "Descargar",
+                    if (downloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
+                    dismiss,
+                    enabled = !busy
+                ) {
+                    if (downloaded) downloads.remove(song.videoId) else downloads.download(song)
+                }
+            }
+            if (isEpisode && podcasts != null) {
+                val inLater = podcasts.isLater(song.videoId)
+                SongMenuItem(
+                    if (inLater) "Quitar de más tarde" else "Guardar episodio para más tarde",
+                    if (inLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                    dismiss
+                ) { podcasts.toggleLater(song.copy(isPodcastEpisode = true)) }
+                if (progress != null && !progress.isFinished) {
+                    SongMenuItem("Marcar como terminado", Icons.Filled.Check, dismiss) { podcasts.markFinished(song.videoId) }
+                }
+            }
+            if (onRemove != null) {
+                SongMenuItem("Quitar de esta lista", Icons.Filled.Delete, dismiss) { onRemove(song) }
+            }
+            if (hasArtist || hasVideo) {
+                HorizontalDivider()
+                if (hasArtist) {
+                    SongMenuItem("Ir al artista", Icons.Filled.Person, dismiss) {
+                        player.onOpenSongRoute?.invoke(Route.Artist(song.artist))
+                    }
+                }
+                album?.takeUnless { isEpisode }?.let { info ->
+                    SongMenuItem("Ir al álbum", Icons.Filled.Album, dismiss) {
+                        player.onOpenSongRoute?.invoke(Route.Album(info.browseId, info.title, info.artist, info.thumbnail, info.artist))
+                    }
+                }
+                if (hasVideo) {
+                    SongMenuItem("Ver video en Tube", Icons.Filled.VideoLibrary, dismiss) {
+                        if (isEpisode) player.onWatchPodcast?.invoke(song) else player.onWatchSongVideo?.invoke(song)
+                    }
+                    SongMenuItem("Copiar enlace", Icons.Filled.Link, dismiss) { player.copySongLink(song) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongMenuItem(
+    label: String,
+    icon: ImageVector,
+    dismiss: () -> Unit,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        leadingIcon = { Icon(icon, contentDescription = null) },
+        enabled = enabled,
+        onClick = {
+            dismiss()
+            onClick()
+        }
+    )
 }
 
 @Composable
@@ -3135,26 +3208,31 @@ private fun App(
     var handledSearchFocus by remember { mutableIntStateOf(0) }
     val tubeScope = rememberCoroutineScope()
     val tubeState = remember { DesktopTubeState(dataDir, tubeScope) }
-    val watchPodcast by rememberUpdatedState<(Song) -> Unit>({ song ->
+    val watchVideo by rememberUpdatedState<(Song) -> Unit>({ song ->
         val originSection = section
         val originStack = stack
-        val episode = song.copy(isPodcastEpisode = true)
-        val position = player.videoResumePosition(episode.videoId)
+        val position = player.videoResumePosition(song.videoId)
         player.pauseForVideo()
         searchState.listOpen = false
         tubeState.videoRequest = TubeVideoRequest(
-            episode.asTubeEpisode(), position,
+            song.asTubeVideo(), position,
             onBack = { section = originSection; stack = originStack },
             onAudio = { videoPosition ->
-                player.resumeFromVideo(episode, videoPosition, PlaySource(episode.artist, originSection, originStack.lastOrNull()))
+                player.resumeFromVideo(song, videoPosition, PlaySource(song.artist, originSection, originStack.lastOrNull()))
             }
         )
         section = 4
         stack = emptyList()
     })
     DisposableEffect(player) {
-        player.onWatchPodcast = { watchPodcast(it) }
-        onDispose { player.onWatchPodcast = null }
+        player.onWatchPodcast = { watchVideo(it.copy(isPodcastEpisode = true)) }
+        player.onWatchSongVideo = { watchVideo(it) }
+        player.onOpenSongRoute = open
+        onDispose {
+            player.onWatchPodcast = null
+            player.onWatchSongVideo = null
+            player.onOpenSongRoute = null
+        }
     }
     var tubeWatching by remember { mutableStateOf(false) }
     var spotifyImportLink by remember { mutableStateOf<String?>(null) }
@@ -3257,6 +3335,7 @@ private fun App(
                         }
                         if (!tubeWatchVisible) {
                             downloads?.notice?.let { n -> NoticeBar(n) { downloads.clearNotice() } }
+                            player.songActionNotice?.let { NoticeBar(it, player::clearSongActionNotice) }
                             Spacer(Modifier.height(16.dp))
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -3352,6 +3431,7 @@ private fun PlaylistsPanel(
     var leftTab by remember { mutableStateOf(0) } // 0 = Playlists, 1 = Álbumes
     var filter by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
+    var playlistActions by remember { mutableStateOf(false) }
     var toRename by remember { mutableStateOf<Playlist?>(null) }
     var toDelete by remember { mutableStateOf<Playlist?>(null) }
 
@@ -3389,20 +3469,38 @@ private fun PlaylistsPanel(
 
         if (leftTab == 0) {
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(CardBg)
-                    .clickable { creating = true }
-                    .padding(11.dp),
-                horizontalArrangement = Arrangement.Center,
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DesktopIcon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Nueva playlist", fontWeight = FontWeight.Bold)
+                Row(
+                    Modifier.weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CardBg)
+                        .clickable(role = Role.Button) { creating = true }
+                        .padding(horizontal = 7.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DesktopIcon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Nueva playlist", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+                Box {
+                    IconButton(onClick = { playlistActions = true }, modifier = Modifier.size(32.dp)) {
+                        DesktopIcon(Icons.Filled.MoreVert, contentDescription = "Opciones de playlists")
+                    }
+                    DropdownMenu(expanded = playlistActions, onDismissRequest = { playlistActions = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Importar de Spotify") },
+                            leadingIcon = { DesktopIcon(Icons.Filled.Link, contentDescription = null) },
+                            onClick = {
+                                playlistActions = false
+                                onImportSpotify()
+                            }
+                        )
+                    }
+                }
             }
-            TextButton(onClick = onImportSpotify) { Text("Importar de Spotify") }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = filter,
@@ -4537,7 +4635,7 @@ private fun NoticeBar(n: Notice, onClose: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         DesktopIcon(
-            if (n.error) Icons.Filled.Close else Icons.Filled.DownloadDone,
+            if (n.error) Icons.Filled.Close else Icons.Filled.CheckCircle,
             contentDescription = null,
             tint = if (n.error) ErrorRed else Green,
             modifier = Modifier.size(18.dp)
@@ -6799,6 +6897,22 @@ private fun PlayerBar(
                             )
                         }
                     }
+                }
+            }
+            val canMix = song != null && song.videoId.isNotBlank() &&
+                !song.isPodcastEpisode && LocalPodcasts.current?.progressOf(song.videoId) == null
+            IconButton(
+                onClick = { song?.let(player::generateMix) },
+                enabled = canMix && !player.generatingMix
+            ) {
+                if (player.generatingMix) {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = Green, strokeWidth = 2.dp)
+                } else {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        contentDescription = "Generar Mix",
+                        tint = if (canMix) Green else Muted
+                    )
                 }
             }
             IconButton(onClick = { onPanel(2) }) {
