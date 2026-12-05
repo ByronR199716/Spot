@@ -1,5 +1,6 @@
 package com.marco.nuvox.player
 
+import androidx.media3.exoplayer.DefaultLoadControl
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.SystemClock
@@ -19,6 +20,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.metadata.id3.InternalFrame
@@ -162,9 +164,29 @@ class PlaybackService : MediaSessionService() {
 
         val mediaSourceFactory = DefaultMediaSourceFactory(resolvingDataSourceFactory)
             .setLoadErrorHandlingPolicy(failFastPolicy)
+        val sessionSourceFactory = object : MediaSource.Factory by mediaSourceFactory {
+            override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                val uri = mediaItem.localConfiguration?.uri
+                return if (uri?.scheme == PlaybackQueue.NUVOX_URI_SCHEME && uri.authority == EXPLORE_VIDEO_AUTHORITY) {
+                    ExploreVideoMediaSource(mediaItem, this@PlaybackService, serviceScope, mediaSourceFactory)
+                } else {
+                    mediaSourceFactory.createMediaSource(mediaItem)
+                }
+            }
+        }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000,
+                30_000,
+                1_000,
+                1_500
+            )
+            .build()
 
         exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(sessionSourceFactory)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -174,6 +196,9 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             .build()
 
         // Lo último que sonaba (si hay), para reanudarlo cuando llegue la playlist.

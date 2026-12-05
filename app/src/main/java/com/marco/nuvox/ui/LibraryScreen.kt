@@ -1966,7 +1966,7 @@ fun LibraryScreen(
 
                 CreateMenuItem(
                     icon = Icons.Rounded.MusicNote,
-                    title = "Importar playlist de Spotify",
+                    title = "Importar playlist",
                     subtitle = "Pegá el enlace de una playlist pública",
                     onClick = {
                         coroutineScope.launch {

@@ -18,7 +18,9 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStreamWriter
@@ -90,7 +92,8 @@ data class PlaylistHeader(
 
 data class AlbumOrPlaylistDetails(
     val header: PlaylistHeader?,
-    val tracks: List<SearchResult>
+    val tracks: List<SearchResult>,
+    val paginationIncomplete: Boolean = false
 )
 
 data class SongAlbumInfo(
@@ -241,6 +244,8 @@ data class MixedSearchItem(
 )
 
 object YTMusicApi {
+    private const val MAX_PLAYLIST_PAGES = 20
+    private const val MAX_PLAYLIST_TRACKS = 2_000
 
     private const val SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
@@ -1871,8 +1876,16 @@ object YTMusicApi {
         browseId: String,
         fallbackArtist: String
     ): AlbumOrPlaylistDetails =
+        getAlbumOrPlaylistDetails(browseId, fallbackArtist, throwOnFailure = false)
+
+    internal suspend fun getAlbumOrPlaylistDetails(
+        browseId: String,
+        fallbackArtist: String,
+        throwOnFailure: Boolean
+    ): AlbumOrPlaylistDetails =
         withContext(Dispatchers.IO) {
             val tracks = mutableListOf<SearchResult>()
+            var paginationIncomplete = false
             var header: PlaylistHeader? = null
             try {
                 val isSongRadioMix = browseId.startsWith("RDAMVM") || browseId.startsWith("VLRDAMVM")
@@ -1902,53 +1915,19 @@ object YTMusicApi {
                         val fallbackThumbnail = header?.thumbnail.orEmpty()
                         val cleanFallbackArtist = sanitizeFallbackArtist(fallbackArtist, header?.creatorName)
 
-                        val shelves = mutableListOf<JSONObject>()
-                        findAllObjectsByKey(root, "musicPlaylistShelfRenderer", shelves)
-                        findAllObjectsByKey(root, "musicShelfRenderer", shelves)
-
-                        val shelfContents = shelves
-                            .mapNotNull { it.optJSONArray("contents") }
-                            .firstOrNull { it.length() > 0 }
-
-                        if (shelfContents != null) {
-                            for (i in 0 until shelfContents.length()) {
-                                val item = shelfContents.optJSONObject(i)
-                                    ?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
-                                val videoId =
-                                    item.optJSONObject("playlistItemData")?.optString("videoId")
-                                        ?.takeIf { it.isNotBlank() }
-                                        ?: findFirstObjectByKey(item, "watchEndpoint")
-                                            ?.optString("videoId")
-                                            ?.takeIf { it.isNotBlank() }
-                                        ?: continue
-
-                                val flexColumns = item.optJSONArray("flexColumns")
-                                val title = flexColumns?.optJSONObject(0)
-                                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                                    ?.optJSONObject("text")
-                                    ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: "Desconocido"
-
-                                val artistFromColumn = extractArtistFromFlexColumns(flexColumns)
-
-                                val durationText = extractDurationFromListItem(item)
-                                val rawThumbnail = extractThumbnailUrl(item.optJSONObject("thumbnail"))
-                                val thumbnail = rawThumbnail.ifBlank { fallbackThumbnail }
-
-                                tracks.add(
-                                    SearchResult(
-                                        videoId = videoId,
-                                        title = title,
-                                        artist = artistFromColumn?.takeIf { it.isNotBlank() }
-                                            ?: cleanFallbackArtist.ifBlank { "Artista" },
-                                        duration = durationTextToSeconds(durationText),
-                                        thumbnail = thumbnail,
-                                        views = "",
-                                        durationText = durationText,
-                                        publishedTime = "",
-                                        isExplicit = isExplicitItem(item)
-                                    )
-                                )
-                            }
+                        val playlistShelf = findPlaylistShelf(root)
+                        if (playlistShelf != null) {
+                            val (songs, incomplete) = collectPlaylistTracks(
+                                playlistShelf, cleanFallbackArtist, fallbackThumbnail
+                            ) { token -> fetchPlaylistContinuation(token) }
+                            tracks.addAll(songs)
+                            paginationIncomplete = incomplete
+                        } else {
+                            val shelves = mutableListOf<JSONObject>()
+                            findAllObjectsByKey(root, "musicShelfRenderer", shelves)
+                            val contents = shelves.mapNotNull { it.optJSONArray("contents") }
+                                .firstOrNull { it.length() > 0 }
+                            tracks.addAll(parsePlaylistTracks(contents, cleanFallbackArtist, fallbackThumbnail))
                         }
                     }
                 }
@@ -2047,14 +2026,135 @@ object YTMusicApi {
                         header = header.copy(durationText = computedDuration)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                PlatformLog.e(
+                if (throwOnFailure && tracks.isEmpty()) throw e
+                PlatformLog.w(
                     "NuvoxAlbum",
                     "Fallo obteniendo canciones del álbum/playlist: ${e.message}",
                     e
                 )
             }
-            return@withContext AlbumOrPlaylistDetails(header = header, tracks = tracks)
+            return@withContext AlbumOrPlaylistDetails(header, tracks, paginationIncomplete)
+        }
+
+    private suspend fun fetchPlaylistContinuation(token: String): JSONObject? {
+        val encoded = URLEncoder.encode(token, "UTF-8")
+        val payload = """{"context":${buildContext()},"continuation":${JSONObject.quote(token)}}"""
+        return try {
+            postJson("$BROWSE_URL&ctoken=$encoded&continuation=$encoded&type=next", payload, tag = "NuvoxAlbum")
+                ?.let(::JSONObject)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PlatformLog.e("NuvoxAlbum", "Fallo obteniendo la página siguiente de la playlist", e)
+            null
+        }
+    }
+
+    internal fun findPlaylistShelf(root: JSONObject): JSONObject? {
+        val shelves = mutableListOf<JSONObject>()
+        val contents = root.opt("contents") ?: root
+        findAllObjectsByKey(contents, "musicPlaylistShelfRenderer", shelves)
+        findAllObjectsByKey(contents, "playlistVideoListRenderer", shelves)
+        return shelves.firstOrNull { shelf ->
+            val contents = shelf.optJSONArray("contents")
+            (0 until (contents?.length() ?: 0)).any { index ->
+                val row = contents?.optJSONObject(index)
+                row?.has("musicResponsiveListItemRenderer") == true || row?.has("playlistVideoRenderer") == true
+            } || extractPlaylistContinuationToken(shelf, contents) != null
+        }
+    }
+
+    internal suspend fun collectPlaylistTracks(
+        initialShelf: JSONObject,
+        fallbackArtist: String,
+        fallbackThumbnail: String,
+        fetchPage: suspend (String) -> JSONObject?
+    ): Pair<List<SearchResult>, Boolean> {
+        val seenTokens = mutableSetOf<String>()
+        val tracks = linkedMapOf<String, SearchResult>()
+        var shelf = initialShelf
+        repeat(MAX_PLAYLIST_PAGES) { page ->
+            coroutineContext.ensureActive()
+            val contents = shelf.optJSONArray("contents") ?: shelf.optJSONArray("continuationItems")
+            for (track in parsePlaylistTracks(contents, fallbackArtist, fallbackThumbnail)) {
+                if (track.videoId in tracks) continue
+                if (tracks.size == MAX_PLAYLIST_TRACKS) return tracks.values.toList() to true
+                tracks[track.videoId] = track
+            }
+            val token = extractPlaylistContinuationToken(shelf, contents)
+                ?: return tracks.values.toList() to false
+            if (page == MAX_PLAYLIST_PAGES - 1 || tracks.size == MAX_PLAYLIST_TRACKS || !seenTokens.add(token)) {
+                return tracks.values.toList() to true
+            }
+            val response = fetchPage(token) ?: return tracks.values.toList() to true
+            shelf = playlistContinuationShelf(response) ?: return tracks.values.toList() to true
+        }
+        return tracks.values.toList() to true
+    }
+
+    private fun extractPlaylistContinuationToken(shelf: JSONObject, contents: JSONArray?): String? {
+        val nextData = findFirstObjectByKey(shelf.optJSONArray("continuations"), "nextContinuationData")
+            ?: shelf.optJSONObject("nextContinuationData")
+        nextData?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+
+        for (index in 0 until (contents?.length() ?: 0)) {
+            val item = contents?.optJSONObject(index)?.optJSONObject("continuationItemRenderer") ?: continue
+            extractShelfContinuationToken(item)?.let { return it }
+        }
+        return extractShelfContinuationToken(shelf.optJSONObject("continuationEndpoint") ?: return null)
+    }
+
+    private fun playlistContinuationShelf(response: JSONObject): JSONObject? {
+        val contents = response.optJSONObject("continuationContents")
+        return contents?.optJSONObject("musicPlaylistShelfContinuation")
+            ?: contents?.optJSONObject("musicShelfContinuation")
+            ?: contents?.optJSONObject("playlistVideoListContinuation")
+            ?: findFirstObjectByKey(response, "appendContinuationItemsAction")
+            ?: findFirstObjectByKey(response, "reloadContinuationItemsCommand")
+            ?: findFirstObjectByKey(response, "musicPlaylistShelfRenderer")
+            ?: findFirstObjectByKey(response, "playlistVideoListRenderer")
+    }
+
+    private fun parsePlaylistTracks(
+        contents: JSONArray?,
+        fallbackArtist: String,
+        fallbackThumbnail: String
+    ): List<SearchResult> = List(contents?.length() ?: 0) { contents?.optJSONObject(it) }
+        .mapNotNull { row ->
+            val musicItem = row?.optJSONObject("musicResponsiveListItemRenderer")
+            val videoItem = row?.optJSONObject("playlistVideoRenderer")
+            val item = musicItem ?: videoItem ?: return@mapNotNull null
+            val videoId = item.optJSONObject("playlistItemData")?.optString("videoId")?.takeIf { it.isNotBlank() }
+                ?: item.optString("videoId").takeIf { it.isNotBlank() }
+                ?: findFirstObjectByKey(item, "watchEndpoint")?.optString("videoId")?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+
+            val flexColumns = musicItem?.optJSONArray("flexColumns")
+            val musicTitle = flexColumns?.optJSONObject(0)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            val title = extractRunTexts(musicTitle, "text").firstOrNull()
+                ?: extractRunTexts(videoItem, "title").firstOrNull()
+                ?: videoItem?.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
+                ?: "Desconocido"
+            val artist = extractArtistFromFlexColumns(flexColumns)
+                ?: extractRunTexts(videoItem, "shortBylineText").firstOrNull()
+            val durationText = videoItem?.optJSONObject("lengthText")?.optString("simpleText").orEmpty()
+                .ifBlank { extractRunTexts(videoItem, "lengthText").firstOrNull().orEmpty() }
+                .ifBlank { extractDurationFromListItem(item) }
+            SearchResult(
+                videoId = videoId,
+                title = title,
+                artist = artist?.takeIf { it.isNotBlank() } ?: fallbackArtist.ifBlank { "Artista" },
+                duration = durationTextToSeconds(durationText),
+                thumbnail = extractThumbnailUrl(item.optJSONObject("thumbnail")).ifBlank { fallbackThumbnail },
+                views = "",
+                durationText = durationText,
+                publishedTime = "",
+                isExplicit = isExplicitItem(item)
+            )
         }
 
     private fun sanitizeFallbackArtist(rawFallback: String, headerCreator: String?): String {

@@ -107,7 +107,7 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import com.marco.nuvox.data.SpotifyPlaylistImporter
-import com.marco.nuvox.ui.SpotifyPlaylistImportDialog
+import com.marco.nuvox.ui.PlaylistImportDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -179,6 +179,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import androidx.compose.ui.awt.ComposeWindow
 import com.marco.nuvox.data.AlbumsStore
 import com.marco.nuvox.data.DownloadStatus
 import com.marco.nuvox.data.DownloadedSong
@@ -934,6 +935,8 @@ fun main() {
         var partyMode by remember { mutableStateOf(false) }
         // Sube cada vez que se aprieta Ctrl+Espacio: el buscador global lo escucha y toma el foco.
         var focusSearchTick by remember { mutableStateOf(0) }
+        val mainWindowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
+        var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
 
         Window(
             onCloseRequest = {
@@ -942,7 +945,7 @@ fun main() {
             },
             title = "Nuvox",
             icon = BitmapPainter(useResource(logo.resource, ::loadImageBitmap)),
-            state = rememberWindowState(size = DpSize(1360.dp, 860.dp)),
+            state = mainWindowState,
             // Ctrl+Espacio = ir al buscador. Espacio solo = pausa/play (si hay un campo de texto
             // con foco, él se queda con la tecla).
             onKeyEvent = { ev ->
@@ -964,6 +967,10 @@ fun main() {
                 }
             }
         ) {
+            DisposableEffect(window) {
+                mainWindow = window
+                onDispose { mainWindow = null }
+            }
             NuvoxTheme(palette) {
                 CompositionLocalProvider(
                     LocalDownloads provides downloads,
@@ -989,6 +996,27 @@ fun main() {
                         partyMode = partyMode,
                         onPartyMode = { partyMode = it },
                         focusSearchTick = focusSearchTick
+                    )
+                }
+            }
+        }
+        mainWindow?.let { owner ->
+            DesktopMiniPlayerWindow(owner, mainWindowState, DesktopPreferences.miniPlayerOnMinimize) { restore, dismiss ->
+                NuvoxTheme(palette) {
+                    val song = player.current
+                    val length = player.lengthMs.takeIf { it > 0 } ?: song?.durationSec?.times(1_000L) ?: 0L
+                    DesktopMiniPlayerCard(
+                        title = song?.title,
+                        artist = song?.artist.orEmpty(),
+                        artwork = song?.thumbnail.orEmpty(),
+                        progress = if (length > 0) (player.positionMs.toFloat() / length).coerceIn(0f, 1f) else 0f,
+                        isPlaying = player.isPlaying,
+                        loading = player.loading,
+                        onPrevious = player::previous,
+                        onToggle = player::togglePlay,
+                        onNext = { player.next() },
+                        onRestore = restore,
+                        onClose = dismiss
                     )
                 }
             }
@@ -3241,7 +3269,7 @@ private fun App(
     var tubeWatching by remember { mutableStateOf(false) }
     var spotifyImportLink by remember { mutableStateOf<String?>(null) }
     spotifyImportLink?.let { link ->
-        SpotifyPlaylistImportDialog(dataDir, link) { spotifyImportLink = null }
+        PlaylistImportDialog(dataDir, link) { spotifyImportLink = null }
     }
     val submitSearch: (String) -> Unit = { q ->
         val text = q.trim()
@@ -3496,7 +3524,7 @@ private fun PlaylistsPanel(
                     }
                     DropdownMenu(expanded = playlistActions, onDismissRequest = { playlistActions = false }) {
                         DropdownMenuItem(
-                            text = { Text("Importar de Spotify") },
+                            text = { Text("Importar playlist") },
                             leadingIcon = { DesktopIcon(Icons.Filled.Link, contentDescription = null) },
                             onClick = {
                                 playlistActions = false

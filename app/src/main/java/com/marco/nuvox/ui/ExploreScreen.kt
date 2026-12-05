@@ -17,11 +17,14 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.AppSettings.VideoOpenMode
@@ -54,6 +58,7 @@ import com.marco.nuvox.data.MoodGenreSection
 import com.marco.nuvox.data.NuvoxLog
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.YTMusicApi
+import com.marco.nuvox.player.PlaybackQueue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -125,6 +130,12 @@ private fun HomeItem.toSearchResult() = SearchResult(
     publishedTime = ""
 )
 
+private fun HomeSection.isMusicVideo(item: HomeItem): Boolean {
+    val heading = title.lowercase().replace('í', 'i')
+    return item.type == HomeItemType.SONG &&
+        (item.isWideThumbnail || "videos musicales" in heading || "music videos" in heading)
+}
+
 private data class DisplayMoodPill(
     val title: String,
     val params: String,
@@ -168,7 +179,9 @@ private fun buildMoodPills(
 
 @Composable
 fun ExploreScreen(
+    controller: Player? = null,
     onSongClick: (List<SearchResult>, Int) -> Unit = { _, _ -> },
+    onAddToPlaylist: (SearchResult) -> Unit = {},
     onMoodCategoryClick: (String, String) -> Unit = { _, _ -> },
     onNavigateSettings: () -> Unit = {},
     onArtistClick: (String) -> Unit = {},
@@ -188,7 +201,7 @@ fun ExploreScreen(
     // Video pendiente de elegir entre "Ver video" / "Solo audio", y
     // video que se está reproduciendo en pantalla completa.
     var pendingVideoChoice by remember { mutableStateOf<Pair<HomeSection, HomeItem>?>(null) }
-    var playingVideo by remember { mutableStateOf<SearchResult?>(null) }
+    var showVideo by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -243,9 +256,18 @@ fun ExploreScreen(
         }
     }
 
-    val playAudio: (HomeSection, HomeItem) -> Unit = { section, item ->
+    fun playSection(section: HomeSection, item: HomeItem, video: Boolean = false) {
         val songs = section.items.filter { it.type == HomeItemType.SONG }
-        onSongClick(songs.map { it.toSearchResult() }, songs.indexOf(item).coerceAtLeast(0))
+        val index = songs.indexOfFirst { it.id == item.id }
+        if (index < 0) return
+        val queue = songs.map { it.toSearchResult() }
+        if (video) {
+            val player = controller ?: return
+            PlaybackQueue.playFrom(queue, index, player, scope, asVideo = true)
+            showVideo = true
+        } else {
+            onSongClick(queue, index)
+        }
     }
 
     val handleItemClick: (HomeSection, HomeItem) -> Unit = { section, item ->
@@ -263,14 +285,14 @@ fun ExploreScreen(
         } else {
             when (item.type) {
                 HomeItemType.SONG -> {
-                    if (item.isWideThumbnail) {
+                    if (section.isMusicVideo(item)) {
                         when (AppSettings.videoOpenMode) {
                             VideoOpenMode.ASK -> pendingVideoChoice = section to item
-                            VideoOpenMode.AUDIO -> playAudio(section, item)
-                            VideoOpenMode.VIDEO -> playingVideo = item.toSearchResult()
+                            VideoOpenMode.AUDIO -> playSection(section, item)
+                            VideoOpenMode.VIDEO -> playSection(section, item, video = true)
                         }
                     } else {
-                        playAudio(section, item)
+                        playSection(section, item)
                     }
                 }
                 HomeItemType.ALBUM -> onCatalogAlbumClick(item)
@@ -422,7 +444,8 @@ fun ExploreScreen(
                     item {
                         ExploreSectionContent(
                             section = section,
-                            onItemClick = { item -> handleItemClick(section, item) }
+                            onItemClick = { item -> handleItemClick(section, item) },
+                            onAddToPlaylist = { onAddToPlaylist(it.toSearchResult()) }
                         )
                     }
                 }
@@ -491,26 +514,36 @@ fun ExploreScreen(
             subtitle = item.subtitle,
             onWatchVideo = {
                 pendingVideoChoice = null
-                playingVideo = item.toSearchResult()
+                playSection(section, item, video = true)
             },
             onListenAudio = {
                 pendingVideoChoice = null
-                playAudio(section, item)
+                playSection(section, item)
             },
             onDismiss = { pendingVideoChoice = null }
         )
     }
 
     // Video en pantalla completa
-    playingVideo?.let { video ->
-        VideoPlayerDialog(
-            video = video,
-            onDismiss = { playingVideo = null },
-            onPlayAudioInstead = {
-                playingVideo = null
-                onSongClick(listOf(video), 0)
-            }
-        )
+    if (showVideo && controller != null) {
+        val queue by PlaybackQueue.queueFlow.collectAsState()
+        val index by PlaybackQueue.currentIndexFlow.collectAsState()
+        queue.getOrNull(index)?.let { video ->
+            VideoPlayerDialog(
+                video = video,
+                sessionPlayer = controller,
+                onDismiss = { showVideo = false },
+                onPlayAudioInstead = {
+                    showVideo = false
+                    PlaybackQueue.playExploreQueueAsAudio(controller)
+                },
+                onNextTrack = { PlaybackQueue.playNext(controller, scope) },
+                onPreviousTrack = { PlaybackQueue.playPrevious(controller, scope) },
+                queueSongs = queue,
+                queueCurrentIndex = index,
+                onQueueItemClick = { PlaybackQueue.playAt(it, controller, scope) }
+            )
+        }
     }
 }
 
@@ -737,7 +770,11 @@ private fun ExploreSectionHeader(
 }
 
 @Composable
-private fun ExploreSectionContent(section: HomeSection, onItemClick: (HomeItem) -> Unit) {
+private fun ExploreSectionContent(
+    section: HomeSection,
+    onItemClick: (HomeItem) -> Unit,
+    onAddToPlaylist: (HomeItem) -> Unit
+) {
     val sectionItems = section.items
     val isRanked = sectionItems.firstOrNull()?.rank != null
 
@@ -745,41 +782,48 @@ private fun ExploreSectionContent(section: HomeSection, onItemClick: (HomeItem) 
         isRanked -> Column {
             sectionItems.sortedBy { it.rank ?: Int.MAX_VALUE }
                 .take(RANKED_ROWS_LIMIT)
-                .forEach { item -> ExploreRow(item = item, onClick = { onItemClick(item) }) }
+                .forEach { item ->
+                    ExploreRow(item, section.isMusicVideo(item), { onItemClick(item) }, { onAddToPlaylist(item) })
+                }
         }
         section.layout == HomeSectionLayout.CAROUSEL -> LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             items(sectionItems) { item ->
-                ExploreCard(item = item, onClick = { onItemClick(item) })
+                ExploreCard(item, section.isMusicVideo(item), { onItemClick(item) }, { onAddToPlaylist(item) })
             }
         }
         else -> Column {
             sectionItems.take(LIST_ROWS_LIMIT).forEach { item ->
-                ExploreRow(item = item, onClick = { onItemClick(item) })
+                ExploreRow(item, section.isMusicVideo(item), { onItemClick(item) }, { onAddToPlaylist(item) })
             }
         }
     }
 }
 
 @Composable
-private fun ExploreCard(item: HomeItem, onClick: () -> Unit) {
+private fun ExploreCard(item: HomeItem, isVideo: Boolean, onClick: () -> Unit, onAddToPlaylist: () -> Unit) {
     val wide = item.isWideThumbnail
     val nowPlaying = item.type == HomeItemType.SONG && isNowPlaying(item.id)
     val shape: Shape = if (item.type == HomeItemType.ARTIST) CircleShape else RoundedCornerShape(8.dp)
     Column(modifier = Modifier.width(if (wide) 220.dp else 140.dp).clickable(onClick = onClick)) {
-        ExploreThumbnail(
-            url = item.thumbnail,
-            contentDescription = item.title,
-            modifier = if (wide) {
-                Modifier.fillMaxWidth().aspectRatio(16f / 9f)
-            } else {
-                Modifier.size(140.dp)
-            },
-            shape = shape,
-            nowPlaying = nowPlaying
-        )
+        Box {
+            ExploreThumbnail(
+                url = item.thumbnail,
+                contentDescription = item.title,
+                modifier = if (wide) {
+                    Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                } else {
+                    Modifier.size(140.dp)
+                },
+                shape = shape,
+                nowPlaying = nowPlaying
+            )
+            if (isVideo) {
+                ExploreVideoOptions(onAddToPlaylist, Modifier.align(Alignment.TopEnd))
+            }
+        }
         Spacer(modifier = Modifier.height(12.dp))
         Text(
             item.title,
@@ -802,7 +846,7 @@ private fun ExploreCard(item: HomeItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ExploreRow(item: HomeItem, onClick: () -> Unit) {
+private fun ExploreRow(item: HomeItem, isVideo: Boolean, onClick: () -> Unit, onAddToPlaylist: () -> Unit) {
     val nowPlaying = item.type == HomeItemType.SONG && isNowPlaying(item.id)
     Row(
         modifier = Modifier
@@ -851,6 +895,34 @@ private fun ExploreRow(item: HomeItem, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+        if (isVideo) ExploreVideoOptions(onAddToPlaylist)
+    }
+}
+
+@Composable
+private fun ExploreVideoOptions(onAddToPlaylist: () -> Unit, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(48.dp)
+        ) {
+            Box(
+                Modifier.size(28.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones del video", tint = Color.White)
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("Agregar a playlist") },
+                onClick = {
+                    expanded = false
+                    onAddToPlaylist()
+                }
+            )
         }
     }
 }

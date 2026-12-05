@@ -30,6 +30,7 @@ import com.marco.nuvox.data.SubtitlePlaybackTrack
 import com.marco.nuvox.data.VideoPlaybackSources
 import com.marco.nuvox.data.YTMusicApi
 import com.marco.nuvox.data.fetchSponsorBlockSegments
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +47,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.coroutineContext
@@ -63,6 +65,9 @@ data class PlayerUiState(
     val subtitlesEnabled: Boolean = false,
     val hasSubtitles: Boolean = false,
     val playbackSpeed: Float = 1f,
+    val autoplay: Boolean = true,
+    val hasNext: Boolean = false,
+    val advancing: Boolean = false,
     val error: String? = null
 ) {
     val qualityLabel: String get() = "${qualityHeight}p"
@@ -110,11 +115,24 @@ class TubePlayerController internal constructor(private val context: Context) {
     private val _state = MutableStateFlow(PlayerUiState(
         qualityHeight = settings.quality,
         audioOnly = settings.audioOnly,
-        playbackSpeed = settings.speed
+        playbackSpeed = settings.speed,
+        autoplay = settings.autoplay
     ))
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private var activeVideo: TubeVideo? = null
+    private val playedIds = mutableSetOf<String>()
+    private var feedRecommendations = emptyList<TubeVideo>()
+    private var videoRecommendations = emptyList<TubeVideo>()
+    private var recommendationsEnabled = true
+    private var recommendationsJob: Job? = null
+    private val _recommendations = MutableStateFlow<List<TubeVideo>>(emptyList())
+    internal val recommendations = _recommendations.asStateFlow()
+    private var playlistQueue: TubeLinkedPlaylist? = null
+    private val _playingPlaylist = MutableStateFlow<TubeLink.Playlist?>(null)
+    internal val playingPlaylist = _playingPlaylist.asStateFlow()
+    private var advanceJob: Job? = null
+    private var externalOpenCount = 0
     private var loadJob: Job? = null
     private var sponsorBlockJob: Job? = null
     private var sponsorSegments = emptyList<SponsorSegment>()
@@ -178,6 +196,11 @@ class TubePlayerController internal constructor(private val context: Context) {
                 val resolving = playbackState == Player.STATE_IDLE && loadedSources == null && loadJob?.isActive == true
                 _state.update {
                     it.copy(isBuffering = playbackState == Player.STATE_BUFFERING || resolving)
+                }
+                if (playbackState == Player.STATE_ENDED && player.playWhenReady &&
+                    player.currentMediaItem?.mediaId == activeVideo?.id
+                ) {
+                    advance(automatic = true)
                 }
             }
 
@@ -270,13 +293,122 @@ class TubePlayerController internal constructor(private val context: Context) {
     }
 
     fun play(video: TubeVideo, startPositionMs: Long = 0L) {
+        advanceJob?.cancel()
+        setPlaylist(null)
         selectVideo(video, startPositionMs, video.downloadedAudioOnly ?: _state.value.audioOnly)
         load(video, startPositionMs = startPositionMs, autoPlay = true)
+    }
+
+    internal fun updateFeedRecommendations(videos: List<TubeVideo>, enabled: Boolean) {
+        feedRecommendations = videos
+        recommendationsEnabled = enabled
+        publishRecommendations()
+    }
+
+    private fun publishRecommendations() {
+        val currentId = activeVideo?.id
+        _recommendations.value = if (recommendationsEnabled && currentId != null) {
+            videoRecommendations.ifEmpty { feedRecommendations }.filter { it.id != currentId }.distinctBy { it.id }
+        } else emptyList()
+        updateHasNext()
+    }
+
+    internal fun updatePlaylist(playlist: TubeLinkedPlaylist) {
+        if (playlist.target.id != _playingPlaylist.value?.id) return
+        if (playlist.videos.size < (playlistQueue?.videos?.size ?: 0)) return
+        playlistQueue = playlist
+        updateHasNext()
+    }
+
+    internal fun loadedPlaylist(target: TubeLink.Playlist): TubeLinkedPlaylist? =
+        playlistQueue?.takeIf { it.target.id == target.id }?.copy(target = target)
+
+    private fun setPlaylist(target: TubeLink.Playlist?) {
+        if (playlistQueue?.target?.id != target?.id) playlistQueue = null
+        _playingPlaylist.value = target
+    }
+
+    fun setAutoplay(enabled: Boolean) {
+        settings.autoplay = enabled
+        _state.update { it.copy(autoplay = enabled) }
+    }
+
+    fun skipNext() = advance(automatic = false)
+
+    private fun updateHasNext() {
+        val current = activeVideo
+        val target = _playingPlaylist.value
+        val queue = playlistQueue
+        val hasNext = current != null && (
+            (target != null && (queue == null || queue.nextPage != null ||
+                playlistPosition(queue.videos, current.id, target.index) in 0 until queue.videos.lastIndex)) ||
+                nextRecommendation(_recommendations.value, current.id, playedIds) != null
+            )
+        _state.update { it.copy(hasNext = hasNext) }
+    }
+
+    private fun advance(automatic: Boolean) {
+        val current = activeVideo ?: return
+        if (externalOpenCount > 0 || advanceJob?.isActive == true || !_state.value.hasNext ||
+            (automatic && !_state.value.autoplay)
+        ) return
+        val revision = playbackRevision
+        val target = _playingPlaylist.value
+        advanceJob = scope.launch {
+            _state.update { it.copy(advancing = true) }
+            try {
+                // Leave the Media3 callback before changing its current source.
+                yield()
+                if (playbackRevision != revision) return@launch
+                val queued = target?.let { findNextInPlaylist(it, current.id) }
+                if (playbackRevision != revision || (automatic &&
+                        (!_state.value.autoplay || player.playbackState != Player.STATE_ENDED))) return@launch
+
+                val next = if (queued == null) {
+                    val recommendation = nextRecommendation(_recommendations.value, current.id, playedIds)
+                        ?: return@launch
+                    setPlaylist(null)
+                    recommendation
+                } else {
+                    val (position, video) = queued
+                    setPlaylist(target.copy(index = position + 1))
+                    video
+                }
+                selectVideo(next, 0L, _state.value.audioOnly)
+                load(next, startPositionMs = 0L, autoPlay = true)
+            } catch (e: IOException) {
+                android.util.Log.w("NuvoxPlayer", "No se pudo avanzar en la playlist", e)
+                if (!automatic) Toast.makeText(context, "No se pudo cargar el siguiente video de la playlist.", Toast.LENGTH_SHORT).show()
+            } finally {
+                _state.update { it.copy(advancing = false) }
+            }
+        }
+    }
+
+    private suspend fun findNextInPlaylist(target: TubeLink.Playlist, currentId: String): Pair<Int, TubeVideo>? {
+        var queue = loadedPlaylist(target) ?: loadExternalLink { linkedPlaylist(target) }
+            ?: throw IOException("No se pudo cargar la playlist")
+        val seenPages = mutableSetOf<List<Any?>>()
+        repeat(20) {
+            updatePlaylist(queue)
+            val position = playlistPosition(queue.videos, currentId, target.index)
+            if (position >= 0) queue.videos.getOrNull(position + 1)?.let { return position + 1 to it }
+            val cursor = queue.nextPage ?: return null
+            if (!seenPages.add(listOf(cursor.url, cursor.id, cursor.ids, cursor.body?.toList()))) {
+                throw IOException("La playlist repitió el cursor de paginación")
+            }
+            queue = loadExternalLink { moreLinkedPlaylist(queue) }
+                ?: throw IOException("No se pudo cargar la siguiente página de la playlist")
+        }
+        throw IOException("No se encontró el siguiente video en las páginas de la playlist")
     }
 
     private fun selectVideo(video: TubeVideo, startPositionMs: Long, audioOnly: Boolean) {
         resetSponsorBlock()
         activeVideo = video
+        playedIds.add(video.id)
+        recommendationsJob?.cancel()
+        videoRecommendations = emptyList()
         usedProgressiveFallback = false
         usedFreshRetry = false
         _state.update {
@@ -288,9 +420,39 @@ class TubePlayerController internal constructor(private val context: Context) {
                 durationMs = video.durationSeconds * 1000L
             )
         }
+        publishRecommendations()
+        recommendationsJob = scope.launch {
+            videoRecommendations = try {
+                runInterruptible(Dispatchers.IO) { YouTubeSearchApi.relatedVideos(video.id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("NuvoxPlayer", "No se pudieron cargar los videos relacionados", e)
+                emptyList()
+            }
+            publishRecommendations()
+            if (player.playbackState == Player.STATE_ENDED && player.playWhenReady &&
+                player.currentMediaItem?.mediaId == video.id
+            ) advance(automatic = true)
+        }
     }
 
     internal suspend fun playExternal(
+        video: TubeVideo,
+        link: TubeLink.Video,
+        revision: Long,
+        canCommit: () -> Boolean
+    ): ExternalPlayback {
+        advanceJob?.cancel()
+        externalOpenCount++
+        return try {
+            openExternal(video, link, revision, canCommit)
+        } finally {
+            externalOpenCount--
+        }
+    }
+
+    private suspend fun openExternal(
         video: TubeVideo,
         link: TubeLink.Video,
         revision: Long,
@@ -321,6 +483,7 @@ class TubePlayerController internal constructor(private val context: Context) {
         val startMs = link.startMs.coerceAtMost(maxPosition)
         loadJob?.cancel()
         playbackRevision++
+        setPlaylist(link.playlist)
         selectVideo(video, startMs, audioOnly)
         _state.update { it.copy(isBuffering = true, subtitlesEnabled = false, hasSubtitles = false) }
         loadedSources = sources
@@ -496,9 +659,14 @@ class TubePlayerController internal constructor(private val context: Context) {
     fun stop() {
         resetSponsorBlock()
         playbackRevision++
+        advanceJob?.cancel()
+        recommendationsJob?.cancel()
+        setPlaylist(null)
         loadJob?.cancel()
         startupWatchdogJob?.cancel()
         activeVideo = null
+        videoRecommendations = emptyList()
+        _recommendations.value = emptyList()
         loadedSources = null
         usedProgressiveFallback = false
         usedFreshRetry = false
@@ -509,7 +677,8 @@ class TubePlayerController internal constructor(private val context: Context) {
         _state.value = PlayerUiState(
             qualityHeight = settings.quality,
             audioOnly = settings.audioOnly,
-            playbackSpeed = settings.speed
+            playbackSpeed = settings.speed,
+            autoplay = settings.autoplay
         )
     }
 

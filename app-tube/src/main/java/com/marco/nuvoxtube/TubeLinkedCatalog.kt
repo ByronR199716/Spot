@@ -1,7 +1,8 @@
 package com.marco.nuvoxtube
 
-import kotlinx.coroutines.Dispatchers
+import com.marco.nuvox.data.YTMusicApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.NewPipe
@@ -32,19 +33,44 @@ internal suspend fun linkedVideo(id: String): TubeVideo = runInterruptible(Dispa
     )
 }
 
-internal suspend fun linkedPlaylist(target: TubeLink.Playlist): TubeLinkedPlaylist =
-    runInterruptible(Dispatchers.IO) {
-        val info = PlaylistInfo.getInfo(NewPipe.getService(0), target.url)
-        TubeLinkedPlaylist(
-            target, info.name.ifBlank { "Playlist de YouTube" }, info.uploaderName,
-            info.relatedItems.mapNotNull { it.linkedVideo() }, info.nextPage
-        )
+internal suspend fun linkedPlaylist(target: TubeLink.Playlist): TubeLinkedPlaylist {
+    val newPipe = try {
+        val playlist = runInterruptible(Dispatchers.IO) {
+            val info = PlaylistInfo.getInfo(NewPipe.getService(0), target.canonicalPlaylistUrl())
+            TubeLinkedPlaylist(
+                target, info.name.orEmpty().ifBlank { "Playlist de YouTube" }, info.uploaderName.orEmpty(),
+                info.relatedItems.mapNotNull { it.linkedVideo() }, info.nextPage
+            )
+        }
+        Result.success(playlist)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (e: Exception) {
+        Result.failure(e)
     }
+
+    val playlist = newPipe.getOrNull()
+    if (playlist != null && playlist.videos.isNotEmpty()) return playlist
+
+    val browseId = if (target.id.startsWith("VL")) target.id else "VL${target.id}"
+    val details = YTMusicApi.getAlbumOrPlaylistDetails(browseId, playlist?.channel.orEmpty())
+    if (details.tracks.isEmpty()) return newPipe.getOrThrow()
+
+    return TubeLinkedPlaylist(
+        target = target,
+        title = details.header?.title.orEmpty().ifBlank { playlist?.title ?: "Playlist de YouTube" },
+        channel = details.header?.creatorName.orEmpty().ifBlank { playlist?.channel.orEmpty() },
+        videos = details.tracks.map { it.toTubeVideo() },
+        nextPage = null
+    )
+}
+
+private fun TubeLink.Playlist.canonicalPlaylistUrl(): String = "https://www.youtube.com/playlist?list=$id"
 
 internal suspend fun moreLinkedPlaylist(playlist: TubeLinkedPlaylist): TubeLinkedPlaylist =
     runInterruptible(Dispatchers.IO) {
         val cursor = playlist.nextPage ?: return@runInterruptible playlist
-        val page = PlaylistInfo.getMoreItems(NewPipe.getService(0), playlist.target.url, cursor)
+        val page = PlaylistInfo.getMoreItems(NewPipe.getService(0), playlist.target.canonicalPlaylistUrl(), cursor)
         playlist.copy(videos = playlist.videos + page.items.mapNotNull { it.linkedVideo() }, nextPage = page.nextPage)
     }
 
@@ -53,7 +79,8 @@ internal suspend fun <T : Any> loadExternalLink(block: suspend () -> T): T? = wi
         block()
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        android.util.Log.w("NuvoxLinks", "Error al cargar enlace externo", e)
         null
     }
 }

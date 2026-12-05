@@ -68,3 +68,7 @@
 # en la app, pero R8 necesita permiso explícito para ignorarlas.
 -dontwarn java.beans.**
 -dontwarn javax.script.**
+
+# Evitar que R8 renombre campos de Protobuf usados por reflexión en NewPipeExtractor
+-keep class org.schabi.newpipe.extractor.services.youtube.protos.** { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }

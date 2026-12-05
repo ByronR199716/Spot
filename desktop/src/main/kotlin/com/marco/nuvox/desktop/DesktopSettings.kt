@@ -211,6 +211,16 @@ internal fun DesktopSettings(
             }
 
             SettingsSection("Reproducción") {
+                SettingsRow(
+                    Icons.Filled.OndemandVideo,
+                    "Mostrar mini reproductor al minimizar",
+                    "Controlá la reproducción desde una ventana flotante."
+                ) {
+                    Switch(DesktopPreferences.miniPlayerOnMinimize, onCheckedChange = {
+                        savePlayback { DesktopPreferences.updateMiniPlayerOnMinimize(it) }
+                    })
+                }
+                SettingsDivider()
                 SettingsChoice(
                     Icons.Filled.HighQuality, "Calidad de audio", "Para streaming y nuevas descargas de música.",
                     DesktopPreferences.audioQuality, AudioQuality.entries,
@@ -314,8 +324,8 @@ internal fun DesktopSettings(
                     }
                 }
                 SettingsDivider()
-                SettingsRow(Icons.Filled.LibraryMusic, "Spotify", "Importá una playlist pública desde su enlace.") {
-                    FilledTonalButton(onClick = onImportSpotify, enabled = !busy) { Text("Importar de Spotify") }
+                SettingsRow(Icons.Filled.LibraryMusic, "Playlists", "Importá desde Spotify, YouTube o YouTube Music.") {
+                    FilledTonalButton(onClick = onImportSpotify, enabled = !busy) { Text("Importar playlist") }
                 }
                 SettingsDivider()
                 SettingsRow(Icons.Filled.Storage, "Caché", "Imágenes, enlaces de audio y traducciones temporales.") {

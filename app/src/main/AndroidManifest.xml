@@ -87,6 +87,32 @@
                 <data android:scheme="https" />
                 <data android:host="spotify.link" />
                 <data android:host="spoti.fi" />
+                <data android:host="spotify.app.link" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="youtube.com" />
+                <data android:host="www.youtube.com" />
+                <data android:host="m.youtube.com" />
+                <data android:host="music.youtube.com" />
+                <data android:path="/playlist" />
+                <data android:path="/playlist/" />
+                <data android:path="/watch" />
+                <data android:path="/watch/" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="youtu.be" />
+                <data android:pathPattern="/..........." />
+                <data android:pathPattern="/.........../" />
             </intent-filter>
         </activity>
 
