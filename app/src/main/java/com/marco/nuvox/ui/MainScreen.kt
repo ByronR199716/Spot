@@ -430,7 +430,9 @@ fun MainScreen(
                         .padding(horizontal = 8.dp)
                         .padding(top = 4.dp, bottom = 8.dp)
                 ) {
-                    if (controller != null) {
+                    // Solo se reserva el espacio del minirreproductor si hay algo cargado
+                    // (antes quedaba un recuadro vacío al instalar la app).
+                    if (controller != null && rememberHasMediaItem(controller)) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -868,4 +870,23 @@ fun MainScreen(
             )
         }
     }
+}
+
+/** true mientras el reproductor tenga una canción o episodio cargado. */
+@androidx.compose.runtime.Composable
+private fun rememberHasMediaItem(controller: androidx.media3.session.MediaController): Boolean {
+    var has by androidx.compose.runtime.remember(controller) {
+        androidx.compose.runtime.mutableStateOf(controller.currentMediaItem != null)
+    }
+    androidx.compose.runtime.DisposableEffect(controller) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onEvents(player: androidx.media3.common.Player, events: androidx.media3.common.Player.Events) {
+                has = player.currentMediaItem != null
+            }
+        }
+        controller.addListener(listener)
+        has = controller.currentMediaItem != null
+        onDispose { controller.removeListener(listener) }
+    }
+    return has
 }
