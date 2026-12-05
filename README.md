@@ -116,3 +116,24 @@ cd Nuvox
 
 # Ejecutar tests unitarios
 ./gradlew test
+```
+
+---
+
+## Notas y limitaciones conocidas
+
+- **macOS:** por el momento Nuvox Desktop solo está disponible para Windows.
+- **Sin servidores propios:** el audio y video se resuelven directamente en tu dispositivo; ante cambios de YouTube puede requerir actualizar a la última versión.
+
+---
+
+## Apoyar el proyecto
+
+Nuvox es 100% gratuito y sin funciones pagas. Si te sirve y querés dar una mano voluntaria para mantener el desarrollo:
+
+- **Argentina:** [Cafecito](https://cafecito.app/nuvoxproject)
+- **Internacional:** [Ko-fi](https://ko-fi.com/nuvoxproject)
+
+Dejar una ⭐ en el repositorio también ayuda muchísimo a que más gente encuentre el proyecto.
+
+*Proyecto independiente sin afiliación con Google, YouTube ni Spotify.*
