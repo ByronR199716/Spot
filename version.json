@@ -1,0 +1,16 @@
+{
+    "android":  {
+                    "latestVersion":  "",
+                    "releaseUrl":  "https://github.com/nuvox-project/Nuvox/releases/latest",
+                    "changelog":  ""
+                },
+    "desktop":  {
+                    "latestVersion":  "",
+                    "releaseUrl":  "https://github.com/nuvox-project/Nuvox/releases/latest",
+                    "changelog":  ""
+                },
+    "nuvoxtube":  {
+                      "latestVersion":  "",
+                      "releaseUrl":  "https://github.com/nuvox-project/Nuvox/releases/latest"
+                  }
+}
