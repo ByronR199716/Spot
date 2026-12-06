@@ -1,16 +1,17 @@
 {
-    "android":  {
-                    "latestVersion":  "",
-                    "releaseUrl":  "https://github.com/nuvox-project/Nuvox/releases/latest",
-                    "changelog":  ""
-                },
-    "desktop":  {
-                    "latestVersion":  "",
-                    "releaseUrl":  "https://github.com/nuvox-project/Nuvox/releases/latest",
-                    "changelog":  ""
-                },
-    "nuvoxtube":  {
-                      "latestVersion":  "",
-                      "releaseUrl":  "https://github.com/nuvox-project/Nuvox/releases/latest"
-                  }
+  "android": {
+    "latestVersion": "1.4.8",
+    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/latest",
+    "changelog": "Gestión de playlists locales y mejoras visuales en Tu biblioteca."
+  },
+  "desktop": {
+    "latestVersion": "1.4.8",
+    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/latest",
+    "changelog": "Playlists locales y nuevo asistente para importar cookies.txt."
+  },
+  "nuvoxtube": {
+    "latestVersion": "1.4.8",
+    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/latest",
+    "changelog": "Mejoras de estabilidad y avisador de actualizaciones."
+  }
 }
