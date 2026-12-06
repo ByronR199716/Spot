@@ -1,6 +1,6 @@
 # Prepara los motores x64 propios del MSI sin instalar software en Windows.
 $ErrorActionPreference = 'Stop'
-$cache = Join-Path $PSScriptRoot 'build/nuvox-release-1.4.0'
+$cache = Join-Path $PSScriptRoot 'build/spotmusic-release'
 $resourcesRoot = Join-Path $PSScriptRoot 'build/nuvox-native-resources'
 $resources = Join-Path $cache ('windows-x64-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $cache, $resourcesRoot, $resources | Out-Null
@@ -33,39 +33,48 @@ function Expand-Payload([string] $Archive, [string] $Destination, [string[]] $En
 $mpv = Join-Path $PSScriptRoot 'native/win-x64/libmpv-2.dll'
 if (!(Test-Path -LiteralPath $mpv -PathType Leaf)) { throw "Falta $mpv." }
 Copy-Item -LiteralPath $mpv -Destination $resources
-$engine = Resolve-Payload 'apertium-win64.zip' $engineUrl $engineSha
-$pair = Resolve-Payload 'apertium-eng-spa.deb' $pairUrl $pairSha
-$license = Resolve-Payload 'apertium-COPYING.txt' $licenseUrl $licenseSha
-$engineExtract = Join-Path $cache 'apertium-source'
-$pairExtract = Join-Path $cache 'pair-source'
-Expand-Payload $engine $engineExtract
-Expand-Payload $pair $pairExtract @('data.tar.xz')
-Expand-Payload (Join-Path $pairExtract 'data.tar.xz') $pairExtract @(
-    './usr/share/apertium', './usr/share/doc/apertium-eng-spa/copyright'
-)
+# Apertium (traducción de letras) es opcional: si su descarga "nightly" cambió de SHA-256,
+# se sigue sin él y SpotMusic funciona igual, solo sin traducir letras.
+$apertiumOk = $true
+try {
+    $engine = Resolve-Payload 'apertium-win64.zip' $engineUrl $engineSha
+    $pair = Resolve-Payload 'apertium-eng-spa.deb' $pairUrl $pairSha
+    $license = Resolve-Payload 'apertium-COPYING.txt' $licenseUrl $licenseSha
+    $engineExtract = Join-Path $cache 'apertium-source'
+    $pairExtract = Join-Path $cache 'pair-source'
+    Expand-Payload $engine $engineExtract
+    Expand-Payload $pair $pairExtract @('data.tar.xz')
+    Expand-Payload (Join-Path $pairExtract 'data.tar.xz') $pairExtract @(
+        './usr/share/apertium', './usr/share/doc/apertium-eng-spa/copyright'
+    )
 
-$apertiumResources = Join-Path $resources 'apertium'
-$apertiumBin = Join-Path $apertiumResources 'bin'
-$apertiumShare = Join-Path $apertiumResources 'share/apertium'
-New-Item -ItemType Directory -Force -Path $apertiumBin, $apertiumShare | Out-Null
-$engineBin = Join-Path $engineExtract 'apertium-all-dev/bin'
-$engineFiles = @(
-    'lt-proc.exe', 'lrx-proc.exe', 'apertium-deshtml.exe', 'apertium-rehtml.exe', 'apertium-interchunk.exe',
-    'apertium-postchunk.exe', 'apertium-pretransfer.exe', 'apertium-tagger.exe', 'apertium-transfer.exe',
-    'apertium-wblank-attach.exe', 'apertium-wblank-detach.exe',
-    'icudt78.dll', 'icuin78.dll', 'icuio78.dll', 'icuuc78.dll', 'libgcc_s_seh-1.dll', 'libiconv-2.dll',
-    'liblttoolbox.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'libxml2-16.dll', 'zlib1.dll'
-)
-foreach ($name in $engineFiles) {
-    Copy-Item -LiteralPath (Join-Path $engineBin $name) -Destination $apertiumBin
+    $apertiumResources = Join-Path $resources 'apertium'
+    $apertiumBin = Join-Path $apertiumResources 'bin'
+    $apertiumShare = Join-Path $apertiumResources 'share/apertium'
+    New-Item -ItemType Directory -Force -Path $apertiumBin, $apertiumShare | Out-Null
+    $engineBin = Join-Path $engineExtract 'apertium-all-dev/bin'
+    $engineFiles = @(
+        'lt-proc.exe', 'lrx-proc.exe', 'apertium-deshtml.exe', 'apertium-rehtml.exe', 'apertium-interchunk.exe',
+        'apertium-postchunk.exe', 'apertium-pretransfer.exe', 'apertium-tagger.exe', 'apertium-transfer.exe',
+        'apertium-wblank-attach.exe', 'apertium-wblank-detach.exe',
+        'icudt78.dll', 'icuin78.dll', 'icuio78.dll', 'icuuc78.dll', 'libgcc_s_seh-1.dll', 'libiconv-2.dll',
+        'liblttoolbox.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'libxml2-16.dll', 'zlib1.dll'
+    )
+    foreach ($name in $engineFiles) {
+        Copy-Item -LiteralPath (Join-Path $engineBin $name) -Destination $apertiumBin
+    }
+    Get-ChildItem -LiteralPath (Join-Path $pairExtract 'usr/share/apertium') |
+        Copy-Item -Destination $apertiumShare -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $pairExtract 'usr/share/doc/apertium-eng-spa/copyright') -Destination (Join-Path $apertiumResources 'COPYRIGHT-eng-spa.txt') -Force
+    Copy-Item -LiteralPath $license -Destination (Join-Path $apertiumResources 'COPYING.txt')
+} catch {
+    $apertiumOk = $false
+    Write-Warning "Apertium no se incluyó: $($_.Exception.Message)"
+    Remove-Item -LiteralPath (Join-Path $resources 'apertium') -Recurse -Force -ErrorAction SilentlyContinue
 }
-Get-ChildItem -LiteralPath (Join-Path $pairExtract 'usr/share/apertium') |
-    Copy-Item -Destination $apertiumShare -Recurse -Force
-Copy-Item -LiteralPath (Join-Path $pairExtract 'usr/share/doc/apertium-eng-spa/copyright') -Destination (Join-Path $apertiumResources 'COPYRIGHT-eng-spa.txt') -Force
-Copy-Item -LiteralPath $license -Destination (Join-Path $apertiumResources 'COPYING.txt')
 
 @"
-Nuvox Desktop · recursos nativos x64
+SpotMusic · recursos nativos x64
 
 libmpv x64
 Binario   libmpv-2.dll

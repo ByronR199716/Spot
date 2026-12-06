@@ -80,7 +80,7 @@ internal fun ApplicationScope.DesktopMiniPlayerWindow(
         Window(
             onCloseRequest = dismiss,
             state = state,
-            title = "Mini reproductor de Nuvox",
+            title = "Mini reproductor de SpotMusic",
             undecorated = true,
             transparent = true,
             alwaysOnTop = true,

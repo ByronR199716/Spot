@@ -6,10 +6,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 internal enum class DesktopLogo(val id: String, val label: String, val resource: String) {
-    ORIGINAL("original", "Original", "nuvox-icon.png"),
-    CINTA("cinta", "Cinta", "nuvox-icon-cinta.png"),
-    ANILLOS("anillos", "Anillos", "nuvox-icon-anillos.png"),
-    ONDAS("ondas", "Ondas", "nuvox-icon-ondas.png")
+    ORIGINAL("original", "SpotMusic", "spotmusic-icon.png")
 }
 
 internal fun readDesktopLogo(file: File): DesktopLogo {

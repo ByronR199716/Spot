@@ -69,20 +69,20 @@ private suspend fun runApertium(modes: List<String>, input: String): String {
     }
     if (installed == null) {
         val message = when {
-            command.directory != null -> "No se pudo abrir Apertium portátil. Revisá la instalación y Git Bash."
-            windows -> "Configurá Apertium portátil o instalalo en WSL para traducir sin conexión."
-            else -> "Instalá Apertium para traducir sin conexión."
+            command.directory != null -> "No se pudo abrir Apertium portátil. Revisa la instalación y Git Bash."
+            windows -> "Configura Apertium portátil o instalalo en WSL para traducir sin conexión."
+            else -> "Instala Apertium para traducir sin conexión."
         }
         throw LyricsTranslationUnavailable(message)
     }
     val available = installed.lineSequence().map(String::trim).toSet()
     val mode = modes.firstOrNull { it in available }
-        ?: throw LyricsTranslationUnavailable("Instalá el par de idiomas de Apertium (${modes.first()}).")
+        ?: throw LyricsTranslationUnavailable("Instala el par de idiomas de Apertium (${modes.first()}).")
     val arguments = listOf("-u", "-f", "html", mode)
     val result = if (command.directory == null) callApertium(command, arguments, input)
         else translatePortable(command, arguments, input)
     return result?.takeIf(String::isNotBlank)
-        ?: throw LyricsTranslationUnavailable("Apertium no pudo traducir la letra. Revisá la instalación del par.")
+        ?: throw LyricsTranslationUnavailable("Apertium no pudo traducir la letra. Revisa la instalación del par.")
 }
 
 private data class ApertiumCommand(val prefix: List<String>, val directory: File? = null)
@@ -101,7 +101,7 @@ private fun apertiumCommand(): ApertiumCommand {
         System.getenv("LOCALAPPDATA")?.let { File(it, "Programs/Git/bin/bash.exe") }
     )
     val bash = candidates.firstOrNull { it.isAbsolute && it.isFile }
-        ?: throw LyricsTranslationUnavailable("Instalá Git for Windows o indicá la ruta de Git Bash en NUVOX_APERTIUM_BASH.")
+        ?: throw LyricsTranslationUnavailable("Instala Git for Windows o indica la ruta de Git Bash en NUVOX_APERTIUM_BASH.")
     val script = "export PATH=./bin:\$PATH APERTIUM_PATH=./bin APERTIUM_TRANSFUSE=no LC_ALL=C LANG=C; " +
         "exec bash -o pipefail ./bin/apertium -d ./share/apertium \"\$@\""
     return ApertiumCommand(listOf(bash.path, "--noprofile", "--norc", "-c", script, "apertium"), root)
@@ -158,5 +158,5 @@ private suspend fun callApertium(command: ApertiumCommand, arguments: List<Strin
 
 internal val desktopLyricsTranslator by lazy {
     val root = System.getenv("LOCALAPPDATA") ?: File(System.getProperty("user.home"), ".cache").path
-    LyricsTranslator(DesktopLyricsTranslation(), LyricsTranslationCache(File(root, "Nuvox/lyrics-translations")))
+    LyricsTranslator(DesktopLyricsTranslation(), LyricsTranslationCache(File(root, "SpotMusic/lyrics-translations")))
 }

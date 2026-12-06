@@ -81,7 +81,7 @@ internal class DesktopTubeState(dir: File, private val scope: CoroutineScope) {
             library.forgetDownload(video.id)
             if (file.exists() && !file.delete()) {
                 library.saveDownload(download)
-                notice = "No se pudo borrar el archivo. Cerrá el video y volvé a intentar."
+                notice = "No se pudo borrar el archivo. Cierra el video y vuelve a intentar."
             }
         }
         if (changed) revision++
@@ -203,7 +203,7 @@ internal fun TubeDesktop(
             throw e
         } catch (_: Exception) {
             videos = emptyList()
-            error = "No se pudo cargar el contenido. Revisá la conexión o volvé a intentar."
+            error = "No se pudo cargar el contenido. Revisa la conexión o vuelve a intentar."
         } finally {
             loading = false
         }
@@ -307,7 +307,7 @@ internal fun TubeDesktop(
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Nuvox Tube", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Text("SpotTube", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true,
                 modifier = Modifier.weight(1f), placeholder = { Text(if (tab == "Shorts") "Buscar Shorts" else "Buscar videos o canales") },
                 keyboardActions = KeyboardActions(onDone = { search() }),
@@ -339,10 +339,10 @@ internal fun TubeDesktop(
             loading -> CircularProgressIndicator()
             error != null -> { Text(error.orEmpty()); TextButton(onClick = { reload++ }) { Text("Reintentar") } }
             videos.isEmpty() -> Text(when (tab) {
-                "Suscripciones" -> "Seguí un canal desde el menú de un video para ver sus novedades."
-                "Descargas" -> "Los videos que descargues aparecerán acá."
-                "Historial" -> "Los videos que reproduzcas aparecerán acá."
-                "Me gusta" -> "Marcá videos con Me gusta para guardarlos acá."
+                "Suscripciones" -> "Sigue un canal desde el menú de un video para ver sus novedades."
+                "Descargas" -> "Los videos que descargues aparecerán aquí."
+                "Historial" -> "Los videos que reproduzcas aparecerán aquí."
+                "Me gusta" -> "Marca videos con Me gusta para guardarlos aquí."
                 else -> "No se encontraron videos."
             })
             else -> LazyVerticalGrid(

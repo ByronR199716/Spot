@@ -278,11 +278,11 @@ internal class MpvPlayer(
                 .filter { it.isNotBlank() }.map { File(it.trim('"'), DLL) }
             val options = mapOf(Library.OPTION_STRING_ENCODING to "UTF-8")
             val file = candidates.firstOrNull { it.isFile }
-                ?: error("No se encontró $DLL. Copiá la DLL x64 en desktop/native/win-x64, en el directorio de ejecución o en PATH.")
+                ?: error("No se encontró $DLL. Copia la DLL x64 en desktop/native/win-x64, en el directorio de ejecución o en PATH.")
             try {
                 Native.load(file.absolutePath, MpvApi::class.java, options)
             } catch (e: LinkageError) {
-                throw IllegalStateException("No se pudo cargar $DLL desde ${file.parent}. Revisá la arquitectura x64 y las dependencias de la DLL.", e)
+                throw IllegalStateException("No se pudo cargar $DLL desde ${file.parent}. Revisa la arquitectura x64 y las dependencias de la DLL.", e)
             }
         }
     }

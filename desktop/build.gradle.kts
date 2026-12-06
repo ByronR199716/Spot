@@ -1,4 +1,4 @@
-// Módulo :desktop — Nuvox para PC (Compose Desktop + libmpv).
+// Módulo :desktop — SpotMusic para PC (Compose Desktop + libmpv).
 // Probar:        .\gradlew.bat :desktop:run
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
 //   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
@@ -15,7 +15,8 @@ plugins {
 }
 
 val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
-val desktopPackageVersion = "1.4.7"
+// SpotMusic: el workflow pasa -PspotDesktopVersion=1.0.N (pc-build-N).
+val desktopPackageVersion = providers.gradleProperty("spotDesktopVersion").orNull ?: "1.0.0"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -58,10 +59,11 @@ compose.desktop {
         nativeDistributions {
             // createDistributable no necesita nada extra. Msi requiere WiX Toolset 3.x.
             targetFormats(TargetFormat.Msi)
-            packageName = "Nuvox"
+            packageName = "SpotMusic"
             // Subir en cada versión nueva (formato X.Y.Z) para que el MSI actualice.
             packageVersion = desktopPackageVersion
-            description = "Nuvox para PC"
+            description = "SpotMusic para PC"
+            vendor = "SpotMusic"
             appResourcesRootDir.set(windowsResources)
 
             // Módulos de Java que NewPipe / OkHttp / DataStore / libmpv / Swing pueden necesitar.
@@ -69,14 +71,14 @@ compose.desktop {
 
             windows {
                 menu = true
-                menuGroup = "Nuvox"
+                menuGroup = "SpotMusic"
                 shortcut = true
                 // Instala sin pedir permisos de administrador.
                 perUserInstall = true
-                installationPath = "Programs\\Nuvox"
+                installationPath = "Programs\\SpotMusic"
                 // NO CAMBIAR NUNCA: es lo que permite que una versión nueva reemplace a la anterior.
-                upgradeUuid = "3f2b8a52-6c1e-4d7a-9b44-1a7e5c0d9f21"
-                iconFile.set(project.file("src/main/resources/nuvox-icon.ico"))
+                upgradeUuid = "617b77cb-d472-4878-9730-7964bee4b0be"
+                iconFile.set(project.file("src/main/resources/spotmusic-icon.ico"))
             }
         }
     }
@@ -85,10 +87,10 @@ compose.desktop {
 tasks.matching { it.name == "packageMsi" }.configureEach {
     doFirst {
         val resources = windowsResources.get().dir("windows-x64")
+        // La traducción de letras (Apertium) es opcional; el reproductor (libmpv) no.
         check(resources.file("libmpv-2.dll").asFile.isFile &&
-                resources.file("apertium/bin/apertium-transfer.exe").asFile.isFile &&
                 resources.file("native-sources.txt").asFile.isFile
-        ) { "Prepará los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
+        ) { "Prepara los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
     }
 }
 

@@ -260,7 +260,7 @@ private val TextMain = Color.White
 // Carpeta de datos de Nuvox en la PC (%APPDATA%\Nuvox\datastore).
 internal val dataDir: File by lazy {
     val appData = System.getenv("APPDATA") ?: System.getProperty("user.home")
-    File(appData, "Nuvox/datastore").apply { mkdirs() }
+    File(appData, "SpotMusic/datastore").apply { mkdirs() }
 }
 
 // Guarda la sesión (cookie, foto) en %APPDATA%\Nuvox\session.json, cifrada con
@@ -327,7 +327,7 @@ private class FileSessionStorage(private val file: File) : SessionStorage {
                 // Fail-closed: si DPAPI falla NO se guardan cookies en texto plano.
                 // La sesión sigue viva en memoria, pero no se persiste.
                 System.err.println(
-                    "Nuvox: no se pudo cifrar session.json con DPAPI; no se guardó la sesión."
+                    "SpotMusic: no se pudo cifrar session.json con DPAPI; no se guardó la sesión."
                 )
                 return
             }
@@ -344,7 +344,7 @@ private class FileSessionStorage(private val file: File) : SessionStorage {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
         } catch (e: Exception) {
-            System.err.println("Nuvox: no se pudo guardar session.json: ${e.message}")
+            System.err.println("SpotMusic: no se pudo guardar session.json: ${e.message}")
             runCatching { tmp.delete() }
         }
     }
@@ -943,7 +943,7 @@ fun main() {
                 player.release()
                 exitApplication()
             },
-            title = "Nuvox",
+            title = "SpotMusic",
             icon = BitmapPainter(useResource(logo.resource, ::loadImageBitmap)),
             state = mainWindowState,
             // Ctrl+Espacio = ir al buscador. Espacio solo = pausa/play (si hay un campo de texto
@@ -976,6 +976,8 @@ fun main() {
                     LocalDownloads provides downloads,
                     LocalPodcasts provides podcasts
                 ) {
+                  // Pantalla de código de SpotMusic: sin código válido no se ve la app.
+                  DesktopAccessGate(onLocked = { player.clearQueue() }) {
                     App(
                         owner = window,
                         player = player,
@@ -997,6 +999,7 @@ fun main() {
                         onPartyMode = { partyMode = it },
                         focusSearchTick = focusSearchTick
                     )
+                  }
                 }
             }
         }
@@ -1411,7 +1414,7 @@ private class AccountController(private val scope: CoroutineScope) {
         val bundle = parseCookiesBundle(rawMusicCookie, rawAccountsCookie)
         val cookie = bundle.musicCookie
         if (cookie.isEmpty()) {
-            error = "Pegá primero la cookie de music.youtube.com."
+            error = "Pega primero la cookie de music.youtube.com."
             return
         }
         if (!cookie.contains("SAPISID") && !cookie.contains("__Secure-3PAPISID")) {
@@ -1509,7 +1512,7 @@ private class AccountController(private val scope: CoroutineScope) {
             statusNotice = if (!photoUrl.isNullOrBlank()) {
                 "Foto de perfil actualizada."
             } else {
-                "Datos de cuenta guardados (si ListAccounts no devolvió foto, podés pegar la URL del avatar abajo)."
+                "Datos de cuenta guardados (si ListAccounts no devolvió foto, puedes pegar la URL del avatar abajo)."
             }
         }
     }
@@ -1536,9 +1539,9 @@ private class AccountController(private val scope: CoroutineScope) {
                 statusNotice = "Foto de perfil obtenida desde ListAccounts."
             } else {
                 error = if (!hasAccountsCookie) {
-                    "Falta la cookie de accounts.google.com (o pegá directamente la URL de tu foto)."
+                    "Falta la cookie de accounts.google.com (o pega directamente la URL de tu foto)."
                 } else {
-                    "ListAccounts no devolvió foto para $savedAccountsHost. Podés pegar la URL de la imagen directamente."
+                    "ListAccounts no devolvió foto para $savedAccountsHost. Puedes pegar la URL de la imagen directamente."
                 }
             }
         }
@@ -1715,10 +1718,10 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     }
                 } else {
                     Text(
-                        "1. Abrí music.youtube.com en Chrome o Edge con tu cuenta.\n" +
-                            "2. Apretá F12 → pestaña Network (Red) → recargá con F5.\n" +
-                            "3. Tocá una petición a music.youtube.com y copiá el encabezado «cookie» (o exportá en JSON con Cookie-Editor).\n" +
-                            "4. Pegalo acá abajo.",
+                        "1. Abre music.youtube.com en Chrome o Edge con tu cuenta.\n" +
+                            "2. Presiona F12 → pestaña Network (Red) → recarga con F5.\n" +
+                            "3. Toca una petición a music.youtube.com y copia el encabezado «cookie» (o exporta en JSON con Cookie-Editor).\n" +
+                            "4. Pegalo aquí abajo.",
                         color = Muted,
                         fontSize = 13.sp
                     )
@@ -1726,7 +1729,7 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     OutlinedTextField(
                         value = musicCookie,
                         onValueChange = { musicCookie = it; account.clearMessages() },
-                        placeholder = { Text("Pegá la cookie de music.youtube.com (o JSON de Cookie-Editor)") },
+                        placeholder = { Text("Pega la cookie de music.youtube.com (o JSON de Cookie-Editor)") },
                         minLines = 3,
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
@@ -1767,7 +1770,7 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                         )
                     }
                     Spacer(Modifier.height(4.dp))
-                    Text("Las cookies quedan guardadas únicamente en esta PC (%APPDATA%\\Nuvox\\session.json).", color = Muted, fontSize = 11.sp)
+                    Text("Las cookies quedan guardadas únicamente en esta PC (%APPDATA%\\SpotMusic\\session.json).", color = Muted, fontSize = 11.sp)
                 }
                 account.statusNotice?.let {
                     Spacer(Modifier.height(8.dp))
@@ -3066,8 +3069,8 @@ private fun PartyNowPlaying(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 DesktopIcon(Icons.Filled.MusicNote, contentDescription = null, tint = Green, modifier = Modifier.size(56.dp))
-                Text("Elegí una canción para empezar", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                Button(onClick = onExit) { Text("Volver a Nuvox") }
+                Text("Elige una canción para empezar", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                Button(onClick = onExit) { Text("Volver a SpotMusic") }
             }
         } else {
             val panoramic = palette == DesktopPalette.OCEAN
@@ -3403,7 +3406,7 @@ private fun App(
                                         onVideo = player::pauseForVideo, resumePosition = player::videoResumePosition,
                                         onAudio = { video, position, podcast ->
                                             val isPodcast = podcast || EpisodeProgressStore.get(dataDir, video.id) != null
-                                            player.resumeFromVideo(video.asDesktopSong(isPodcast), position, PlaySource("Nuvox Tube", section = 4))
+                                            player.resumeFromVideo(video.asDesktopSong(isPodcast), position, PlaySource("SpotTube", section = 4))
                                         }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) })
                                     2 -> LibraryScreen(player, favs, open)
                                     else -> key(account.version) { ExploreScreen(player, open) }
@@ -3562,7 +3565,7 @@ private fun PlaylistsPanel(
                     PanelItem(
                         thumbnail = null,
                         title = "Tus Me gusta (YT Music)",
-                        subtitle = if (account.loggedIn) "Sincronizado con tu cuenta" else "Conectá tu cuenta para verlas",
+                        subtitle = if (account.loggedIn) "Sincronizado con tu cuenta" else "Conecta tu cuenta para verlas",
                         badgeColor = Color(0xFFE8115B),
                         badgeIcon = Icons.Filled.Favorite,
                         badgeIconTint = Color.White,
@@ -3573,7 +3576,7 @@ private fun PlaylistsPanel(
                     PanelItem(
                         thumbnail = null,
                         title = "Episodios para más tarde",
-                        subtitle = if (laterCount == 0) "Guardá episodios acá" else "$laterCount episodios",
+                        subtitle = if (laterCount == 0) "Guarda episodios aquí" else "$laterCount episodios",
                         badgeColor = Color(0xFF1E3264),
                         badgeIcon = Icons.Filled.Bookmark,
                         badgeIconTint = Color.White,
@@ -3613,7 +3616,7 @@ private fun PlaylistsPanel(
             if (filteredAlbums.isEmpty()) {
                 Text(
                     if (savedAlbums.isEmpty())
-                        "Todavía no guardaste álbumes. Entrá a cualquier álbum y tocá «Guardar álbum»."
+                        "Todavía no guardaste álbumes. Entra a cualquier álbum y toca «Guardar álbum»."
                     else "Ningún álbum coincide con «$filter».",
                     color = Muted,
                     fontSize = 13.sp,
@@ -3718,7 +3721,7 @@ private fun YtLikedSongsScreen(
                 Text("Tus Me gusta de YouTube Music", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Conectá tu cuenta de Google para cargar automáticamente la playlist «Tus Me gusta» (LM) de YouTube Music.",
+                    "Conecta tu cuenta de Google para cargar automáticamente la playlist «Tus Me gusta» (LM) de YouTube Music.",
                     color = Muted
                 )
                 Spacer(Modifier.height(14.dp))
@@ -3773,7 +3776,7 @@ private fun YtLikedSongsScreen(
             Spacer(Modifier.height(12.dp))
             if (songs.isEmpty()) {
                 Text(
-                    "No se encontraron canciones en «Tus Me gusta» o la sesión expiró. Probá tocar «Cuenta → Recargar feed personalizado».",
+                    "No se encontraron canciones en «Tus Me gusta» o la sesión expiró. Prueba tocar «Cuenta → Recargar feed personalizado».",
                     color = Muted
                 )
             } else {
@@ -3978,7 +3981,7 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
                 if (playlists.isEmpty()) {
-                    Text("Todavía no tenés playlists creadas.", color = Muted)
+                    Text("Todavía no tienes playlists creadas.", color = Muted)
                 } else {
                     LazyColumn(Modifier.heightIn(max = 300.dp)) {
                         items(playlists) { pl ->
@@ -4044,7 +4047,7 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
             }
             Spacer(Modifier.height(12.dp))
             if (songs.isEmpty()) {
-                Text("Esta playlist está vacía. Agregá canciones desde el menú ⋮ de cualquier canción o tarjeta.", color = Muted)
+                Text("Esta playlist está vacía. Agrega canciones desde el menú ⋮ de cualquier canción o tarjeta.", color = Muted)
             } else {
                 SongList(songs, player, favs, from, onRemove = { s ->
                     appScope.launch {
@@ -4212,7 +4215,7 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
         }
         if (song == null) {
             Spacer(Modifier.height(12.dp))
-            Text("Poné una canción para ver su letra.", color = Muted)
+            Text("Pon una canción para ver su letra.", color = Muted)
         } else {
             Text(
                 "${song.title} · ${song.artist}",
@@ -4379,7 +4382,7 @@ private fun DesktopNavigation(
                 .verticalScroll(scroll).padding(horizontal = 10.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text("Nuvox", Modifier.padding(start = 10.dp, bottom = 12.dp), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            Text("SpotMusic", Modifier.padding(start = 10.dp, bottom = 12.dp), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
             entries()
         }
     } else {
@@ -4397,7 +4400,7 @@ private fun DesktopNavigation(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (palette == DesktopPalette.OCEAN) {
-                    Text("Nuvox", Modifier.padding(horizontal = 12.dp), fontWeight = FontWeight.Bold, color = Green)
+                    Text("SpotMusic", Modifier.padding(horizontal = 12.dp), fontWeight = FontWeight.Bold, color = Green)
                 }
                 entries()
             }
@@ -4927,10 +4930,10 @@ private fun PodcastsHomeTab(
                             .padding(24.dp),
                         horizontalAlignment = Alignment.Start
                     ) {
-                        Text("Todavía no seguís ningún podcast", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Todavía no sigues ningún podcast", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Explorá programas por categoría o buscá tus podcasts favoritos para seguirlos y ver sus episodios nuevos acá.",
+                            "Explora programas por categoría o busca tus podcasts favoritos para seguirlos y ver sus episodios nuevos aquí.",
                             color = Muted
                         )
                         Spacer(Modifier.height(14.dp))
@@ -4965,7 +4968,7 @@ private fun PodcastsHomeTab(
             1 -> {
                 if (podcasts.followed.isEmpty()) {
                     Text(
-                        "Seguí al menos un podcast en «Descubrir» para ver sus episodios más recientes acá.",
+                        "Sigue al menos un podcast en «Descubrir» para ver sus episodios más recientes aquí.",
                         color = Muted
                     )
                 } else if (podcasts.loadingLatest && podcasts.latestEpisodes.isEmpty()) {
@@ -5577,7 +5580,7 @@ private fun LaterEpisodesScreen(
         Spacer(Modifier.height(14.dp))
         if (items.isEmpty()) {
             Text(
-                "No tenés episodios guardados para más tarde. Usá el ícono de marcador o el menú ⋮ en cualquier episodio de podcast.",
+                "No tienes episodios guardados para más tarde. Usa el ícono de marcador o el menú ⋮ en cualquier episodio de podcast.",
                 color = Muted
             )
         } else {
@@ -5743,7 +5746,7 @@ private fun SurpriseCard(onClick: () -> Unit) {
         )
         Column(Modifier.align(Alignment.BottomStart)) {
             Text("Sorprendeme", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-            Text("Escuchá una selección al azar", fontSize = 12.sp, color = Muted)
+            Text("Escucha una selección al azar", fontSize = 12.sp, color = Muted)
         }
     }
 }
@@ -6210,7 +6213,7 @@ private fun LibraryScreen(player: PlayerController, favs: FavoritesController, o
             0 -> {
                 if (favs.songs.isEmpty()) {
                     Text(
-                        "Todavía no tenés favoritos. Tocá el corazón de una canción para guardarla acá.",
+                        "Todavía no tienes favoritos. Toca el corazón de una canción para guardarla aquí.",
                         color = Muted
                     )
                 } else {
@@ -6238,7 +6241,7 @@ private fun LibraryScreen(player: PlayerController, favs: FavoritesController, o
             else -> {
                 val followed = podcasts?.followed.orEmpty()
                 if (followed.isEmpty()) {
-                    Text("Todavía no seguís ningún podcast.", color = Muted)
+                    Text("Todavía no sigues ningún podcast.", color = Muted)
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(180.dp),
@@ -6482,7 +6485,7 @@ private fun DownloadsScreen(player: PlayerController, favs: FavoritesController,
         Spacer(Modifier.height(12.dp))
         if (songs.isEmpty()) {
             Text(
-                "Todavía no descargaste nada. Usá el menú ⋮ de una canción (o el botón de descarga de la barra) y elegí «Descargar».",
+                "Todavía no descargaste nada. Usa el menú ⋮ de una canción (o el botón de descarga de la barra) y elige «Descargar».",
                 color = Muted
             )
         } else {
@@ -6574,7 +6577,7 @@ private fun ChartScreen(r: Route.Chart, player: PlayerController, open: (Route) 
         BackBar(r.title, onBack)
         Loader(r, { YTMusicApi.getChartsFeed(r.browseId, r.params).map { it.toUi() } }) { sections ->
             if (sections.isEmpty()) {
-                Text("No hay contenido para mostrar acá todavía.", color = Muted)
+                Text("No hay contenido para mostrar aquí todavía.", color = Muted)
             } else {
                 SectionsView(
                     sections,
@@ -6700,7 +6703,7 @@ private fun PlayerBar(
                 )
                 val msg = player.message
                 Text(
-                    msg ?: song?.artist ?: "Elegí una canción",
+                    msg ?: song?.artist ?: "Elige una canción",
                     color = if (msg != null) Color(0xFFFF8A80) else Muted,
                     fontSize = 13.sp,
                     maxLines = 1,

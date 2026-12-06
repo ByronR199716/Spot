@@ -30,7 +30,7 @@ internal class DesktopBundledApertium(private val root: File) {
             null
         }
         return output?.takeIf(String::isNotBlank)
-            ?: throw LyricsTranslationUnavailable("Apertium incluido no pudo traducir la letra. Revisá la instalación de Nuvox.")
+            ?: throw LyricsTranslationUnavailable("Apertium incluido no pudo traducir la letra. Revisa la instalación de SpotMusic.")
     }
 
     private suspend fun translateFile(mode: String, source: File): String? = coroutineScope {

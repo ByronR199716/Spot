@@ -131,7 +131,7 @@ internal fun DesktopSettings(
         val dialog = FileDialog(null as Frame?, if (export) "Guardar biblioteca" else "Importar biblioteca",
             if (export) FileDialog.SAVE else FileDialog.LOAD)
         val file = try {
-            dialog.file = if (export) "Nuvox-biblioteca.json" else "*.json"
+            dialog.file = if (export) "SpotMusic-biblioteca.json" else "*.json"
             dialog.isVisible = true
             dialog.files.firstOrNull()
         } finally { dialog.dispose() } ?: return
@@ -165,7 +165,7 @@ internal fun DesktopSettings(
         ) {
             Text("Ajustes", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
             SettingsSection("Apariencia") {
-                SettingsRow(Icons.Filled.Palette, "Tema", "Elegí el estilo y la disposición de Nuvox.")
+                SettingsRow(Icons.Filled.Palette, "Tema", "Elige el estilo y la disposición de SpotMusic.")
                 BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
                     if (maxWidth >= 490.dp) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -184,6 +184,8 @@ internal fun DesktopSettings(
                 if (paletteError) {
                     Text("No se pudo guardar el estilo en esta PC.", color = MaterialTheme.colorScheme.error)
                 }
+                // Selector de ícono oculto: SpotMusic tiene un solo ícono.
+                if (DesktopLogo.entries.size > 1) {
                 SettingsDivider()
                 SettingsRow(Icons.Filled.Wallpaper, "Ícono de la ventana")
                 Row(
@@ -208,13 +210,14 @@ internal fun DesktopSettings(
                     }
                 }
                 if (logoError) Text("No se pudo guardar el ícono en esta PC.", color = MaterialTheme.colorScheme.error)
+                }
             }
 
             SettingsSection("Reproducción") {
                 SettingsRow(
                     Icons.Filled.OndemandVideo,
                     "Mostrar mini reproductor al minimizar",
-                    "Controlá la reproducción desde una ventana flotante."
+                    "Controla la reproducción desde una ventana flotante."
                 ) {
                     Switch(DesktopPreferences.miniPlayerOnMinimize, onCheckedChange = {
                         savePlayback { DesktopPreferences.updateMiniPlayerOnMinimize(it) }
@@ -259,14 +262,14 @@ internal fun DesktopSettings(
                 SettingsDivider()
                 if (presets.isNotEmpty()) {
                     SettingsChoice(
-                        Icons.Filled.GraphicEq, "Ecualizador de música", "Elegí un perfil de sonido.",
+                        Icons.Filled.GraphicEq, "Ecualizador de música", "Elige un perfil de sonido.",
                         preset, listOf<String?>(null) + presets, { it ?: "Desactivado" }, onPreset
                     )
                 } else {
                     SettingsRow(Icons.Filled.GraphicEq, "Ecualizador de música", "libmpv no disponible")
                 }
                 SettingsDivider()
-                SettingsRow(Icons.Filled.Shield, "SponsorBlock", "Omití automáticamente los tipos de segmento que elijas.") {
+                SettingsRow(Icons.Filled.Shield, "SponsorBlock", "Omite automáticamente los tipos de segmento que elijas.") {
                     Switch(DesktopSponsorBlock.enabled, onCheckedChange = {
                         savePlayback { DesktopSponsorBlock.updateEnabled(it) }
                     })
@@ -317,14 +320,14 @@ internal fun DesktopSettings(
                     }
                 }
                 SettingsDivider()
-                SettingsRow(Icons.Filled.Backup, "Copia de biblioteca", "Compartí tu biblioteca con Nuvox App mediante un archivo JSON.") {
+                SettingsRow(Icons.Filled.Backup, "Copia de biblioteca", "Comparte tu biblioteca con SpotMusic App mediante un archivo JSON.") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         FilledTonalButton(onClick = { choose(true) }, enabled = !busy) { Text("Exportar copia") }
                         FilledTonalButton(onClick = { choose(false) }, enabled = !busy) { Text("Importar copia") }
                     }
                 }
                 SettingsDivider()
-                SettingsRow(Icons.Filled.LibraryMusic, "Playlists", "Importá desde Spotify, YouTube o YouTube Music.") {
+                SettingsRow(Icons.Filled.LibraryMusic, "Playlists", "Importa desde Spotify, YouTube o YouTube Music.") {
                     FilledTonalButton(onClick = onImportSpotify, enabled = !busy) { Text("Importar playlist") }
                 }
                 SettingsDivider()
@@ -349,10 +352,14 @@ internal fun DesktopSettings(
                 if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
             }
 
+            SettingsSection("Mi acceso") {
+                DesktopAccessStatus()
+            }
+
             SettingsSection("Acerca de") {
                 val version = System.getProperty("nuvox.desktop.version")
                 SettingsRow(
-                    title = "Nuvox Desktop",
+                    title = "SpotMusic",
                     icon = {
                         Image(
                             BitmapPainter(useResource(selectedLogo.resource, ::loadImageBitmap)),
@@ -368,6 +375,8 @@ internal fun DesktopSettings(
                         }
                     }
                 ) {
+                    // Enlaces al proyecto original ocultos (como en el celular).
+                    /*
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         FilledTonalButton(onClick = { uriHandler.openUri(NuvoxProjectLinks.REPOSITORY) }) {
                             Text("Repositorio en GitHub")
@@ -378,13 +387,14 @@ internal fun DesktopSettings(
                             Text("Releases")
                         }
                     }
+                    */
                 }
             }
         }
     }
     overwrite?.let { file ->
         AlertDialog(onDismissRequest = { overwrite = null }, title = { Text("Reemplazar copia") },
-            text = { Text("Ya existe ${file.name}. ¿Querés reemplazarlo?") },
+            text = { Text("Ya existe ${file.name}. ¿Quieres reemplazarlo?") },
             confirmButton = { TextButton({ overwrite = null; transfer(file, true) }) { Text("Reemplazar") } },
             dismissButton = { TextButton({ overwrite = null }) { Text("Cancelar") } })
     }

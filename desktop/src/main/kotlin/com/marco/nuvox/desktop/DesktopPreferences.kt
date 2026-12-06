@@ -60,7 +60,7 @@ internal object DesktopPreferences {
     fun updateDownloadFolder(folder: File?) {
         val selected = folder?.canonicalFile
         if (selected != null && (!selected.isDirectory || !selected.canWrite())) {
-            throw IOException("Elegí una carpeta con permiso de escritura.")
+            throw IOException("Elige una carpeta con permiso de escritura.")
         }
         store.edit {
             if (selected == null) remove("downloadFolder") else putString("downloadFolder", selected.path)
