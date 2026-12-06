@@ -147,7 +147,12 @@ internal fun DesktopAccessGate(onLocked: () -> Unit, content: @Composable () -> 
             CircularProgressIndicator(color = AccessAccent)
         }
         is AccessState.Locked -> DesktopAccessScreen(controller, s.message)
-        is AccessState.Unlocked -> CompositionLocalProvider(LocalDesktopAccess provides s) { content() }
+        is AccessState.Unlocked -> CompositionLocalProvider(LocalDesktopAccess provides s) {
+            Box(Modifier.fillMaxSize()) {
+                content()
+                DesktopAppUpdatePrompt()
+            }
+        }
     }
 }
 
