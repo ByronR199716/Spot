@@ -24,6 +24,10 @@ internal class TubeSettings(context: Context) {
         get() = prefs.getBoolean("audio_only", false)
         set(value) { prefs.edit().putBoolean("audio_only", value).apply() }
 
+    var autoplay: Boolean
+        get() = prefs.getBoolean("autoplay", true)
+        set(value) { prefs.edit().putBoolean("autoplay", value).apply() }
+
     var sponsorBlockEnabled: Boolean
         get() = prefs.getBoolean("sponsor_block_enabled", true)
         set(value) { prefs.edit().putBoolean("sponsor_block_enabled", value).apply() }

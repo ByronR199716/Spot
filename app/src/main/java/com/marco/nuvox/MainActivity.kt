@@ -42,7 +42,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 
 class MainActivity : ComponentActivity() {
 
-    // Link de Spotify recibido desde otra app (compartir o tocar el link). null = nada pendiente.
+    // Enlace recibido desde otra app o desde la confirmación del portapapeles.
     private var incomingLink by mutableStateOf<String?>(null)
     private var incomingShortcut by mutableStateOf<PlaybackShortcut?>(null)
     private var sharedSong by mutableStateOf<SharedSongSearch?>(null)
@@ -57,30 +57,29 @@ class MainActivity : ComponentActivity() {
         }
         val clip = intent.clipData
         val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
-        val text = when (intent.action) {
-            Intent.ACTION_SEND -> intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-                ?: item?.text?.takeIf { it.isNotBlank() } ?: item?.uri?.toString() ?: intent.dataString
-            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
-            Intent.ACTION_VIEW -> intent.dataString
+        val share = when (val action = intent.action) {
+            Intent.ACTION_SEND -> classifyIncomingShare(
+                action, intent.getCharSequenceExtra(Intent.EXTRA_TEXT), item?.text, item?.uri?.toString(), intent.dataString
+            )
+            Intent.ACTION_PROCESS_TEXT -> classifyIncomingShare(action, intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT))
+            Intent.ACTION_VIEW -> classifyIncomingShare(action, intent.dataString)
             else -> return
-        }?.take(8192)?.toString()
-        if (SpotifyPlaylistImporter.extractPlaylistId(text) != null ||
-            SpotifyPlaylistImporter.isShortLink(text) || SpotifyLinkResolver.looksLikeSpotifyTrack(text)
-        ) {
-            sharedSong = null
-            incomingShortcut = null
-            incomingLink = text
-        } else if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_PROCESS_TEXT) {
-            incomingLink = null
-            incomingShortcut = null
-            clipboardPrompt = null
-            sharedSong = parseSharedSong(
-                text,
+        } ?: return
+        incomingShortcut = null
+        clipboardPrompt = null
+        incomingLink = when (share) {
+            is IncomingShare.Playlist -> share.link
+            is IncomingShare.SpotifyLink -> share.link
+            is IncomingShare.Song -> null
+        }
+        sharedSong = if (share is IncomingShare.Song) {
+            parseSharedSong(
+                share.text,
                 intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT),
                 intent.getCharSequenceExtra(Intent.EXTRA_TITLE),
                 item?.text
             )
-        }
+        } else null
     }
 
     // Ofrece abrir el enlace de Spotify detectado en el portapapeles.

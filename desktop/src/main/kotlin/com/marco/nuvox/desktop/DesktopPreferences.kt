@@ -23,6 +23,8 @@ internal object DesktopPreferences {
         private set
     var hardwareDecoding by mutableStateOf(store.getBoolean("hardwareDecoding", true))
         private set
+    var miniPlayerOnMinimize by mutableStateOf(store.getBoolean("miniPlayerOnMinimize", true))
+        private set
     var lyricsOffsetMs by mutableStateOf(store.getString("lyricsOffsetMs")?.toLongOrNull()?.takeIf { it in lyricsOffsets } ?: 0L)
         private set
     private var downloadFolder by mutableStateOf(store.getString("downloadFolder")?.takeIf(String::isNotBlank)?.let(::File))
@@ -43,6 +45,11 @@ internal object DesktopPreferences {
     fun updateHardwareDecoding(value: Boolean) {
         store.edit { putBoolean("hardwareDecoding", value) }
         hardwareDecoding = value
+    }
+
+    fun updateMiniPlayerOnMinimize(value: Boolean) {
+        store.edit { putBoolean("miniPlayerOnMinimize", value) }
+        miniPlayerOnMinimize = value
     }
 
     fun updateLyricsOffset(value: Long) {

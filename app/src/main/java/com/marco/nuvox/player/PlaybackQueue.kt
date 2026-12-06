@@ -451,7 +451,15 @@ object PlaybackQueue {
         }
     }
 
-    fun playFrom(songs: List<SearchResult>, startIndex: Int, player: Player, scope: CoroutineScope, onLoadingChange: (Boolean) -> Unit = {}) {
+    fun playFrom(
+        songs: List<SearchResult>,
+        startIndex: Int,
+        player: Player,
+        scope: CoroutineScope,
+        asVideo: Boolean = false,
+        onLoadingChange: (Boolean) -> Unit = {}
+    ) {
+        if (songs.isEmpty()) return
         consumePendingSource()
         ensureBound(player)
         synchronized(queueMutationLock) {
@@ -460,13 +468,40 @@ object PlaybackQueue {
         }
         requestPersist()
 
-        val items = songs.map { buildMediaItem(it) }
+        val items = if (asVideo) songs.map { buildMediaItem(it, videoPlaybackUri(it.videoId)) }
+        else songs.map { buildMediaItem(it) }
         watchLoading(player, onLoadingChange)
         player.setMediaItems(items, _currentIndex.value, 0L)
         player.prepare()
         player.play()
         syncWidgetIfChanged()
     }
+
+    internal fun reloadExploreVideo(player: Player, height: Int) {
+        val index = player.currentMediaItemIndex
+        val item = player.currentMediaItem ?: return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val uri = videoPlaybackUri(item.mediaId).buildUpon().appendQueryParameter("height", height.toString()).build()
+        player.replaceMediaItem(index, item.buildUpon().setUri(uri).build())
+        player.seekTo(index, position)
+        player.prepare()
+    }
+
+    internal fun playExploreQueueAsAudio(player: Player) {
+        val index = player.currentMediaItemIndex
+        if (index !in 0 until player.mediaItemCount) return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val items = List(player.mediaItemCount) { positionInQueue ->
+            val item = player.getMediaItemAt(positionInQueue)
+            item.buildUpon().setUri(playbackUri(item.mediaId)).build()
+        }
+        player.setMediaItems(items, index, position)
+        player.prepare()
+        player.play()
+    }
+
+    private fun videoPlaybackUri(videoId: String): Uri =
+        Uri.Builder().scheme(NUVOX_URI_SCHEME).authority(EXPLORE_VIDEO_AUTHORITY).appendPath(videoId).build()
 
     fun playNext(player: Player, scope: CoroutineScope, onLoadingChange: (Boolean) -> Unit = {}) {
         ensureBound(player)

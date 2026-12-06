@@ -63,6 +63,7 @@ import com.marco.nuvox.data.SavedAlbum
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.SharedSongSearch
 import com.marco.nuvox.data.songArtworkUri
+import com.marco.nuvox.isPlaylistShare
 import com.marco.nuvox.player.MiniPlayer
 import com.marco.nuvox.player.PlaybackQueue
 import com.marco.nuvox.ui.components.SleepTimerSheet
@@ -85,7 +86,7 @@ private fun formatEpisodeDurationText(totalSeconds: Int): String {
 fun MainScreen(
     controller: MediaController?,
     onSongClick: (List<SearchResult>, Int) -> Unit,
-    // Texto recibido desde otra app (link de Spotify compartido o tocado). null = nada pendiente.
+    // Enlace de playlist o de Spotify pendiente de abrir.
     incomingLink: String? = null,
     onIncomingLinkConsumed: () -> Unit = {},
     incomingShortcut: PlaybackShortcut? = null,
@@ -115,14 +116,14 @@ fun MainScreen(
     LaunchedEffect(incomingLink) {
         val incoming = incomingLink ?: return@LaunchedEffect
         val link = try {
-            if (SpotifyPlaylistImporter.extractPlaylistId(incoming) != null ||
+            if (isPlaylistShare(incoming) ||
                 SpotifyLinkResolver.extractTrackId(incoming) != null
             ) incoming else SpotifyPlaylistImporter.resolveShortLink(incoming)
         } catch (_: java.io.IOException) {
             null
         }
         when {
-            SpotifyPlaylistImporter.extractPlaylistId(link) != null -> playlistImportLink = link
+            link != null && isPlaylistShare(link) -> playlistImportLink = link
             link != null && SpotifyLinkResolver.extractTrackId(link) != null -> pendingSpotifyTrack = link
             else -> Toast.makeText(context, "No se pudo abrir ese enlace de Spotify", Toast.LENGTH_LONG).show()
         }
@@ -144,7 +145,7 @@ fun MainScreen(
 
     playlistImportLink?.let { link ->
         key(link) {
-            SpotifyPlaylistImportDialog(context, link, startImmediately = link.isNotEmpty()) {
+            PlaylistImportDialog(context, link, startImmediately = link.isNotEmpty()) {
                 playlistImportLink = null
             }
         }
@@ -594,7 +595,9 @@ fun MainScreen(
 
                     composable(Screen.Explore.route) {
                         ExploreScreen(
+                            controller = controller,
                             onSongClick = onSongClick,
+                            onAddToPlaylist = { song -> songsForPlaylistDialog = listOf(song) },
                             onMoodCategoryClick = onMoodCategoryClick,
                             onNavigateSettings = onNavigateSettings,
                             onArtistClick = onArtistClick,

@@ -73,6 +73,10 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -85,6 +89,8 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.DownloadedSong
@@ -281,6 +287,48 @@ private fun DialogImmersiveMode(immersive: Boolean) {
     }
 }
 
+private class SessionVideoView(
+    context: Context,
+    private val sessionPlayer: Player,
+    private val lifecycle: Lifecycle
+) : PlayerView(context), DefaultLifecycleObserver {
+    init {
+        useController = false
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+        lifecycle.addObserver(this)
+    }
+
+    override fun onResume(owner: LifecycleOwner) {
+        player = sessionPlayer
+        setVideoTrackDisabled(false)
+    }
+
+    override fun onPause(owner: LifecycleOwner) {
+        detachSession()
+    }
+
+    override fun onDestroy(owner: LifecycleOwner) {
+        dispose()
+    }
+
+    fun dispose() {
+        lifecycle.removeObserver(this)
+        detachSession()
+    }
+
+    private fun detachSession() {
+        if (player == null) return
+        setVideoTrackDisabled(true)
+        player = null
+    }
+
+    private fun setVideoTrackDisabled(disabled: Boolean) {
+        sessionPlayer.trackSelectionParameters = sessionPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disabled)
+            .build()
+    }
+}
+
 @Composable
 fun VideoPlayerDialog(
     video: SearchResult,
@@ -298,16 +346,18 @@ fun VideoPlayerDialog(
     onAddToQueue: () -> Unit = {},
     queueSongs: List<SearchResult> = emptyList(),
     queueCurrentIndex: Int = -1,
-    onQueueItemClick: (Int) -> Unit = {}
+    onQueueItemClick: (Int) -> Unit = {},
+    sessionPlayer: Player? = null
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val coroutineScope = rememberCoroutineScope()
 
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    val player = remember {
-        ExoPlayer.Builder(context)
+    val localPlayer = remember(sessionPlayer) {
+        if (sessionPlayer != null) null else ExoPlayer.Builder(context)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -317,6 +367,7 @@ fun VideoPlayerDialog(
             )
             .build()
     }
+    val player: Player = sessionPlayer ?: checkNotNull(localPlayer)
 
     var sources by remember { mutableStateOf<VideoPlaybackSources?>(null) }
     val sourcesRef = rememberUpdatedState(sources)
@@ -326,10 +377,10 @@ fun VideoPlayerDialog(
     }
     var reloadTrigger by remember { mutableIntStateOf(0) }
 
-    var isResolving by remember { mutableStateOf(true) }
+    var isResolving by remember { mutableStateOf(localPlayer != null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
+    var isPlaying by remember { mutableStateOf(player.isPlaying) }
     var positionMs by remember { mutableLongStateOf(startPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var videoAspect by remember { mutableFloatStateOf(16f / 9f) }
@@ -339,7 +390,7 @@ fun VideoPlayerDialog(
     var seekValue by remember { mutableFloatStateOf(0f) }
 
     var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
-    var repeatModeState by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
+    var repeatModeState by remember { mutableIntStateOf(player.repeatMode) }
     var autoplayEnabled by remember { mutableStateOf(AppSettings.autoplay) }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -407,7 +458,7 @@ fun VideoPlayerDialog(
     var horizontalDragAccum by remember { mutableFloatStateOf(0f) }
 
     DisposableEffect(player) {
-        val unbindSettings = bindPlayerSettings(player)
+        val unbindSettings = localPlayer?.let(::bindPlayerSettings)
         var triedProgressiveFallback = false
 
         val listener = object : Player.Listener {
@@ -419,9 +470,15 @@ fun VideoPlayerDialog(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     durationMs = player.duration.coerceAtLeast(0L)
-                } else if (playbackState == Player.STATE_ENDED && autoplayEnabled) {
+                    if (sessionPlayer != null) errorMessage = null
+                } else if (localPlayer != null && playbackState == Player.STATE_ENDED && autoplayEnabled) {
                     onNextTrack()
                 }
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                errorMessage = null
+                durationMs = player.duration.coerceAtLeast(0L)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -432,11 +489,11 @@ fun VideoPlayerDialog(
 
             override fun onPlayerError(error: PlaybackException) {
                 val s = sourcesRef.value
-                if (s != null && !triedProgressiveFallback && s.progressiveUrl != null) {
+                if (localPlayer != null && s != null && !triedProgressiveFallback && s.progressiveUrl != null) {
                     triedProgressiveFallback = true
                     val fallback = buildVideoMediaSource(context, s, null, preferAdaptive = false)
                     if (fallback != null) {
-                        player.setMediaSource(fallback, positionMs)
+                        localPlayer.setMediaSource(fallback, positionMs)
                         player.prepare()
                         player.playWhenReady = true
                         return
@@ -447,9 +504,9 @@ fun VideoPlayerDialog(
         }
         player.addListener(listener)
         onDispose {
-            unbindSettings()
+            unbindSettings?.invoke()
             player.removeListener(listener)
-            player.release()
+            localPlayer?.release()
         }
     }
 
@@ -460,6 +517,7 @@ fun VideoPlayerDialog(
     }
 
     LaunchedEffect(video.videoId, reloadTrigger) {
+        val sourcePlayer = localPlayer ?: return@LaunchedEffect
         PlaybackQueue.pausePlayback()
         val resumeAt = if (reloadTrigger > 0) positionMs else startPositionMs
 
@@ -481,7 +539,7 @@ fun VideoPlayerDialog(
             isResolving = false
             val localSource = buildVideoMediaSource(context, null, localDownloadedFile, preferAdaptive = false)
             if (localSource != null) {
-                player.setMediaSource(localSource, resumeAt)
+                sourcePlayer.setMediaSource(localSource, resumeAt)
                 player.prepare()
                 player.playWhenReady = true
                 return@LaunchedEffect
@@ -503,7 +561,7 @@ fun VideoPlayerDialog(
             errorMessage = "No se pudo cargar el video"
             return@LaunchedEffect
         }
-        player.setMediaSource(mediaSource, resumeAt)
+        sourcePlayer.setMediaSource(mediaSource, resumeAt)
         player.prepare()
         player.playWhenReady = true
     }
@@ -650,10 +708,22 @@ fun VideoPlayerDialog(
                 val surfaceWidth = (if (matchWidth) maxWidth else maxHeight * videoAspect) * scaleFactor
                 val surfaceHeight = (if (matchWidth) maxWidth / videoAspect else maxHeight) * scaleFactor
 
-                AndroidView(
-                    factory = { ctx -> SurfaceView(ctx).also { player.setVideoSurfaceView(it) } },
-                    modifier = Modifier.requiredSize(surfaceWidth, surfaceHeight)
-                )
+                val surfaceModifier = Modifier.requiredSize(surfaceWidth, surfaceHeight)
+                if (sessionPlayer != null) {
+                    key(sessionPlayer, lifecycle) {
+                        AndroidView(
+                            factory = { ctx -> SessionVideoView(ctx, sessionPlayer, lifecycle) },
+                            modifier = surfaceModifier,
+                            onReset = null,
+                            onRelease = SessionVideoView::dispose
+                        )
+                    }
+                } else {
+                    AndroidView(
+                        factory = { ctx -> SurfaceView(ctx).also { player.setVideoSurfaceView(it) } },
+                        modifier = surfaceModifier
+                    )
+                }
             }
 
             // Oscurecimiento suave cuando los controles o paneles están activos
@@ -1237,7 +1307,8 @@ fun VideoPlayerDialog(
                                         onClick = {
                                             selectedQualityHeight = q
                                             AppSettings.updateMaxVideoHeight(q)
-                                            reloadTrigger++
+                                            if (sessionPlayer != null) PlaybackQueue.reloadExploreVideo(sessionPlayer, q)
+                                            else reloadTrigger++
                                             showSettingsSheet = false
                                         }
                                     )

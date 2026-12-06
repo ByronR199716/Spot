@@ -149,6 +149,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
     implementation("androidx.media3:media3-common:1.11.1")
+    implementation("androidx.media3:media3-ui:1.11.1")
 
     // Coil (Para cargar las portadas de los álbumes rápido)
     implementation("io.coil-kt:coil-compose:2.7.0")

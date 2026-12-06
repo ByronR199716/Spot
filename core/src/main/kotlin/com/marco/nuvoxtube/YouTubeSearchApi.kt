@@ -1,17 +1,22 @@
 package com.marco.nuvoxtube
 
+import com.marco.nuvox.data.YouTubePlaylistLink
 import com.marco.nuvox.util.PlatformLog as Log
 import org.schabi.newpipe.extractor.Extractor
 import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.kiosk.KioskExtractor
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.DateWrapper
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchExtractor
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.io.IOException
 
 /**
  * Búsqueda general de YouTube usando el mismo motor de extracción que `:core`
@@ -155,6 +160,41 @@ object YouTubeSearchApi {
     private fun channelTabExtractor(channelUrl: String, tab: String): ChannelTabExtractor {
         val channelId = service.channelLHFactory.getId(channelUrl)
         return service.getChannelTabExtractorFromId(channelId, tab).inTubeLocale()
+    }
+
+    fun channelTabs(channelUrl: String): Map<TubeChannelTab, ListLinkHandler> {
+        if (channelUrl.isBlank()) return emptyMap()
+        val extractor = service.getChannelExtractor(channelUrl).inTubeLocale()
+        extractor.fetchPage()
+        return mapChannelTabs(extractor.tabs)
+    }
+
+    fun channelTabPage(tab: TubeChannelTab, handler: ListLinkHandler, cursor: Page? = null): TubeChannelPage {
+        val extractor = service.getChannelTabExtractor(handler).inTubeLocale()
+        val page = if (cursor == null) {
+            extractor.fetchPage()
+            extractor.initialPage
+        } else {
+            extractor.getPage(cursor)
+        }
+        val nextPage = page.nextPage.takeIf { Page.isValid(it) }
+        if (page.items.isEmpty() && nextPage == null) {
+            page.errors.firstOrNull()?.let { throw IOException("No se pudo leer la página del canal", it) }
+        }
+        val items = if (tab == TubeChannelTab.PLAYLISTS) {
+            page.items.filterIsInstance<PlaylistInfoItem>().mapNotNull { item ->
+                val id = YouTubePlaylistLink.browseId(item.url.orEmpty())?.removePrefix("VL") ?: return@mapNotNull null
+                TubeChannelItem.Playlist(
+                    id, item.name.orEmpty().ifBlank { "Playlist de YouTube" },
+                    item.thumbnails.orEmpty().maxByOrNull { it.height }?.url.orEmpty(), item.streamCount
+                )
+            }
+        } else {
+            page.items.filterIsInstance<StreamInfoItem>().mapNotNull { item ->
+                item.toTubeVideo()?.let { TubeChannelItem.Video(it) }
+            }
+        }
+        return TubeChannelPage(items, nextPage)
     }
 
     /**

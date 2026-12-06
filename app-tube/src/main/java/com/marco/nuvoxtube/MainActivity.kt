@@ -29,6 +29,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -42,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -55,6 +57,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,11 +79,15 @@ import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
 import com.marco.nuvoxtube.ui.home.*
 import com.marco.nuvoxtube.ui.player.VideoStage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler
 import org.schabi.newpipe.extractor.stream.StreamInfo
 
 class MainActivity : ComponentActivity() {
@@ -219,7 +227,7 @@ fun NuvoxTubeApp(
     var channelTarget by remember { mutableStateOf<TubeVideo?>(null) }
     var shortsTarget by remember { mutableStateOf<TubeVideo?>(null) }
     var externalShort by remember { mutableStateOf(false) }
-    var playlistTarget by remember { mutableStateOf<TubeLink.Playlist?>(null) }
+    val playlistTarget by playerController.playingPlaylist.collectAsStateWithLifecycle()
     var openPlaylist by remember { mutableStateOf<TubeLinkedPlaylist?>(null) }
     var showPlaylist by remember { mutableStateOf(false) }
     var linkError by remember { mutableStateOf<String?>(null) }
@@ -240,8 +248,8 @@ fun NuvoxTubeApp(
                 if (playlist == null) {
                     linkError = "No se pudo abrir la playlist. Puede ser privada, estar eliminada o requerir conexión."
                 } else {
-                    playlistTarget = link
                     openPlaylist = playlist
+                    playerController.updatePlaylist(playlist)
                     showPlaylist = true
                     channelTarget = null
                     shortsTarget = null
@@ -260,7 +268,7 @@ fun NuvoxTubeApp(
                         val video = outcome.second
                         if (openPlaylist?.target?.id != link.playlist?.id) openPlaylist = null
                         else if (link.playlist != null) openPlaylist = openPlaylist?.copy(target = link.playlist)
-                        playlistTarget = link.playlist
+                        openPlaylist?.let(playerController::updatePlaylist)
                         showPlaylist = false
                         channelTarget = null
                         isMiniPlayer = false
@@ -282,6 +290,11 @@ fun NuvoxTubeApp(
     }
 
     val activeVideo = playerState.video
+    val recommendations by playerController.recommendations.collectAsStateWithLifecycle()
+    val showRecommendations = shortsTarget == null
+    LaunchedEffect(feed.items, showRecommendations, playerController) {
+        playerController.updateFeedRecommendations(feed.items, enabled = showRecommendations)
+    }
 
     LaunchedEffect(activeVideo?.id) {
         activeVideo?.let { viewModel.recordPlayed(it) }
@@ -363,7 +376,6 @@ fun NuvoxTubeApp(
                     feed = feed,
                     viewModel = viewModel,
                     onVideoClick = { video ->
-                        playlistTarget = null
                         openPlaylist = null
                         playerController.play(video)
                         isMiniPlayer = false
@@ -409,12 +421,10 @@ fun NuvoxTubeApp(
                         onVideoClick = { video ->
                             if (feed.mode == FeedMode.SHORTS) {
                                 isMiniPlayer = false
-                                playlistTarget = null
                                 openPlaylist = null
                                 externalShort = false
                                 shortsTarget = video
                             } else {
-                                playlistTarget = null
                                 openPlaylist = null
                                 playerController.play(video)
                                 isMiniPlayer = false
@@ -452,7 +462,7 @@ fun NuvoxTubeApp(
                     likedIds = likedIds,
                     onLike = viewModel::toggleLike,
                     onDownload = { downloadTarget = it },
-                    related = (openPlaylist?.videos ?: feed.items).filter { it.id != current.id }.distinctBy { it.id },
+                    related = recommendations,
                     state = playerState,
                     controller = playerController,
                     attachVideo = !isMiniPlayer,
@@ -462,20 +472,17 @@ fun NuvoxTubeApp(
                     isDownloading = downloadName in downloadingVariants,
                     onMinimize = { isMiniPlayer = true },
                     onSelectVideo = { video ->
-                        val playlist = playlistTarget
-                        if (playlist == null) {
-                            playerController.play(video)
-                            isMiniPlayer = false
-                        } else {
-                            viewModel.receiveExternalLink(TubeLinkRequest(
-                                TubeLink.Video(video.id, music = playlist.music, playlist = playlist), video
-                            ))
-                        }
+                        playerController.play(video)
+                        isMiniPlayer = false
                     },
                     onOpenPlaylist = playlistTarget?.let { target ->
                         {
-                            if (openPlaylist?.target?.id == target.id) showPlaylist = true
-                            else viewModel.receiveExternalLink(TubeLinkRequest(target))
+                            val loaded = playerController.loadedPlaylist(target)
+                                ?: openPlaylist?.takeIf { it.target.id == target.id }?.copy(target = target)
+                            if (loaded != null) {
+                                openPlaylist = loaded
+                                showPlaylist = true
+                            } else viewModel.receiveExternalLink(TubeLinkRequest(target))
                         }
                     },
                     onToggleSubscription = {
@@ -506,23 +513,27 @@ fun NuvoxTubeApp(
                         sub.channel.equals(target.channel, ignoreCase = true)
                     }
                 }
-                TubeChannelScreen(
-                    channel = target,
-                    likedIds = likedIds,
-                    onLike = viewModel::toggleLike,
-                    onDownload = { downloadTarget = it },
-                    isSubscribed = isSubscribed,
-                    onBack = { channelTarget = null },
-                    onToggleSubscription = { viewModel.toggleSubscription(target) },
-                    onVideoClick = { video ->
-                        channelTarget = null
-                        showPlaylist = false
-                        playlistTarget = null
-                        openPlaylist = null
-                        playerController.play(video)
-                        isMiniPlayer = false
-                    }
-                )
+                key(target.channelUrl, target.channel) {
+                    TubeChannelScreen(
+                        channel = target,
+                        likedIds = likedIds,
+                        onLike = viewModel::toggleLike,
+                        onDownload = { downloadTarget = it },
+                        isSubscribed = isSubscribed,
+                        onBack = { channelTarget = null },
+                        onToggleSubscription = { viewModel.toggleSubscription(target) },
+                        onPlaylistClick = { item ->
+                            viewModel.receiveExternalLink(TubeLinkRequest(TubeLink.Playlist(item.id)))
+                        },
+                        onVideoClick = { video ->
+                            channelTarget = null
+                            showPlaylist = false
+                            openPlaylist = null
+                            playerController.play(video)
+                            isMiniPlayer = false
+                        }
+                    )
+                }
             }
         }
         AnimatedVisibility(
@@ -563,7 +574,12 @@ fun NuvoxTubeApp(
                 onChannelClick = { channelTarget = it },
                 opening = externalRequest != null,
                 onBack = { showPlaylist = false },
-                onPageLoaded = { if (openPlaylist === playlist) openPlaylist = it },
+                onPageLoaded = {
+                    if (openPlaylist === playlist) {
+                        openPlaylist = it
+                        playerController.updatePlaylist(it)
+                    }
+                },
                 onPlay = { index, video ->
                     val target = playlist.target.copy(index = index + 1)
                     viewModel.receiveExternalLink(TubeLinkRequest(
@@ -1287,18 +1303,35 @@ private fun TubePlayerScreen(
                     // Descripción expandible (cargada lazy del video)
                     TubeVideoDescription(videoId = video.id, initialDescription = video.description)
 
-                    TubeCommentsSection(videoId = video.id)
+                    key(video.id) { TubeCommentsSection(videoId = video.id) }
                 }
             }
 
             item {
-                Text(
-                    text = "A continuacion",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
+                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                    Text("A continuación", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Autoplay", modifier = Modifier.padding(end = 8.dp))
+                            Switch(
+                                checked = state.autoplay,
+                                onCheckedChange = controller::setAutoplay,
+                                modifier = Modifier.semantics { contentDescription = "Autoplay" }
+                            )
+                        }
+                        TextButton(
+                            onClick = controller::skipNext,
+                            enabled = state.hasNext && !state.advancing
+                        ) {
+                            Icon(Icons.Rounded.SkipNext, contentDescription = null)
+                            Text("Siguiente")
+                        }
+                    }
+                }
             }
 
             items(related, key = { "rel_${it.id}" }) { item ->
@@ -1440,129 +1473,113 @@ private fun TubeVideoDescription(videoId: String, initialDescription: String) {
  * Comentarios reales del video. La extracción es bloqueante, así que corre en
  * `Dispatchers.IO` y no frena la reproducción.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TubeCommentsSection(videoId: String) {
     var page by remember(videoId) { mutableStateOf<TubeCommentsPage?>(null) }
     var loading by remember(videoId) { mutableStateOf(true) }
+    var expanded by remember(videoId) { mutableStateOf(false) }
     var loadingMore by remember(videoId) { mutableStateOf(false) }
     var error by remember(videoId) { mutableStateOf<String?>(null) }
+    var moreError by remember(videoId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(videoId) {
-        loading = true
-        error = null
-        page = null
-        runCatching {
-            withContext(Dispatchers.IO) { YouTubeCommentsApi.fetchComments(videoId) }
-        }.onSuccess {
-            page = it
-        }.onFailure {
-            android.util.Log.w("NuvoxComments", "No se pudieron cargar los comentarios", it)
+        try {
+            page = withContext(Dispatchers.IO) { YouTubeCommentsApi.fetchComments(videoId, limit = Int.MAX_VALUE) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("NuvoxComments", "No se pudieron cargar los comentarios", e)
             error = "No se pudieron cargar los comentarios."
+        } finally {
+            loading = false
         }
-        loading = false
     }
 
     val comments = page?.comments.orEmpty()
+    val message = when {
+        loading -> "Cargando comentarios…"
+        error != null -> error
+        page?.disabled == true -> "Comentarios desactivados"
+        comments.isEmpty() && page?.hasMore != true -> "Sin comentarios"
+        else -> null
+    }
+    if (message != null) {
+        Text(message, color = MutedText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
 
+    val title = page?.totalCount?.takeIf { it >= 0 }?.let { "Comentarios ($it)" }
+        ?: if (page?.hasMore == true) "Comentarios (${comments.size}+)" else "Comentarios (${comments.size})"
+    val preview = comments.firstOrNull { it.pinned } ?: comments.firstOrNull()
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(CardSurface)
-            .padding(12.dp)
+            .clickable(onClickLabel = "Abrir comentarios") { expanded = true }
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Comentarios", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            val total = page?.totalCount ?: -1
-            if (total > 0) {
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "($total)",
-                    color = MutedText,
-                    fontSize = 12.sp
-                )
-            }
+        Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        if (preview != null) {
+            Text(preview.text, color = MutedText, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+    }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        when {
-            loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(16.dp),
-                    color = TubeRed,
-                    strokeWidth = 2.dp
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text("Cargando comentarios…", color = MutedText, fontSize = 13.sp)
-            }
-
-            error != null -> Text(error ?: "", color = MutedText, fontSize = 13.sp)
-
-            page?.disabled == true -> Text(
-                text = "El autor desactivó los comentarios en este video.",
-                color = MutedText,
-                fontSize = 13.sp
-            )
-
-            comments.isEmpty() -> Text(
-                text = "Este video todavía no tiene comentarios.",
-                color = MutedText,
-                fontSize = 13.sp
-            )
-
-            else -> Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                comments.forEach { comment ->
-                    TubeCommentRow(comment)
-                }
-
-                if (loadingMore) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            color = TubeRed,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Cargando más comentarios…", color = MutedText, fontSize = 12.sp)
+    if (expanded) {
+        ModalBottomSheet(onDismissRequest = { expanded = false }, containerColor = CardSurface) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(0.8f).padding(horizontal = 16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(title, color = Color.White, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = { expanded = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cerrar comentarios")
                     }
-                } else if (page?.hasMore == true) {
-                    Text(
-                        text = "Ver más comentarios",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50))
-                            .background(ChipBg)
-                            .clickable {
-                                if (loadingMore) return@clickable
-                                loadingMore = true
-                                scope.launch {
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    items(comments) { comment -> TubeCommentRow(comment) }
+                    if (page?.hasMore == true) item {
+                        if (moreError) Text("No se pudieron cargar más comentarios.", color = MutedText)
+                        TextButton(enabled = !loadingMore, onClick = {
+                            loadingMore = true
+                            moreError = false
+                            scope.launch {
+                                try {
                                     val more = withContext(Dispatchers.IO) {
-                                        runCatching {
-                                            YouTubeCommentsApi.fetchMoreComments(videoId)
-                                        }.getOrNull()
+                                        YouTubeCommentsApi.fetchMoreComments(videoId, limit = Int.MAX_VALUE)
                                     }
-                                    page = page?.let { current ->
-                                        if (more == null) {
-                                            current.copy(hasMore = false)
-                                        } else {
+                                    if (more == null) {
+                                        moreError = true
+                                    } else {
+                                        page = page?.let { current ->
                                             current.copy(
-                                                comments = (current.comments + more.comments)
-                                                    .distinctBy { it.id },
+                                                comments = (current.comments + more.comments).distinctBy { it.id },
                                                 hasMore = more.hasMore
                                             )
                                         }
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    android.util.Log.w("NuvoxComments", "No se pudo cargar la página de comentarios", e)
+                                    moreError = true
+                                } finally {
                                     loadingMore = false
                                 }
                             }
-                            .padding(vertical = 10.dp),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
+                        }) {
+                            Text(if (loadingMore) "Cargando…" else "Ver más comentarios")
+                        }
+                    }
                 }
             }
         }
@@ -1652,10 +1669,13 @@ private fun TubeCommentRow(comment: TubeComment) {
     }
 }
 
-/**
- * Pantalla de canal con sus videos reales. Se abre desde el nombre del canal
- * en el reproductor o desde el menú ⋮ de cada tarjeta.
- */
+private data class ChannelTabState(
+    val content: TubeChannelPagination? = null,
+    val loading: Boolean = false,
+    val failed: Boolean = false
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TubeChannelScreen(
     likedIds: Set<String>,
@@ -1665,37 +1685,62 @@ private fun TubeChannelScreen(
     isSubscribed: Boolean,
     onBack: () -> Unit,
     onToggleSubscription: () -> Unit,
+    onPlaylistClick: (TubeChannelItem.Playlist) -> Unit,
     onVideoClick: (TubeVideo) -> Unit
 ) {
-    var videos by remember(channel.channelUrl, channel.channel) {
-        mutableStateOf<List<TubeVideo>>(emptyList())
-    }
-    var loading by remember(channel.channelUrl, channel.channel) { mutableStateOf(true) }
-    var error by remember(channel.channelUrl, channel.channel) { mutableStateOf<String?>(null) }
-    var reloadKey by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val states = remember { mutableStateMapOf<TubeChannelTab, ChannelTabState>() }
+    val scrollStates = remember { TubeChannelTab.entries.associateWith { LazyListState() } }
+    var selected by remember { mutableStateOf(TubeChannelTab.VIDEOS) }
+    var tabs by remember { mutableStateOf<Map<TubeChannelTab, ListLinkHandler>?>(null) }
+    var tabsFailed by remember { mutableStateOf(false) }
+    var retryTabs by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(channel.channelUrl, channel.channel, reloadKey) {
-        loading = true
-        error = null
-        val result = withContext(Dispatchers.IO) {
-            runCatching {
-                if (channel.channelUrl.isNotBlank()) {
-                    YouTubeSearchApi.channelVideos(channel.channelUrl, limit = 30)
-                } else {
-                    YouTubeSearchApi.searchVideos(channel.channel, limit = 30)
-                }
+    LaunchedEffect(retryTabs) {
+        tabsFailed = false
+        try {
+            tabs = runInterruptible(Dispatchers.IO) { YouTubeSearchApi.channelTabs(channel.channelUrl) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("NuvoxChannel", "No se pudieron obtener las pestañas del canal", e)
+            tabsFailed = true
+        }
+    }
+
+    fun loadTab(tab: TubeChannelTab) {
+        val handler = tabs?.get(tab) ?: return
+        val current = states[tab] ?: ChannelTabState()
+        val cursor = current.content?.nextPage
+        if (current.loading || (current.content != null && cursor == null)) return
+        states[tab] = current.copy(loading = true, failed = false)
+        scope.launch {
+            try {
+                val page = runInterruptible(Dispatchers.IO) { YouTubeSearchApi.channelTabPage(tab, handler, cursor) }
+                states[tab] = ChannelTabState(content = (current.content ?: TubeChannelPagination()).append(page))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("NuvoxChannel", "No se pudo cargar la pestaña ${tab.label}", e)
+                states[tab] = current.copy(loading = false, failed = true)
             }
         }
-        result.onSuccess { loaded ->
-            videos = loaded
-            if (loaded.isEmpty()) {
-                error = "Este canal no tiene videos públicos para mostrar."
-            }
-        }.onFailure {
-            android.util.Log.w("NuvoxChannel", "No se pudo cargar ${channel.channel}", it)
-            error = "No se pudieron cargar los videos del canal."
-        }
-        loading = false
+    }
+
+    val state = states[selected]
+    val items = state?.content?.items.orEmpty()
+    val nextPage = state?.content?.nextPage
+    val scrollState = scrollStates.getValue(selected)
+    LaunchedEffect(selected, tabs) {
+        if (states[selected] == null) loadTab(selected)
+    }
+    LaunchedEffect(selected, nextPage, state?.loading, state?.failed) {
+        if (nextPage == null || state.loading || state.failed) return@LaunchedEffect
+        snapshotFlow {
+            val lastVisible = scrollState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
+            lastVisible != null && lastVisible >= items.size - 4
+        }.first { it }
+        loadTab(selected)
     }
 
     Column(
@@ -1771,62 +1816,114 @@ private fun TubeChannelScreen(
             }
         }
 
-        HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+        PrimaryTabRow(selectedTabIndex = selected.ordinal, containerColor = Color.Black) {
+            TubeChannelTab.entries.forEach { tab ->
+                Tab(
+                    selected = selected == tab,
+                    onClick = { selected = tab },
+                    text = { Text(tab.label) }
+                )
+            }
+        }
 
         when {
-            loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = TubeRed)
-            }
-
-            error != null -> Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = error ?: "",
-                    color = MutedText,
-                    fontSize = 13.sp
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = { reloadKey++ },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color.White,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Reintentar", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            channel.channelUrl.isBlank() -> ChannelTabMessage("No se pudo identificar el canal.")
+            tabsFailed -> ChannelTabMessage("No se pudo cargar el canal.") { retryTabs++ }
+            tabs == null || (tabs?.containsKey(selected) == true && (state == null || state.loading && state.content == null)) ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = TubeRed)
                 }
-            }
-
+            state?.failed == true && state.content == null ->
+                ChannelTabMessage("No se pudo cargar la pestaña.") { loadTab(selected) }
+            items.isEmpty() && nextPage == null -> ChannelTabMessage(
+                when (selected) {
+                    TubeChannelTab.VIDEOS -> "Este canal no tiene videos disponibles."
+                    TubeChannelTab.SHORTS -> "Este canal no tiene Shorts disponibles."
+                    TubeChannelTab.PLAYLISTS -> "Este canal no tiene playlists disponibles."
+                }
+            )
             else -> LazyColumn(
+                state = scrollState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp)
+                contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                item {
-                    Text(
-                        text = "Videos del canal",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
+                items(items, key = { it.id }) { item ->
+                    when (item) {
+                        is TubeChannelItem.Video -> VideoCard(
+                            video = item.video,
+                            onClick = { onVideoClick(item.video) },
+                            liked = item.id in likedIds,
+                            onLike = { onLike(item.video) },
+                            onDownload = { onDownload(item.video) },
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        is TubeChannelItem.Playlist -> TubeChannelPlaylistCard(item) { onPlaylistClick(item) }
+                    }
                 }
-                items(videos, key = { it.id }) { video ->
-                    VideoCard(
-                        video = video,
-                        onClick = { onVideoClick(video) },
-                        liked = video.id in likedIds,
-                        onLike = { onLike(video) },
-                        onDownload = { onDownload(video) },
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+                if (nextPage != null) item {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        when {
+                            state.loading -> CircularProgressIndicator(
+                                Modifier.size(20.dp), color = TubeRed, strokeWidth = 2.dp
+                            )
+                            state.failed -> {
+                                Text("No se pudo cargar la siguiente página.", color = MutedText, fontSize = 13.sp)
+                                TextButton(onClick = { loadTab(selected) }) { Text("Reintentar") }
+                            }
+                            else -> TextButton(onClick = { loadTab(selected) }) { Text("Cargar más") }
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelTabMessage(message: String, onRetry: (() -> Unit)? = null) {
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(message, color = MutedText, fontSize = 13.sp)
+        if (onRetry != null) TextButton(onClick = onRetry) { Text("Reintentar") }
+    }
+}
+
+@Composable
+private fun TubeChannelPlaylistCard(playlist: TubeChannelItem.Playlist, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+            .clip(RoundedCornerShape(12.dp)).background(CardSurface).clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            Modifier.width(112.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)).background(ChipBg),
+            contentAlignment = Alignment.Center
+        ) {
+            if (playlist.thumbnail.isNotBlank()) {
+                AsyncImage(
+                    model = playlist.thumbnail,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null)
+            }
+        }
+        Column {
+            Text(playlist.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+            if (playlist.videoCount >= 0) {
+                val unit = if (playlist.videoCount == 1L) "video" else "videos"
+                Text("${playlist.videoCount} $unit", color = MutedText, fontSize = 12.sp)
             }
         }
     }
