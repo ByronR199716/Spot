@@ -1,4 +1,4 @@
-﻿package com.marco.nuvox.ui
+package com.marco.nuvox.ui
 
 import android.content.Context
 import android.content.Intent
@@ -272,6 +272,9 @@ fun PlaylistDetailScreen(
 
     val pins by PinsStore.getPins(context).collectAsState(initial = emptyList())
     val savedAlbums by AlbumsStore.getSavedAlbums(context).collectAsState(initial = emptyList())
+    var renameText by remember(playlistId) { mutableStateOf<String?>(null) }
+    var confirmDelete by remember(playlistId) { mutableStateOf(false) }
+    var songForPlaylist by remember(playlistId) { mutableStateOf<SearchResult?>(null) }
     var showOptionsSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -372,13 +375,8 @@ fun PlaylistDetailScreen(
                 if (duplicateCount <= 0) {
                     snackbarHostState.showSnackbar("No hay canciones duplicadas en esta lista")
                 } else if (localPlaylist != null) {
-                    val uniqueSongs = localPlaylist.songs.distinctBy { it.videoId }
-                    val uniqueIds = uniqueSongs.map { it.videoId }.toSet()
-                    PlaylistsStore.removeSongsFromPlaylist(context, localPlaylist.id, uniqueIds)
-                    uniqueSongs.forEach { song ->
-                        PlaylistsStore.addSongToPlaylist(context, localPlaylist.id, song, allowDuplicate = false)
-                    }
-                    snackbarHostState.showSnackbar("Se limpiaron $duplicateCount canciones duplicadas")
+                    val removed = PlaylistsStore.deduplicatePlaylists(context, setOf(localPlaylist.id))
+                    snackbarHostState.showSnackbar("Se limpiaron $removed canciones duplicadas")
                 } else {
                     catalogAlbumSongs = catalogAlbumSongs?.distinctBy { it.videoId }
                     snackbarHostState.showSnackbar("Se ocultaron $duplicateCount canciones duplicadas")
@@ -720,7 +718,8 @@ fun PlaylistDetailScreen(
                         onToggleFavorite = {
                             coroutineScope.launch { FavoritesStore.toggleFavorite(context, song.toFavoriteSong()) }
                         },
-                        onRemoveFromPlaylist = if (isCatalogAlbum) null else {
+                        onAddToPlaylist = { songForPlaylist = song },
+                        onRemoveFromPlaylist = if (localPlaylist == null) null else {
                             {
                                 coroutineScope.launch {
                                     PlaylistsStore.removeSongFromPlaylist(context, playlistId, song.videoId)
@@ -913,17 +912,58 @@ fun PlaylistDetailScreen(
                         }
                     }
                 },
+                onRenamePlaylist = localPlaylist?.let { playlist ->
+                    { showOptionsSheet = false; renameText = playlist.name }
+                },
                 onDeletePlaylist = if (localPlaylist != null) {
-                    {
-                        showOptionsSheet = false
+                    { showOptionsSheet = false; confirmDelete = true }
+                } else null,
+                onDismiss = { showOptionsSheet = false }
+            )
+        }
+
+        songForPlaylist?.let { song ->
+            AddToPlaylistDialog(songs = listOf(song), onDismiss = { songForPlaylist = null })
+        }
+
+        renameText?.let { name ->
+            LibraryAlertDialog(
+                onDismissRequest = { renameText = null },
+                title = { Text("Renombrar playlist") },
+                text = {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { renameText = it },
+                        label = { Text("Nombre") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(enabled = name.isNotBlank(), onClick = {
+                        renameText = null
+                        coroutineScope.launch { PlaylistsStore.renamePlaylist(context, playlistId, name) }
+                    }) { Text("Guardar") }
+                },
+                dismissButton = { TextButton(onClick = { renameText = null }) { Text("Cancelar") } }
+            )
+        }
+
+        if (confirmDelete && localPlaylist != null) {
+            LibraryAlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("¿Eliminar playlist?") },
+                text = { Text(localPlaylist.name) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = false
                         coroutineScope.launch {
-                            PlaylistsStore.deletePlaylist(context, localPlaylist.id)
+                            PlaylistsStore.deletePlaylist(context, playlistId)
                             Toast.makeText(context, "Playlist eliminada", Toast.LENGTH_SHORT).show()
                             onBackClick()
                         }
-                    }
-                } else null,
-                onDismiss = { showOptionsSheet = false }
+                    }) { Text("Eliminar") }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancelar") } }
             )
         }
 
@@ -941,7 +981,7 @@ fun PlaylistDetailScreen(
 
         // Selector de formato para descargar toda la playlist (Solo Audio vs Video MP4)
         pendingDownloadTarget?.let { targetSongs ->
-            AlertDialog(
+            LibraryAlertDialog(
                 onDismissRequest = { pendingDownloadTarget = null },
                 containerColor = Color(0xFF1A1A1A),
                 shape = RoundedCornerShape(22.dp),
@@ -1077,7 +1117,7 @@ private fun ProPlaylistOptionsBottomSheet(
     onShare: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    LibraryBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF181818),
         dragHandle = { BottomSheetDefaults.DragHandle(color = Color.Gray) }
@@ -1085,7 +1125,6 @@ private fun ProPlaylistOptionsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -1226,12 +1265,13 @@ fun PlaylistSongRow(
     onToggleFavorite: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onPlayNext: (() -> Unit)? = null,
-    onAddToQueue: (() -> Unit)? = null
+    onAddToQueue: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null
 ) {
     val nowPlaying = isNowPlaying(song.videoId)
     val displayArtist = song.artist.takeIf { it.isNotBlank() && !isPlayCountOrNoise(it) } ?: "Artista"
     var menuOpen by remember { mutableStateOf(false) }
-    val hasMenu = onPlayNext != null || onAddToQueue != null || onRemoveFromPlaylist != null
+    val hasMenu = onPlayNext != null || onAddToQueue != null || onAddToPlaylist != null || onRemoveFromPlaylist != null
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1316,6 +1356,12 @@ fun PlaylistSongRow(
                         DropdownMenuItem(
                             text = { Text("Agregar a la fila", color = Color.White) },
                             onClick = { menuOpen = false; onAddToQueue() }
+                        )
+                    }
+                    if (onAddToPlaylist != null) {
+                        DropdownMenuItem(
+                            text = { Text("Agregar a playlist", color = Color.White) },
+                            onClick = { menuOpen = false; onAddToPlaylist() }
                         )
                     }
                     if (onRemoveFromPlaylist != null) {
@@ -1442,7 +1488,7 @@ private fun PlaylistSortSheet(
     onSelect: (PlaylistSortOption) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    LibraryBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = Color(0xFF181818),
         dragHandle = { BottomSheetDefaults.DragHandle(color = Color.Gray) }
@@ -1450,7 +1496,6 @@ private fun PlaylistSortSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(bottom = 24.dp)
         ) {
             Text(

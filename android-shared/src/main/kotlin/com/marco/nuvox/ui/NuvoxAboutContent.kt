@@ -46,7 +46,7 @@ internal fun NuvoxAboutContent(versionName: String, modifier: Modifier = Modifie
         }
         // "Mi acceso": tiempo restante del código.
         ec.spotmusic.access.AccessStatusCard()
-        // Enlaces al proyecto original ocultos a pedido del usuario (como en PremiumMusic).
+        // Enlaces al proyecto original ocultos (como en PremiumMusic).
         // El código fuente sigue público en https://github.com/ByronR199716/Spot (GPL-3.0).
         /*
         FilledTonalButton(

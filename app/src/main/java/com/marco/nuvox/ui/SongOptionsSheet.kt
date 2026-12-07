@@ -69,14 +69,14 @@ fun SongOptionsSheet(
     onGoToArtist: (() -> Unit)? = null,
     onGoToAlbum: (() -> Unit)? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState()
     val accent = MaterialTheme.colorScheme.primary
     val (title, subtitle, thumbnail) = when (target) {
         is OptionsTarget.Song -> Triple(target.title, target.artist, target.thumbnail)
         is OptionsTarget.Playlist -> Triple(target.title, target.subtitle, target.thumbnail)
     }
 
-    ModalBottomSheet(
+    LibraryBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = SheetBg,
@@ -85,7 +85,6 @@ fun SongOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp)
         ) {

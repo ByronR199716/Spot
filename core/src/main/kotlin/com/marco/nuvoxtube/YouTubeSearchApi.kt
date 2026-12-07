@@ -1,11 +1,17 @@
 package com.marco.nuvoxtube
 
+import com.marco.nuvox.data.OkHttpDownloaderImpl
 import com.marco.nuvox.data.YouTubePlaylistLink
 import com.marco.nuvox.util.PlatformLog as Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.Extractor
 import org.schabi.newpipe.extractor.ListExtractor
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabExtractor
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabs
 import org.schabi.newpipe.extractor.kiosk.KioskExtractor
@@ -14,9 +20,12 @@ import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.DateWrapper
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.search.SearchExtractor
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
+import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingMusicLinkHandlerFactory
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
+import java.util.Locale
 
 /**
  * Búsqueda general de YouTube usando el mismo motor de extracción que `:core`
@@ -27,7 +36,7 @@ import java.io.IOException
  * ("Novedades", "En directo", "Videojuegos", "Infantil"…) muestren videos
  * reales de YouTube.
  *
- * Todas las funciones son bloqueantes: hay que llamarlas desde `Dispatchers.IO`.
+ * Las funciones no suspendibles son bloqueantes y se llaman desde `Dispatchers.IO`.
  */
 object YouTubeSearchApi {
 
@@ -62,76 +71,102 @@ object YouTubeSearchApi {
         return videoPages(extractor, limit, includeShorts)
     }
 
-    /**
-     * Shorts reales.
-     *
-     * El buscador de YouTube no marca casi ningún resultado como short (los
-     * Shorts aparecen en un "estante" que NewPipe ignora), así que se usan las
-     * pestañas de Shorts de los canales que aparecen al buscar. Es contenido
-     * real y variado, no una lista inventada.
-     */
-    fun searchShorts(query: String = "", limit: Int = 30): List<TubeVideo> {
-        val seeds = if (query.isBlank()) {
-            listOf("humor", "comedia", "curiosidades", "shorts")
-        } else {
-            listOf(query)
-        }
-
-        val found = LinkedHashMap<String, TubeVideo>()
-        val channelsBySeed = ArrayList<List<String>>()
-
-        for (seed in seeds) {
-            val seedChannels = ArrayList<String>()
-            runCatching {
-                val extractor: SearchExtractor = service.getSearchExtractor(seed).inTubeLocale()
-                extractor.fetchPage()
-                extractor.initialPage.items
-                    .asSequence()
-                    .filterIsInstance<StreamInfoItem>()
-                    .forEach { item ->
-                        val video = item.toTubeVideo()
-                        if (video != null && runCatching { item.isShortFormContent }.getOrDefault(false)) {
-                            found.putIfAbsent(video.id, video)
-                        }
-                        val url = item.uploaderUrl
-                        if (!url.isNullOrBlank()) seedChannels.add(url)
-                    }
-            }.onFailure { logError("shorts/$seed", it) }
-            channelsBySeed.add(seedChannels.distinct())
-
-            if (found.size >= limit) return found.values.take(limit)
-        }
-
-        // Se alternan canales de cada búsqueda para que el feed no quede
-        // monopolizado por un solo canal ni por un solo tema.
-        val channels = ArrayList<String>()
-        var index = 0
-        val maxChannels = (limit / 4).coerceIn(8, 16)
-        while (channels.size < maxChannels) {
-            var added = false
-            for (list in channelsBySeed) {
-                if (index < list.size) {
-                    val url = list[index]
-                    if (url !in channels) channels.add(url)
-                    if (channels.size == maxChannels) break
-                    added = true
+    /** Prioriza las suscripciones y completa el feed con contenido del catálogo configurado. */
+    suspend fun searchShorts(
+        query: String = "",
+        limit: Int = 30,
+        subscriptions: List<TubeSubscription> = emptyList()
+    ): List<TubeVideo> = prioritizedShorts(
+        subscriptions = subscriptions,
+        limit = limit,
+        loadSubscription = { subscription ->
+            shortsSource("shorts/suscripción ${subscription.channel}") {
+                val url = subscription.channelUrl.trim().ifBlank {
+                    findSubscribedChannel(subscription.channel).orEmpty()
                 }
+                channelShorts(url, limit = 8)
+            }.orEmpty()
+        },
+        discover = { remaining, knownIds -> discoverShorts(query.trim(), remaining, knownIds) }
+    )
+
+    private suspend fun discoverShorts(
+        query: String,
+        limit: Int,
+        knownIds: Set<String>
+    ): List<TubeVideo> = coroutineScope {
+        val candidates = if (query.isNotEmpty()) {
+            shortsSource("shorts/búsqueda") { shortsSearchCandidates(query) }.orEmpty()
+        } else {
+            val locale = NewPipe.getPreferredLocalization()
+            val country = Locale.forLanguageTag("und-${NewPipe.getPreferredContentCountry().countryCode}")
+                .getDisplayCountry(Locale.forLanguageTag(locale.localizationCode))
+            val localSearch = async {
+                shortsSource("shorts/búsqueda regional") { shortsSearchCandidates(country) }.orEmpty()
             }
-            if (!added) break
-            index++
+            val trending = async {
+                shortsSource("shorts/tendencias") {
+                    val extractor = service.kioskList
+                        .getExtractorById(YoutubeTrendingMusicLinkHandlerFactory.KIOSK_ID, null)
+                        .inShortsLocale()
+                    extractor.fetchPage()
+                    extractor.initialPage.items.filterIsInstance<StreamInfoItem>()
+                }.orEmpty()
+            }
+            val regional = localSearch.await()
+            regional.take(4) + trending.await() + regional.drop(4)
         }
 
-        // La pestaña "Shorts" de cada canal es la fuente fiable. Se limita el
-        // número de canales para no encadenar demasiadas peticiones.
-        for (channelUrl in channels) {
-            if (found.size >= limit) break
-            runCatching {
-                channelShorts(channelUrl, limit = 6)
-                    .forEach { found.putIfAbsent(it.id, it) }
-            }.onFailure { logError("shorts tab/$channelUrl", it) }
+        val direct = candidates.asSequence()
+            .filter { it.isShortFormContent || it.url.orEmpty().contains("/shorts/") }
+            .mapNotNull { it.toTubeVideo() }
+            .filter { it.id !in knownIds }
+            .distinctBy { it.id }
+            .take(limit)
+            .toList()
+        if (direct.size == limit) return@coroutineScope direct
+
+        val seen = direct.mapTo(knownIds.toMutableSet()) { it.id }
+        val channels = candidates.mapNotNull { it.uploaderUrl?.trim()?.trimEnd('/')?.takeIf(String::isNotEmpty) }
+            .distinct()
+        val expanded = loadShortsChannels(channels, limit - direct.size) { url ->
+            shortsSource("shorts/canal") { channelShorts(url, limit = 8) }
+                .orEmpty().filter { it.id !in seen }
+        }
+        direct + expanded
+    }
+
+    private fun shortsSearchCandidates(query: String): List<StreamInfoItem> {
+        if (query.isBlank()) return emptyList()
+        val extractor = service.getSearchExtractor(query).inShortsLocale()
+        extractor.fetchPage()
+        return extractor.initialPage.items.filterIsInstance<StreamInfoItem>()
+    }
+
+    private fun findSubscribedChannel(name: String): String? {
+        if (name.isBlank()) return null
+        val extractor = service.getSearchExtractor(name, listOf(YoutubeSearchQueryHandlerFactory.CHANNELS), "")
+            .inShortsLocale()
+        extractor.fetchPage()
+        return extractor.initialPage.items.filterIsInstance<ChannelInfoItem>()
+            .firstOrNull { it.name?.trim().equals(name.trim(), ignoreCase = true) }?.url
+    }
+
+    private suspend fun <T> shortsSource(label: String, load: () -> T): T? =
+        withTimeoutOrNull(1_800L) {
+            try {
+                OkHttpDownloaderImpl.cancellableExtraction(load)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logError(label, e)
+                null
+            }
         }
 
-        return found.values.take(limit)
+    private fun <T : Extractor> T.inShortsLocale(): T = apply {
+        forceLocalization(NewPipe.getPreferredLocalization())
+        forceContentCountry(NewPipe.getPreferredContentCountry())
     }
 
     /** Últimos videos subidos por un canal (usado por la pestaña Suscripciones). */
@@ -147,12 +182,12 @@ object YouTubeSearchApi {
     /** Shorts públicos de un canal (pestaña "Shorts" del canal). */
     fun channelShorts(channelUrl: String, limit: Int = 12): List<TubeVideo> {
         if (channelUrl.isBlank()) return emptyList()
-        val extractor = channelTabExtractor(channelUrl, ChannelTabs.SHORTS)
+        val extractor = channelTabExtractor(channelUrl, ChannelTabs.SHORTS).inShortsLocale()
         extractor.fetchPage()
         return extractor.initialPage.items
             .asSequence()
             .filterIsInstance<StreamInfoItem>()
-            .mapNotNull { it.toTubeVideo() }
+            .mapNotNull { it.toTubeVideo()?.copy(isShortForm = true) }
             .take(limit)
             .toList()
     }
@@ -255,6 +290,7 @@ object YouTubeSearchApi {
         val bestThumb = thumbnails?.maxByOrNull { it.height }?.url
         val thumb = bestThumb?.takeIf { it.isNotBlank() }
             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+        val date = runCatching { uploadDate }.getOrNull()
 
         return TubeVideo(
             id = videoId,
@@ -263,12 +299,14 @@ object YouTubeSearchApi {
                 .ifBlank { "YouTube" },
             thumbnail = thumb,
             views = formatViewCount(viewCount),
-            published = relativeSpanishDate(runCatching { uploadDate }.getOrNull())
+            published = relativeSpanishDate(date)
                 ?: textualUploadDate?.trim().orEmpty(),
             durationText = formatDurationSeconds(duration.toInt()),
             durationSeconds = duration.toInt().coerceAtLeast(0),
             channelUrl = uploaderUrl.orEmpty().trim(),
-            channelAvatar = uploaderAvatars?.maxByOrNull { it.height }?.url.orEmpty()
+            channelAvatar = uploaderAvatars?.maxByOrNull { it.height }?.url.orEmpty(),
+            publishedAtMs = runCatching { date?.instant?.toEpochMilli() }.getOrNull(),
+            isShortForm = isShortFormContent || url.orEmpty().contains("/shorts/")
         )
     }
 

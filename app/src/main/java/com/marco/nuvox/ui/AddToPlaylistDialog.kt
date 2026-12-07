@@ -39,6 +39,26 @@ fun AddToPlaylistDialog(
     val coroutineScope = rememberCoroutineScope()
     val playlists by PlaylistsStore.getPlaylists(context).collectAsState(initial = emptyList())
 
+    val tracks = remember(songs) {
+        songs.filter { it.videoId.isNotBlank() }.map { it.toFavoriteSong() }
+    }
+    var saving by remember { mutableStateOf(false) }
+
+    fun save(action: suspend () -> String) {
+        if (saving) return
+        saving = true
+        coroutineScope.launch {
+            try {
+                Toast.makeText(context, action(), Toast.LENGTH_SHORT).show()
+                onDismiss()
+            } catch (e: java.io.IOException) {
+                Toast.makeText(context, "No se pudo guardar la playlist", Toast.LENGTH_SHORT).show()
+            } finally {
+                saving = false
+            }
+        }
+    }
+
     var isCreatingNew by remember { mutableStateOf(defaultNewPlaylistName != null) }
     var newPlaylistName by remember(defaultNewPlaylistName) {
         mutableStateOf(
@@ -47,8 +67,9 @@ fun AddToPlaylistDialog(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    LibraryAlertDialog(
+        scrollText = false,
+        onDismissRequest = { if (!saving) onDismiss() },
         containerColor = Color(0xFF1A1A1A),
         title = {
             Text(
@@ -59,155 +80,136 @@ fun AddToPlaylistDialog(
             )
         },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                if (isCreatingNew) {
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        label = { Text("Nombre de la nueva playlist", color = Color(0xFFB3B3B3)) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color(0xFF1ED760),
-                            unfocusedBorderColor = Color.Gray,
-                            cursorColor = Color(0xFF1ED760)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        TextButton(onClick = { isCreatingNew = false }) {
-                            Text("Cancelar", color = Color.Gray)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val finalName = newPlaylistName.trim()
-                                val seed = songs.firstOrNull()
-                                if (finalName.isNotBlank() && seed != null) {
-                                    coroutineScope.launch {
-                                        PlaylistsStore.createMixPlaylistFromSong(
-                                            context = context,
-                                            seedSong = seed,
-                                            relatedSongs = songs.drop(1),
-                                            customName = finalName
-                                        )
-                                        Toast.makeText(
-                                            context,
-                                            "Guardada en \"$finalName\"",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                    onDismiss()
-                                }
-                            },
-                            enabled = newPlaylistName.trim().isNotBlank() && songs.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF1ED760),
-                                contentColor = Color.Black
+            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                item {
+                    Column {
+                        if (isCreatingNew) {
+                            OutlinedTextField(
+                                value = newPlaylistName,
+                                onValueChange = { newPlaylistName = it },
+                                label = { Text("Nombre de la nueva playlist", color = Color(0xFFB3B3B3)) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    focusedBorderColor = Color(0xFF1ED760),
+                                    unfocusedBorderColor = Color.Gray,
+                                    cursorColor = Color(0xFF1ED760)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             )
-                        ) {
-                            Text("Crear y guardar", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                    Spacer(modifier = Modifier.height(8.dp))
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1ED760).copy(alpha = 0.14f))
-                            .clickable { isCreatingNew = true }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = Color(0xFF1ED760),
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = "Nueva playlist",
-                            color = Color(0xFF1ED760),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                }
-
-                if (playlists.isEmpty()) {
-                    if (!isCreatingNew) {
-                        Text(
-                            text = "Todavía no tienes playlists guardadas. Toca \"Nueva playlist\" arriba para crear la primera.",
-                            color = Color.Gray,
-                            fontSize = 14.sp
-                        )
-                    }
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
-                        items(playlists, key = { it.id }) { playlist ->
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = { isCreatingNew = false }) {
+                                    Text("Cancelar", color = Color.Gray)
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Button(
+                                    onClick = {
+                                        val finalName = newPlaylistName.trim()
+                                        save {
+                                            PlaylistsStore.createLocalPlaylist(context, finalName, tracks)
+                                            "Guardada en «$finalName»"
+                                        }
+                                    },
+                                    enabled = !saving && newPlaylistName.isNotBlank() && tracks.isNotEmpty(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF1ED760),
+                                        contentColor = Color.Black
+                                    )
+                                ) {
+                                    Text("Crear y guardar", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                            Spacer(modifier = Modifier.height(8.dp))
+                        } else {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        coroutineScope.launch {
-                                            songs.forEach { song ->
-                                                PlaylistsStore.addSongToPlaylist(
-                                                    context,
-                                                    playlist.id,
-                                                    song.toFavoriteSong()
-                                                )
-                                            }
-                                            val msg = if (songs.size > 1) {
-                                                "Se agregaron ${songs.size} canciones a \"${playlist.name}\""
-                                            } else {
-                                                "Agregada a \"${playlist.name}\""
-                                            }
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
-                                        onDismiss()
-                                    }
-                                    .padding(vertical = 12.dp),
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1ED760).copy(alpha = 0.14f))
+                                    .clickable { isCreatingNew = true }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    imageVector = Icons.Rounded.Add,
                                     contentDescription = null,
-                                    tint = Color.Gray,
-                                    modifier = Modifier.size(24.dp)
+                                    tint = Color(0xFF1ED760),
+                                    modifier = Modifier.size(22.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = playlist.name,
-                                        color = Color.White,
-                                        fontSize = 16.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${playlist.songs.size} canciones",
-                                        color = Color.Gray,
-                                        fontSize = 12.sp
-                                    )
+                                Text(
+                                    text = "Nueva playlist",
+                                    color = Color(0xFF1ED760),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+
+                        if (playlists.isEmpty()) {
+                            if (!isCreatingNew) {
+                                Text(
+                                    text = "Todavía no tienes playlists guardadas. Toca \"Nueva playlist\" arriba para crear la primera.",
+                                    color = Color.Gray,
+                                    fontSize = 14.sp
+                                )
+                            }
+                        }
+                    }
+                }
+                items(playlists, key = { it.id }) { playlist ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !saving && tracks.isNotEmpty()) {
+                                save {
+                                    when (val added = PlaylistsStore.addSongsToPlaylist(context, playlist.id, tracks)) {
+                                        null -> "La playlist ya no existe"
+                                        0 -> if (tracks.size == 1) "La canción ya está en la playlist"
+                                            else "Las canciones ya están en la playlist"
+                                        1 -> "Se agregó 1 canción a «${playlist.name}»"
+                                        else -> "Se agregaron $added canciones a «${playlist.name}»"
+                                    }
                                 }
                             }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = Color.Gray,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = playlist.name,
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${playlist.songs.size} canciones",
+                                color = Color.Gray,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !saving) {
                 Text("Cerrar", color = Color.Gray)
             }
         }

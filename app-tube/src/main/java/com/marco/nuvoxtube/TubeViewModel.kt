@@ -2,15 +2,21 @@ package com.marco.nuvoxtube
 
 import android.app.Application
 import android.os.Environment
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.marco.nuvox.data.DownloadsStore
+import android.content.Context
+import com.marco.nuvox.data.OkHttpDownloaderImpl
+import com.marco.nuvox.data.YTMusicApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,13 +29,25 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.schabi.newpipe.extractor.NewPipe
+import org.schabi.newpipe.extractor.exceptions.ExtractionException
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 enum class FeedMode { HOME, SHORTS, SUBSCRIPTIONS, LIBRARY }
 
 /** Sección visible dentro de la pestaña Biblioteca. */
-enum class LibrarySection { LIKED, HISTORY, DOWNLOADS }
+enum class LibrarySection { LIKED, HISTORY, DOWNLOADS, WATCH_LATER }
+
+data class TubeAccountUiState(
+    val isLoggedIn: Boolean = false,
+    val isSyncing: Boolean = false,
+    val profile: TubeAccountProfile? = null,
+    val lastSyncSummary: String? = null,
+    val error: String? = null
+)
 
 data class FeedUiState(
     val items: List<TubeVideo> = emptyList(),
@@ -74,6 +92,128 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _likedIds = MutableStateFlow(prefs.likedVideos().map { it.id }.toSet())
     val likedIds: StateFlow<Set<String>> = _likedIds.asStateFlow()
+    private val _watchLaterIds = MutableStateFlow(prefs.watchLater().map { it.id }.toSet())
+    val watchLaterIds: StateFlow<Set<String>> = _watchLaterIds.asStateFlow()
+
+    private val accountPrefs = application.getSharedPreferences("nuvox_tube_account", Context.MODE_PRIVATE)
+    private val _accountState = MutableStateFlow(readInitialAccountState())
+    val accountState: StateFlow<TubeAccountUiState> = _accountState.asStateFlow()
+
+    private val _showLogin = MutableStateFlow(false)
+    val showLogin: StateFlow<Boolean> = _showLogin.asStateFlow()
+
+    private var syncJob: Job? = null
+
+    private fun readInitialAccountState(): TubeAccountUiState {
+        val loggedIn = YTMusicApi.isLoggedIn()
+        if (!loggedIn) return TubeAccountUiState(isLoggedIn = false)
+        val savedName = accountPrefs.getString("name", null).orEmpty().ifBlank { "Cuenta de YouTube" }
+        val savedHandle = accountPrefs.getString("handle", null).orEmpty()
+        val savedPhoto = accountPrefs.getString("photo", null).orEmpty()
+            .ifBlank { YTMusicApi.getProfilePhotoUrl().orEmpty() }
+        return TubeAccountUiState(
+            isLoggedIn = true,
+            profile = TubeAccountProfile(name = savedName, handle = savedHandle, photoUrl = savedPhoto)
+        )
+    }
+
+    fun openLogin() {
+        _showLogin.value = true
+    }
+
+    fun closeLogin() {
+        _showLogin.value = false
+    }
+
+    fun onLoginCompleted() {
+        _showLogin.value = false
+        _accountState.update { it.copy(isLoggedIn = true, error = null) }
+        syncAccount(silent = false)
+    }
+
+    fun syncAccount(silent: Boolean = false) {
+        val cookie = YTMusicApi.getSessionCookie()
+        if (cookie.isNullOrBlank()) {
+            _accountState.value = TubeAccountUiState(isLoggedIn = false)
+            return
+        }
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            _accountState.update { it.copy(isLoggedIn = true, isSyncing = true, error = null) }
+            val result = runCatching { YouTubeAccountApi.syncAll(cookie) }.getOrNull()
+            if (result == null) {
+                _accountState.update {
+                    it.copy(
+                        isSyncing = false,
+                        error = if (silent) null else "No se pudo sincronizar. Revisa tu conexión."
+                    )
+                }
+                return@launch
+            }
+
+            result.profile?.let { profile ->
+                accountPrefs.edit()
+                    .putString("name", profile.name)
+                    .putString("handle", profile.handle)
+                    .putString("photo", profile.photoUrl)
+                    .apply()
+                if (profile.photoUrl.isNotBlank()) {
+                    YTMusicApi.cacheProfilePhotoUrl(getApplication(), profile.photoUrl)
+                }
+            }
+
+            withContext(Dispatchers.IO) {
+                prefs.mergeSubscriptions(result.subscriptions)
+                prefs.mergeLikedVideos(result.liked)
+                prefs.mergeWatchLater(result.watchLater)
+                prefs.mergeHistory(result.history)
+            }
+
+            _subscriptions.value = prefs.subscriptions()
+            _likedIds.value = prefs.likedVideos().map { it.id }.toSet()
+            _watchLaterIds.value = prefs.watchLater().map { it.id }.toSet()
+
+            val emptyAll = result.profile == null &&
+                result.subscriptions.isEmpty() &&
+                result.liked.isEmpty() &&
+                result.watchLater.isEmpty() &&
+                result.history.isEmpty()
+
+            val summary = if (emptyAll) {
+                null
+            } else {
+                buildList {
+                    if (result.subscriptions.isNotEmpty()) add("${result.subscriptions.size} canales")
+                    if (result.liked.isNotEmpty()) add("${result.liked.size} Me gusta")
+                    if (result.watchLater.isNotEmpty()) add("${result.watchLater.size} Ver más tarde")
+                    if (result.history.isNotEmpty()) add("${result.history.size} historial")
+                }.joinToString(" · ").ifBlank { "Cuenta sincronizada" }
+            }
+
+            _accountState.update { current ->
+                current.copy(
+                    isLoggedIn = true,
+                    isSyncing = false,
+                    profile = result.profile ?: current.profile,
+                    lastSyncSummary = summary ?: current.lastSyncSummary,
+                    error = if (emptyAll && !silent) "Sesión iniciada, pero YouTube no devolvió datos. Prueba sincronizar de nuevo." else null
+                )
+            }
+
+            synchronized(cache) { cache.clear() }
+            val mode = _state.value.mode
+            if (mode == FeedMode.SUBSCRIPTIONS || mode == FeedMode.LIBRARY || (!silent && mode == FeedMode.HOME)) {
+                reloadCurrent()
+            }
+        }
+    }
+
+    fun logout() {
+        syncJob?.cancel()
+        YTMusicApi.logout(getApplication())
+        accountPrefs.edit().clear().apply()
+        _accountState.value = TubeAccountUiState(isLoggedIn = false)
+    }
 
     private val downloads = DownloadsStore.getDownloads(application)
     val downloadedVariants: StateFlow<Set<String>> = downloads
@@ -91,6 +231,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        if (YTMusicApi.isLoggedIn()) syncAccount(silent = true)
         viewModelScope.launch(Dispatchers.IO) {
             val root = application.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: File(application.filesDir, "music")
             val directory = File(root, "SpotTube")
@@ -192,12 +333,29 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         return subscribed
     }
 
+    fun unsubscribe(subscription: TubeSubscription) {
+        prefs.unsubscribe(subscription)
+        _subscriptions.value = prefs.subscriptions()
+        if (_state.value.mode == FeedMode.SUBSCRIPTIONS) {
+            _state.update { it.copy(items = it.items.filterNot(subscription::matches)) }
+            reloadCurrent()
+        }
+    }
+
     /** Devuelve `true` si el video quedó marcado con "Me gusta". */
     fun toggleLike(video: TubeVideo): Boolean {
         val liked = prefs.toggleLike(video)
         _likedIds.value = prefs.likedVideos().map { it.id }.toSet()
         if (_state.value.mode == FeedMode.LIBRARY) reloadCurrent()
         return liked
+    }
+
+    fun toggleWatchLater(video: TubeVideo) {
+        prefs.toggleWatchLater(video)
+        _watchLaterIds.value = prefs.watchLater().map { it.id }.toSet()
+        if (_state.value.mode == FeedMode.LIBRARY && _state.value.librarySection == LibrarySection.WATCH_LATER) {
+            reloadCurrent()
+        }
     }
 
     // --- Carga ---
@@ -263,6 +421,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                                 LibrarySection.HISTORY -> "Todavía no viste ningún video."
                                 LibrarySection.LIKED -> "Todavía no marcaste ningún video con \"Me gusta\"."
                                 LibrarySection.DOWNLOADS -> EMPTY_DOWNLOADS
+                                LibrarySection.WATCH_LATER -> "Todavía no guardaste videos para ver más tarde."
                             }
                         mode == FeedMode.SHORTS ->
                             "No encontramos Shorts disponibles."
@@ -286,15 +445,12 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 LibrarySection.LIKED -> prefs.likedVideos()
                 LibrarySection.HISTORY -> prefs.history()
                 LibrarySection.DOWNLOADS -> loadDownloads()
+                LibrarySection.WATCH_LATER -> prefs.watchLater()
             }
 
             FeedMode.SUBSCRIPTIONS -> subscriptionsFeed()
 
-            FeedMode.SHORTS -> {
-                cached("shorts:${if (query.isBlank()) "" else query}") {
-                    runInterruptible { YouTubeSearchApi.searchShorts(query) }
-                }
-            }
+            FeedMode.SHORTS -> browseShorts(query)
 
             FeedMode.HOME -> if (query.isNotBlank()) {
                 cached("search:$query") { runInterruptible { YouTubeSearchApi.searchVideos(query) } }
@@ -302,6 +458,17 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 chipVideos(chip)
             }
         }
+
+    internal suspend fun browseShorts(query: String = ""): List<TubeVideo> {
+        val started = SystemClock.elapsedRealtime()
+        val subscriptions = _subscriptions.value
+        val channels = subscriptions.map { it.channelUrl.ifBlank { it.channel } }
+        val language = NewPipe.getPreferredLocalization().localizationCode
+        val country = NewPipe.getPreferredContentCountry().countryCode
+        return cached("shorts:$language:$country:${query.trim()}:$channels") {
+            YouTubeSearchApi.searchShorts(query, subscriptions = subscriptions)
+        }.also { logFeedTime("browseShorts", started, it.size) }
+    }
 
     private suspend fun loadDownloads(): List<TubeVideo> {
         val list = DownloadsStore.getDownloads(getApplication()).first()
@@ -330,6 +497,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
      * y categorías de descubrimiento rotativas en cada recarga.
      */
     private suspend fun mixedHome(): List<TubeVideo> = coroutineScope {
+        val started = SystemClock.elapsedRealtime()
         val subs = prefs.subscriptions().shuffled().take(2)
         val interestSeeds = (prefs.history().take(8) + prefs.likedVideos().take(8))
             .map { it.channel.trim() }
@@ -344,36 +512,31 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
         // 1. Novedades de canales suscriptos
         for (sub in subs) {
-            jobs += async(Dispatchers.IO) {
-                runCatching {
+            jobs += async {
+                homeSource("home/sub ${sub.channel}") {
                     if (sub.channelUrl.isNotBlank()) {
                         YouTubeSearchApi.channelVideos(sub.channelUrl, limit = 6)
                     } else {
                         YouTubeSearchApi.searchVideos(sub.channel, limit = 6)
                     }
-                }.onFailure { YouTubeSearchApi.logError("home/sub ${sub.channel}", it) }
-                    .getOrDefault(emptyList())
+                }
             }
         }
 
         // 2. Relacionados a canales vistos o con Me gusta
         for (seed in interestSeeds) {
-            jobs += async(Dispatchers.IO) {
-                runCatching { YouTubeSearchApi.searchVideos(seed, limit = 8) }
-                    .onFailure { YouTubeSearchApi.logError("home/seed $seed", it) }
-                    .getOrDefault(emptyList())
+            jobs += async {
+                homeSource("home/seed $seed") { YouTubeSearchApi.searchVideos(seed, limit = 8) }
             }
         }
 
         // 3. Tendencias + descubrimiento variado
-        jobs += async(Dispatchers.IO) {
-            kioskOrSearch("Trending", "tendencias hoy").shuffled().take(12)
+        jobs += async {
+            homeSource("home/tendencias") { YouTubeSearchApi.searchVideos("tendencias hoy", limit = 12) }
         }
         for (query in discoveryQueries) {
-            jobs += async(Dispatchers.IO) {
-                runCatching { YouTubeSearchApi.searchVideos(query, limit = 10) }
-                    .onFailure { YouTubeSearchApi.logError("home/$query", it) }
-                    .getOrDefault(emptyList())
+            jobs += async {
+                homeSource("home/$query") { YouTubeSearchApi.searchVideos(query, limit = 10) }
             }
         }
 
@@ -394,36 +557,75 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             }
             index++
         }
-        result
+        result.also { logFeedTime("mixedHome", started, it.size) }
     }
 
+    private suspend fun homeSource(label: String, fetch: () -> List<TubeVideo>): List<TubeVideo> =
+        withTimeoutOrNull(2_200L) {
+            try {
+                OkHttpDownloaderImpl.cancellableExtraction(fetch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                YouTubeSearchApi.logError(label, e)
+                emptyList()
+            }
+        }.orEmpty()
+
     private suspend fun subscriptionsFeed(): List<TubeVideo> = coroutineScope {
+        val started = SystemClock.elapsedRealtime()
         val subs = prefs.subscriptions()
-        if (subs.isEmpty()) return@coroutineScope emptyList()
 
         val collected = mutableListOf<TubeVideo>()
         for (batch in subs.take(MAX_SUBSCRIPTION_CHANNELS).chunked(SUBSCRIPTION_BATCH_SIZE)) {
             val batchVideos = batch.map { sub ->
-                async(Dispatchers.IO) {
-                    runCatching {
-                        if (sub.channelUrl.isNotBlank()) {
-                            YouTubeSearchApi.channelVideos(sub.channelUrl, limit = 6)
-                        } else {
-                            YouTubeSearchApi.searchVideos(sub.channel, limit = 6)
-                        }
-                    }.onFailure {
-                        YouTubeSearchApi.logError("suscripción ${sub.channel}", it)
-                    }.getOrDefault(emptyList())
-                }
+                async { subscriptionUploads(sub) }
             }.awaitAll().flatten()
             collected += batchVideos
         }
-        collected.distinctBy { it.id }
+        orderSubscriptionFeed(collected, System.currentTimeMillis())
+            .also { logFeedTime("subscriptionsFeed", started, it.size) }
+    }
+
+    private suspend fun subscriptionUploads(sub: TubeSubscription): List<TubeVideo> = coroutineScope {
+        if (sub.channelUrl.isBlank()) {
+            return@coroutineScope subscriptionSource(sub) {
+                YouTubeSearchApi.searchVideos(sub.channel, includeShorts = true, limit = 12)
+                    .filter(sub::matches)
+                    .take(6)
+            }
+        }
+        val uploads = async {
+            subscriptionSource(sub) { YouTubeSearchApi.channelVideos(sub.channelUrl, limit = 6) }
+        }
+        val shorts = async {
+            subscriptionSource(sub) { YouTubeSearchApi.channelShorts(sub.channelUrl, limit = 6) }
+        }
+        (uploads.await() + shorts.await()).map { it.copy(channelUrl = sub.channelUrl) }
+    }
+
+    private suspend fun subscriptionSource(sub: TubeSubscription, fetch: () -> List<TubeVideo>): List<TubeVideo> =
+        try {
+            OkHttpDownloaderImpl.cancellableExtraction(fetch)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            YouTubeSearchApi.logError("suscripción ${sub.channel}", e)
+            emptyList()
+        }
+
+    private fun logFeedTime(operation: String, started: Long, items: Int) {
+        android.util.Log.d("NuvoxPerf", "$operation ms=${SystemClock.elapsedRealtime() - started} items=$items")
     }
 
     private fun kioskOrSearch(kioskId: String, fallbackQuery: String): List<TubeVideo> {
+        if (kioskId in failedKiosks) return YouTubeSearchApi.searchVideos(fallbackQuery)
         val kiosk = runCatching { YouTubeSearchApi.kioskVideos(kioskId) }
-            .onFailure { YouTubeSearchApi.logError("kiosco $kioskId", it) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                if (it is ExtractionException) failedKiosks.add(kioskId)
+                YouTubeSearchApi.logError("kiosco $kioskId", it)
+            }
             .getOrDefault(emptyList())
         return kiosk.ifEmpty { YouTubeSearchApi.searchVideos(fallbackQuery) }
     }
@@ -440,6 +642,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val items = loader()
+        currentCoroutineContext().ensureActive()
         if (items.isNotEmpty()) synchronized(cache) { cache[key] = CacheEntry(items, now) }
         return items
     }
@@ -452,6 +655,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         const val MAX_SUBSCRIPTION_CHANNELS = 30
         const val SUBSCRIPTION_BATCH_SIZE = 6
         const val CACHE_TTL_MS = 10 * 60 * 1000L
+        val failedKiosks = ConcurrentHashMap.newKeySet<String>()
 
         val DISCOVERY_POOL = listOf(
             "documental completo",

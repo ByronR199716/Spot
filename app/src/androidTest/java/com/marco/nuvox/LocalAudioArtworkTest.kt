@@ -37,33 +37,47 @@ class LocalAudioArtworkTest {
     @Test fun embeddedAlbumAndMissingArtworkReachTheLibraryAndPlayer() = runBlocking {
         val tracks = mutableListOf<Uri>()
         val folder = "Music/nuvox-artwork-${UUID.randomUUID()}"
-        val names = listOf("track-with-cover", "album-track", "track-without-cover")
+        val samples = mapOf(
+            "track-with-cover.mp3" to "audio/mpeg",
+            "album-track.mp3" to "audio/mpeg",
+            "track-with-cover.m4a" to "audio/mp4",
+            "track-with-cover.flac" to "audio/flac",
+            "track-with-cover.ogg" to "audio/ogg",
+            "track-without-cover.mp3" to "audio/mpeg"
+        )
         try {
-            for (name in names) {
+            for ((name, mimeType) in samples) {
+                val album = when (name) {
+                    "track-with-cover.mp3", "album-track.mp3" -> "album"
+                    else -> name.substringAfterLast('.').let { extension ->
+                        if (name == "track-without-cover.mp3") "sin-album" else extension
+                    }
+                }
                 val values = ContentValues().apply {
-                    put(MediaStore.Audio.Media.DISPLAY_NAME, "$name.mp3")
-                    put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
-                    put(MediaStore.Audio.Media.RELATIVE_PATH, if (name == "track-without-cover") "$folder/sin-album/" else "$folder/album/")
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, "$folder/$album/")
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
                 }
                 val track = requireNotNull(resolver.insert(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values))
                 tracks.add(track)
-                instrumentation.context.assets.open("local-artwork/$name.mp3").use { input ->
+                instrumentation.context.assets.open("local-artwork/$name").use { input ->
                     requireNotNull(resolver.openOutputStream(track)).use { input.copyTo(it) }
                 }
                 resolver.update(track, ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }, null, null)
             }
             val loader = DataSourceBitmapLoader(context)
             for ((index, track) in tracks.withIndex()) {
+                val name = samples.keys.elementAt(index)
                 val uri = localArtworkUri(context, track)
                 assertEquals(uri, songArtworkUri(context, track.toString(), ""))
                 val request = ImageRequest.Builder(context).data(uri).size(64).allowHardware(false).build()
                 val image = context.imageLoader.execute(request)
-                if (image is ErrorResult) throw AssertionError("Coil: ${names[index]}", image.throwable)
+                if (image is ErrorResult) throw AssertionError("Coil: $name", image.throwable)
                 val cover = (image as SuccessResult).drawable.toBitmap()
                 val controls = loader.loadBitmap(uri).get(8, TimeUnit.SECONDS)
                 for (bitmap in listOf(cover, controls)) {
-                    if (index < 2) assertTrue("Falta la carátula roja de ${names[index]}", hasRedCenter(bitmap))
+                    if (name != "track-without-cover.mp3") assertTrue("Falta la carátula roja de $name", hasRedCenter(bitmap))
                     else {
                         assertFalse(hasRedCenter(bitmap))
                         assertTrue(bitmap.getPixel(bitmap.width / 2, bitmap.height / 4) != bitmap.getPixel(0, 0))
@@ -71,6 +85,12 @@ class LocalAudioArtworkTest {
                 }
             }
             val versionedUri = localArtworkUri(context, tracks.first(), 42)
+            val aggregateTrack = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI.buildUpon()
+                .appendPath(tracks.first().lastPathSegment)
+                .build()
+            assertEquals(versionedUri, songArtworkUri(context, aggregateTrack.toString(), versionedUri.toString()))
+            val oldArtwork = Uri.withAppendedPath(tracks.first(), "albumart")
+            assertEquals(localArtworkUri(context, tracks.first()), songArtworkUri(context, tracks.first().toString(), oldArtwork.toString()))
             resolver.openInputStream(versionedUri).use { assertTrue(hasRedCenter(BitmapFactory.decodeStream(it))) }
         } finally {
             tracks.forEach { resolver.delete(it, null, null) }

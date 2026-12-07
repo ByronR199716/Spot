@@ -18,21 +18,24 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import com.marco.nuvox.data.UpdatePlatform
+import com.marco.nuvox.ui.StartupUpdateNotice
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -58,9 +61,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +80,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
@@ -130,6 +137,13 @@ class MainActivity : ComponentActivity() {
                     mediaController?.clearMediaItems()
                 },
               ) {
+                // Aviso de versiones de Nuvox apagado.
+                /* StartupUpdateNotice(
+                    storageContext = applicationContext,
+                    platform = UpdatePlatform.NUVOXTUBE,
+                    installedVersion = BuildConfig.VERSION_NAME,
+                    visible = !inPip
+                ) */
                 val activePlayback = playback
                 if (activePlayback != null && mediaController != null) {
                     CompositionLocalProvider(LocalTubeMediaController provides mediaController) {
@@ -274,6 +288,10 @@ fun NuvoxTubeApp(
                         isMiniPlayer = false
                         externalShort = link.shorts
                         shortsTarget = video.takeIf { link.shorts }
+                        if (!link.shorts && viewModel.state.value.mode == FeedMode.SHORTS) {
+                            selectedTab = 0
+                            viewModel.setMode(FeedMode.HOME)
+                        }
                     }
                     ExternalPlayback.UNAVAILABLE, null ->
                         linkError = "No se pudo abrir el video. Puede estar restringido o requerir conexión."
@@ -290,8 +308,9 @@ fun NuvoxTubeApp(
     }
 
     val activeVideo = playerState.video
+    val inShortsTab = feed.mode == FeedMode.SHORTS
     val recommendations by playerController.recommendations.collectAsStateWithLifecycle()
-    val showRecommendations = shortsTarget == null
+    val showRecommendations = shortsTarget == null && !inShortsTab
     LaunchedEffect(feed.items, showRecommendations, playerController) {
         playerController.updateFeedRecommendations(feed.items, enabled = showRecommendations)
     }
@@ -303,6 +322,9 @@ fun NuvoxTubeApp(
     LaunchedEffect(Unit) { viewModel.ensureLoaded() }
 
     val selectTab: (Int) -> Unit = { index ->
+        if (inShortsTab && index != 1 && activeVideo != null) {
+            isMiniPlayer = true
+        }
         selectedTab = index
         showSearch = false
         searchText = ""
@@ -314,6 +336,19 @@ fun NuvoxTubeApp(
                 else -> FeedMode.HOME
             }
         )
+    }
+
+    val searchFromShorts: (String) -> Unit = { query ->
+        shortsTarget = null
+        selectedTab = 0
+        isMiniPlayer = true
+        viewModel.search(query)
+    }
+    val openShortInPlayer: (TubeVideo) -> Unit = { video ->
+        shortsTarget = null
+        if (inShortsTab) selectTab(0)
+        if (activeVideo?.id != video.id) playerController.play(video)
+        isMiniPlayer = false
     }
 
     // En Picture-in-Picture sólo se dibuja el video: nada de barras ni feed.
@@ -336,8 +371,8 @@ fun NuvoxTubeApp(
             containerColor = Color.Black,
             topBar = {
                 // La top bar del Home la gestiona TubeHomeScreen;
-                // para las otras pestañas se mantiene la barra clásica.
-                if (feed.mode != FeedMode.HOME) {
+                // las pestañas de suscripciones y biblioteca usan la barra clásica.
+                if (feed.mode != FeedMode.HOME && !inShortsTab) {
                     TubeTopBar(
                         onSearchClick = { showSearch = !showSearch },
                         searchActive = showSearch,
@@ -354,7 +389,7 @@ fun NuvoxTubeApp(
             },
             bottomBar = {
                 Column {
-                    if (activeVideo != null && isMiniPlayer) {
+                    if (activeVideo != null && isMiniPlayer && !inShortsTab) {
                         TubeMiniPlayer(
                             video = activeVideo,
                             state = playerState,
@@ -385,14 +420,66 @@ fun NuvoxTubeApp(
                     onDownload = { downloadTarget = it },
                     modifier = Modifier.padding(innerPadding)
                 )
+            } else if (inShortsTab) {
+                BackHandler(enabled = shortsTarget == null && feed.items.isEmpty()) {
+                    selectTab(0)
+                }
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(bottom = innerPadding.calculateBottomPadding()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        shortsTarget != null -> Unit
+                        feed.isLoading && feed.items.isEmpty() -> {
+                            CircularProgressIndicator(color = Color.White)
+                        }
+                        feed.items.isEmpty() -> {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = feed.error ?: "No encontramos Shorts disponibles.",
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(onClick = viewModel::retry) { Text("Reintentar") }
+                            }
+                        }
+                        else -> TubeShortsScreen(
+                            videos = feed.items,
+                            initialIndex = 0,
+                            state = playerState,
+                            controller = playerController,
+                            likedIds = likedIds,
+                            viewModel = viewModel,
+                            onSearch = searchFromShorts,
+                            onOpenPlayer = openShortInPlayer,
+                            onDownload = { downloadTarget = it },
+                            showCloseButton = false,
+                            onClose = { selectTab(0) },
+                            onOpenChannel = { video ->
+                                isMiniPlayer = true
+                                channelTarget = video
+                            }
+                        )
+                    }
+                }
             } else {
-                // ── Resto de pestañas (Shorts, Suscripciones, Biblioteca) ─
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
                     if (feed.mode == FeedMode.LIBRARY) {
+                        val accountState by viewModel.accountState.collectAsState()
+                        TubeAccountCard(
+                            state = accountState,
+                            onLogin = viewModel::openLogin,
+                            onSync = { viewModel.syncAccount() },
+                            onLogout = viewModel::logout
+                        )
                         TubeLibraryTabs(
                             section = feed.librarySection,
                             canClearHistory = feed.librarySection == LibrarySection.HISTORY &&
@@ -412,39 +499,48 @@ fun NuvoxTubeApp(
                             }
                         )
                     }
-                    TubeFeed(
-                        state = feed,
-                        likedIds = likedIds,
-                        onLike = viewModel::toggleLike,
-                        onDownload = { downloadTarget = it },
-                        onRefresh = viewModel::refresh,
-                        onVideoClick = { video ->
-                            if (feed.mode == FeedMode.SHORTS) {
-                                isMiniPlayer = false
-                                openPlaylist = null
-                                externalShort = false
-                                shortsTarget = video
-                            } else {
-                                openPlaylist = null
-                                playerController.play(video)
-                                isMiniPlayer = false
-                            }
-                        },
-                        onChannelClick = { channelTarget = it },
-                        onDeleteDownload = viewModel::deleteDownload,
-                        onRetry = viewModel::retry
-                    )
+                    val playFeedVideo: (TubeVideo) -> Unit = { video ->
+                        openPlaylist = null
+                        playerController.play(video)
+                        isMiniPlayer = false
+                    }
+                    if (feed.mode == FeedMode.SUBSCRIPTIONS) {
+                        TubeSubscriptionsFeed(
+                            state = feed,
+                            subscriptions = subscriptions,
+                            likedIds = likedIds,
+                            onLike = viewModel::toggleLike,
+                            onDownload = { downloadTarget = it },
+                            onRefresh = viewModel::refresh,
+                            onVideoClick = playFeedVideo,
+                            onOpenChannel = { channelTarget = it },
+                            onUnsubscribe = viewModel::unsubscribe,
+                            onDeleteDownload = viewModel::deleteDownload
+                        )
+                    } else {
+                        TubeFeed(
+                            state = feed,
+                            likedIds = likedIds,
+                            onLike = viewModel::toggleLike,
+                            onDownload = { downloadTarget = it },
+                            onRefresh = viewModel::refresh,
+                            onVideoClick = playFeedVideo,
+                            onChannelClick = { channelTarget = it },
+                            onDeleteDownload = viewModel::deleteDownload,
+                            onRetry = viewModel::retry
+                        )
+                    }
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = activeVideo != null && !isMiniPlayer && shortsTarget == null && !showPlaylist,
+            visible = activeVideo != null && !isMiniPlayer && shortsTarget == null && !showPlaylist && !inShortsTab,
             enter = slideInVertically(initialOffsetY = { it }),
-            exit = slideOutVertically(targetOffsetY = { it })
+            exit = if (inShortsTab) ExitTransition.None else slideOutVertically(targetOffsetY = { it })
         ) {
             activeVideo?.let { current ->
-                BackHandler(enabled = shortsTarget == null && !showPlaylist) {
+                BackHandler(enabled = shortsTarget == null && !showPlaylist && !inShortsTab) {
                     isMiniPlayer = true
                 }
                 val isSubscribed = subscriptions.any { sub ->
@@ -465,7 +561,7 @@ fun NuvoxTubeApp(
                     related = recommendations,
                     state = playerState,
                     controller = playerController,
-                    attachVideo = !isMiniPlayer,
+                    attachVideo = !isMiniPlayer && !inShortsTab,
                     isSubscribed = isSubscribed,
                     isLiked = current.id in likedIds,
                     isDownloaded = downloadName in downloadedVariants,
@@ -529,6 +625,7 @@ fun NuvoxTubeApp(
                             channelTarget = null
                             showPlaylist = false
                             openPlaylist = null
+                            if (inShortsTab) selectTab(0)
                             playerController.play(video)
                             isMiniPlayer = false
                         }
@@ -542,25 +639,41 @@ fun NuvoxTubeApp(
             exit = slideOutVertically(targetOffsetY = { it })
         ) {
             shortsTarget?.let { opening ->
-                val videos = if (externalShort) listOf(opening) else feed.items
-                key(opening.id, externalShort) { TubeShortsScreen(
-                    videos = videos,
-                    initialIndex = videos.indexOfFirst { it.id == opening.id }
-                        .coerceAtLeast(0),
-                    state = playerState,
-                    controller = playerController,
-                    likedIds = likedIds,
-                    onToggleLike = viewModel::toggleLike,
-                    onClose = {
-                        shortsTarget = null
-                        isMiniPlayer = true
-                    },
-                    onOpenChannel = { video ->
-                        shortsTarget = null
-                        isMiniPlayer = true
-                        channelTarget = video
+                val initialVideos = remember(opening.id, externalShort) {
+                    if (externalShort || feed.items.none { it.id == opening.id }) listOf(opening)
+                    else feed.items
+                }
+                var extraShorts by remember(opening.id, externalShort) { mutableStateOf(emptyList<TubeVideo>()) }
+                LaunchedEffect(opening.id, externalShort) {
+                    if (externalShort) {
+                        extraShorts = loadExternalLink { viewModel.browseShorts() }.orEmpty()
                     }
-                ) }
+                }
+                val videos = remember(initialVideos, extraShorts) {
+                    (initialVideos + extraShorts).distinctBy { it.id }
+                }
+                key(opening.id, externalShort) {
+                    TubeShortsScreen(
+                        videos = videos,
+                        initialIndex = videos.indexOfFirst { it.id == opening.id }.coerceAtLeast(0),
+                        state = playerState,
+                        controller = playerController,
+                        likedIds = likedIds,
+                        viewModel = viewModel,
+                        onSearch = searchFromShorts,
+                        onOpenPlayer = openShortInPlayer,
+                        onDownload = { downloadTarget = it },
+                        onClose = {
+                            shortsTarget = null
+                            isMiniPlayer = true
+                        },
+                        onOpenChannel = { video ->
+                            shortsTarget = null
+                            isMiniPlayer = true
+                            channelTarget = video
+                        }
+                    )
+                }
             }
         }
 
@@ -610,6 +723,7 @@ fun NuvoxTubeApp(
         )
     }
     if (showSettings) {
+        val accountState by viewModel.accountState.collectAsState()
         BackHandler { showSettings = false }
         TubeSettingsScreen(
             playerState = playerState,
@@ -623,7 +737,21 @@ fun NuvoxTubeApp(
                 viewModel.showLibrarySection(LibrarySection.DOWNLOADS)
             },
             onClearHistory = viewModel::clearHistory,
+            accountState = accountState,
+            onLoginClick = {
+                showSettings = false
+                viewModel.openLogin()
+            },
+            onSyncAccount = { viewModel.syncAccount() },
+            onLogout = viewModel::logout,
             onClose = { showSettings = false }
+        )
+    }
+    val showLogin by viewModel.showLogin.collectAsState()
+    if (showLogin) {
+        TubeLoginScreen(
+            onLoginSuccess = viewModel::onLoginCompleted,
+            onClose = viewModel::closeLogin
         )
     }
 }
@@ -697,6 +825,8 @@ private fun TubeLinkedPlaylistScreen(
     }
 }
 
+private enum class ShortsSheet { COMMENTS, OPTIONS, DESCRIPTION, SEARCH }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TubeShortsScreen(
@@ -705,11 +835,18 @@ private fun TubeShortsScreen(
     state: PlayerUiState,
     controller: TubePlayerController,
     likedIds: Set<String>,
-    onToggleLike: (TubeVideo) -> Unit,
+    viewModel: TubeViewModel,
+    onSearch: (String) -> Unit,
+    onOpenPlayer: (TubeVideo) -> Unit,
+    onDownload: (TubeVideo) -> Unit,
+    showCloseButton: Boolean = true,
     onClose: () -> Unit,
     onOpenChannel: (TubeVideo) -> Unit
 ) {
     if (videos.isEmpty()) return
+    val context = LocalContext.current
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val savedIds by viewModel.watchLaterIds.collectAsStateWithLifecycle()
 
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, videos.lastIndex),
@@ -718,11 +855,17 @@ private fun TubeShortsScreen(
 
     BackHandler(onBack = onClose)
 
-    // Al cambiar de página se prepara el video de esa página en el mismo
-    // ExoPlayer; sólo la página visible dibuja la superficie de video.
-    LaunchedEffect(pagerState.currentPage) {
-        val video = videos.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
-        if (controller.state.value.video?.id != video.id) controller.play(video)
+    val selectedVideo = videos.getOrNull(pagerState.currentPage)
+    var sheet by remember(selectedVideo?.id) { mutableStateOf<ShortsSheet?>(null) }
+    LaunchedEffect(selectedVideo?.id, controller) {
+        selectedVideo?.let(controller::playShort)
+    }
+    val nextVideo = videos.getOrNull(pagerState.settledPage + 1)
+    LaunchedEffect(nextVideo?.id, state.qualityHeight, state.audioOnly, controller) {
+        if (nextVideo == null) controller.cancelPrefetch() else controller.prefetch(nextVideo)
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.cancelPrefetch() }
     }
 
     VerticalPager(
@@ -730,12 +873,26 @@ private fun TubeShortsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black),
-        beyondViewportPageCount = 1
+        key = { index -> videos[index].id },
+        flingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            snapPositionalThreshold = 0.25f
+        )
     ) { page ->
         val video = videos[page]
-        val isActive = state.video?.id == video.id
+        val isActive = page == pagerState.currentPage && state.video?.id == video.id
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    enabled = isActive && !state.isBuffering,
+                    onClickLabel = if (state.isPlaying) "Pausar" else "Reproducir",
+                    onClick = controller::togglePlayPause
+                )
+        ) {
             if (video.thumbnail.isNotBlank()) {
                 AsyncImage(
                     model = video.thumbnail,
@@ -748,7 +905,9 @@ private fun TubeShortsScreen(
             if (isActive && !state.audioOnly) {
                 TubePlayerSurface(
                     attach = true,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    acceptsTouch = false,
+                    zoomToFill = true
                 )
             }
 
@@ -757,24 +916,12 @@ private fun TubeShortsScreen(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.45f),
-                            0.25f to Color.Transparent,
-                            0.65f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.80f)
+                            0f to Color.Black.copy(alpha = 0.76f),
+                            0.28f to Color.Transparent,
+                            0.59f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = 0.88f)
                         )
                     )
-            )
-
-            // Tocar el video lo pausa o reanuda, como en YouTube Shorts.
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        if (isActive) controller.togglePlayPause()
-                    }
             )
 
             if (isActive && state.isBuffering) {
@@ -819,112 +966,84 @@ private fun TubeShortsScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar", tint = Color.White)
-                }
-                Text(
-                    text = "Shorts",
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
+            ShortsHeader(
+                muted = state.isMuted,
+                showCloseButton = showCloseButton,
+                onClose = onClose,
+                onMute = controller::toggleMute,
+                onSearch = { sheet = ShortsSheet.SEARCH },
+                onOptions = { sheet = ShortsSheet.OPTIONS }
+            )
 
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 16.dp, end = 76.dp, bottom = 28.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onOpenChannel(video) }
-                        .padding(vertical = 4.dp, horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (video.channelAvatar.isNotBlank()) {
-                        AsyncImage(
-                            model = video.channelAvatar,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(ChipBg)
-                        )
+            val bottomInset = if (showCloseButton) Modifier.navigationBarsPadding() else Modifier
+            ShortsInfo(
+                video = video,
+                subscribed = subscriptions.any { subscription ->
+                    if (subscription.channelUrl.isNotBlank() && video.channelUrl.isNotBlank()) {
+                        subscription.channelUrl == video.channelUrl
                     } else {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(ChipBg),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = video.channel.take(1).uppercase(),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
+                        subscription.channel.trim().equals(video.channel.trim(), ignoreCase = true)
+                    }
+                },
+                onSubscribe = { viewModel.toggleSubscription(video) },
+                onChannel = { onOpenChannel(video) },
+                onTitle = { sheet = ShortsSheet.DESCRIPTION },
+                modifier = Modifier.align(Alignment.BottomStart).then(bottomInset)
+                    .padding(start = 14.dp, end = 92.dp, bottom = 18.dp)
+            )
+            ShortsActions(
+                video = video,
+                liked = video.id in likedIds,
+                saved = video.id in savedIds,
+                onLike = { viewModel.toggleLike(video) },
+                onComments = { sheet = ShortsSheet.COMMENTS },
+                onSave = { viewModel.toggleWatchLater(video) },
+                onShare = { context.shareVideo(video.shortUrl, video.title) },
+                onChannel = { onOpenChannel(video) },
+                modifier = Modifier.align(Alignment.BottomEnd).then(bottomInset)
+                    .padding(end = 10.dp, bottom = 14.dp)
+            )
+
+            val duration = state.durationMs
+            val progress = if (isActive && duration > 0) {
+                (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+            } else 0f
+            Box(
+                Modifier.align(Alignment.BottomCenter).then(bottomInset)
+                    .fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.25f))
+                    .semantics { progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f) }
+            ) {
+                Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(TubeRed))
+            }
+        }
+    }
+
+    val dismiss = { sheet = null }
+    selectedVideo?.let { video ->
+        when (sheet) {
+            ShortsSheet.COMMENTS -> TubeCommentsSection(video.id, onDismiss = dismiss)
+            ShortsSheet.OPTIONS -> ShortsOptions(
+                video, state, controller,
+                onOpen = { onOpenPlayer(video) },
+                onDownload = { onDownload(video) },
+                onDismiss = dismiss
+            )
+            ShortsSheet.DESCRIPTION -> TubeSheet("Descripción", dismiss) {
+                Text(video.title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), fontWeight = FontWeight.Bold)
+                TubeVideoDescription(video.id, video.description, inSheet = true)
+            }
+            ShortsSheet.SEARCH -> TubeSheet("Buscar", dismiss) {
+                var query by remember { mutableStateOf("") }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    TubeSearchRow(query, { query = it }) {
+                        if (query.isNotBlank()) {
+                            dismiss()
+                            onSearch(query.trim())
                         }
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = video.channel,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = video.title,
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
-
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                IconButton(onClick = { onToggleLike(video) }) {
-                    Icon(
-                        imageVector = if (video.id in likedIds) {
-                            Icons.Rounded.Favorite
-                        } else {
-                            Icons.Rounded.FavoriteBorder
-                        },
-                        contentDescription = "Me gusta",
-                        tint = if (video.id in likedIds) TubeRed else Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-                Text("Me gusta", color = Color.White, fontSize = 10.sp)
-                Spacer(modifier = Modifier.height(12.dp))
-                IconButton(onClick = { onOpenChannel(video) }) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountCircle,
-                        contentDescription = "Ver canal",
-                        tint = Color.White,
-                        modifier = Modifier.size(30.dp)
-                    )
-                }
-                Text("Canal", color = Color.White, fontSize = 10.sp)
-            }
+            null -> Unit
         }
     }
 }
@@ -1373,7 +1492,7 @@ private fun cleanHtmlDescription(raw: String): String {
  * de NewPipeExtractor. Se muestra colapsada por defecto con botón expandible.
  */
 @Composable
-private fun TubeVideoDescription(videoId: String, initialDescription: String) {
+private fun TubeVideoDescription(videoId: String, initialDescription: String, inSheet: Boolean = false) {
     var rawDescription by remember(videoId) { mutableStateOf(initialDescription) }
     var loading by remember(videoId) { mutableStateOf(initialDescription.isBlank()) }
     var expanded by remember { mutableStateOf(false) }
@@ -1393,6 +1512,19 @@ private fun TubeVideoDescription(videoId: String, initialDescription: String) {
     }
 
     val cleaned = remember(rawDescription) { cleanHtmlDescription(rawDescription) }
+
+    if (inSheet) {
+        Text(
+            when {
+                loading -> "Cargando descripción…"
+                cleaned.isBlank() -> "Descripción no disponible."
+                else -> cleaned
+            },
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            color = Color.White.copy(alpha = 0.92f)
+        )
+        return
+    }
 
     if (!loading && cleaned.isBlank()) return
 
@@ -1475,7 +1607,7 @@ private fun TubeVideoDescription(videoId: String, initialDescription: String) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TubeCommentsSection(videoId: String) {
+private fun TubeCommentsSection(videoId: String, onDismiss: (() -> Unit)? = null) {
     var page by remember(videoId) { mutableStateOf<TubeCommentsPage?>(null) }
     var loading by remember(videoId) { mutableStateOf(true) }
     var expanded by remember(videoId) { mutableStateOf(false) }
@@ -1505,15 +1637,15 @@ private fun TubeCommentsSection(videoId: String) {
         comments.isEmpty() && page?.hasMore != true -> "Sin comentarios"
         else -> null
     }
-    if (message != null) {
+    if (message != null && onDismiss == null) {
         Text(message, color = MutedText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
 
-    val title = page?.totalCount?.takeIf { it >= 0 }?.let { "Comentarios ($it)" }
+    val title = if (message != null) "Comentarios" else page?.totalCount?.takeIf { it >= 0 }?.let { "Comentarios ($it)" }
         ?: if (page?.hasMore == true) "Comentarios (${comments.size}+)" else "Comentarios (${comments.size})"
     val preview = comments.firstOrNull { it.pinned } ?: comments.firstOrNull()
-    Column(
+    if (onDismiss == null) Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
@@ -1528,8 +1660,9 @@ private fun TubeCommentsSection(videoId: String) {
         }
     }
 
-    if (expanded) {
-        ModalBottomSheet(onDismissRequest = { expanded = false }, containerColor = CardSurface) {
+    if (expanded || onDismiss != null) {
+        val close = onDismiss ?: { expanded = false }
+        ModalBottomSheet(onDismissRequest = close, containerColor = CardSurface) {
             Column(Modifier.fillMaxWidth().fillMaxHeight(0.8f).padding(horizontal = 16.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1537,7 +1670,7 @@ private fun TubeCommentsSection(videoId: String) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(title, color = Color.White, fontWeight = FontWeight.Bold)
-                    IconButton(onClick = { expanded = false }) {
+                    IconButton(onClick = close) {
                         Icon(Icons.Rounded.Close, contentDescription = "Cerrar comentarios")
                     }
                 }
@@ -1546,6 +1679,7 @@ private fun TubeCommentsSection(videoId: String) {
                     contentPadding = PaddingValues(vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    if (message != null) item { Text(message, color = MutedText) }
                     items(comments) { comment -> TubeCommentRow(comment) }
                     if (page?.hasMore == true) item {
                         if (moreError) Text("No se pudieron cargar más comentarios.", color = MutedText)
@@ -1963,12 +2097,18 @@ internal fun AudioOnlyArtwork(video: TubeVideo, modifier: Modifier = Modifier) {
 @Composable
 internal fun TubePlayerSurface(
     attach: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    acceptsTouch: Boolean = true,
+    zoomToFill: Boolean = false
 ) {
     val controller = LocalTubeMediaController.current
     AndroidView(
         factory = { context ->
-            PlayerView(context).apply {
+            object : PlayerView(context) {
+                // En Shorts, el paginador y los controles Compose poseen el gesto.
+                override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean =
+                    acceptsTouch && super.dispatchTouchEvent(event)
+            }.apply {
                 useController = false
                 keepScreenOn = true
                 setShutterBackgroundColor(android.graphics.Color.BLACK)
@@ -1980,6 +2120,8 @@ internal fun TubePlayerSurface(
         },
         modifier = modifier,
         update = { view ->
+            view.resizeMode = if (zoomToFill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else AspectRatioFrameLayout.RESIZE_MODE_FIT
             val target = if (attach) controller else null
             if (view.player !== target) view.player = target
             view.keepScreenOn = attach

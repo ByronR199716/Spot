@@ -32,7 +32,9 @@ data class TubeVideo(
     val description: String = "",
     /** Ruta del archivo local en el almacenamiento si está descargado. */
     val localPath: String? = null,
-    val downloadedAudioOnly: Boolean? = null
+    val downloadedAudioOnly: Boolean? = null,
+    val publishedAtMs: Long? = null,
+    val isShortForm: Boolean = false
 ) {
     /** Indica si el video ya está disponible sin conexión. */
     val isDownloaded: Boolean

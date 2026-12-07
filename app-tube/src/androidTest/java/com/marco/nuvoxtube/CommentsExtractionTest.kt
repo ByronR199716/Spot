@@ -2,6 +2,7 @@ package com.marco.nuvoxtube
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.marco.nuvox.data.OkHttpDownloaderImpl
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,7 +61,7 @@ class CommentsExtractionTest {
     }
 
     @Test
-    fun shortsAreRealShortFormVideos() {
+    fun shortsAreRealShortFormVideos() = runBlocking {
         if (NewPipe.getDownloader() == null) {
             NewPipe.init(
                 OkHttpDownloaderImpl(OkHttpClient()),

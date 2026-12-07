@@ -23,6 +23,35 @@ class LibraryBackupTest {
     private val legacyPlaylist = Playlist("legacy-list", "Lista", listOf(legacyFavorite), 15)
     private val podcast = FollowedPodcast("legacy-podcast", "Programa", "", "", 15)
 
+    @Test fun localEditsPreserveImportedPlaylistsAndUseIdsForIdenticalNames() = runBlocking {
+        val folder = files.root
+        val name = java.util.UUID.randomUUID().toString()
+        val importedSong = FavoriteSong("imported-track", "Tema importado", "Artista", "", 10)
+        PlaylistsStore.saveNewPlaylist(folder, name, listOf(importedSong, importedSong))
+        val imported = PlaylistsStore.getPlaylists(folder).first().first()
+        PlaylistsStore.createPlaylist(folder, "  $name  ")
+        val created = PlaylistsStore.getPlaylists(folder).first().first()
+        try {
+            assertEquals(name, created.name)
+            assertTrue(created.songs.isEmpty())
+            assertEquals(1, PlaylistsStore.addSongsToPlaylist(folder, created.id, listOf(legacyFavorite, legacyFavorite)))
+            assertEquals(0, PlaylistsStore.addSongsToPlaylist(folder, created.id, listOf(legacyFavorite)))
+            PlaylistsStore.renamePlaylist(folder, created.id, "  Renombrada  ")
+            val renamed = PlaylistsStore.getPlaylists(folder).first().first()
+            assertEquals(created.copy(name = "Renombrada", songs = listOf(legacyFavorite)), renamed)
+            assertTrue(runCatching { PlaylistsStore.renamePlaylist(folder, created.id, "   ") }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(runCatching { PlaylistsStore.createPlaylist(folder, "   ") }.exceptionOrNull() is IllegalArgumentException)
+            PlaylistsStore.removeSongFromPlaylist(folder, created.id, legacyFavorite.videoId)
+            assertTrue(PlaylistsStore.getPlaylists(folder).first().first().songs.isEmpty())
+            PlaylistsStore.deletePlaylist(folder, created.id)
+            assertEquals(imported, PlaylistsStore.getPlaylists(folder).first().first())
+            assertEquals(listOf(importedSong, importedSong), imported.songs)
+        } finally {
+            PlaylistsStore.deletePlaylist(folder, created.id)
+            PlaylistsStore.deletePlaylist(folder, imported.id)
+        }
+    }
+
     private fun androidBackup(favorites: String = Json.encodeToString(listOf(legacyFavorite))): String =
         JsonObject(mapOf(
             "app" to JsonPrimitive("Nuvox"),

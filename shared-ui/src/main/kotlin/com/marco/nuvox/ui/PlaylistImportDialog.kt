@@ -1,5 +1,7 @@
 package com.marco.nuvox.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.marco.nuvox.data.PlaylistsStore
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.SpotifyPlaylistImporter
@@ -38,6 +41,8 @@ fun PlaylistImportDialog(
     context: Any,
     initialLink: String,
     startImmediately: Boolean = false,
+    dialogModifier: Modifier = Modifier,
+    dialogProperties: DialogProperties = DialogProperties(),
     onDismiss: () -> Unit
 ) {
     var link by remember(initialLink) { mutableStateOf(initialLink) }
@@ -63,12 +68,12 @@ fun PlaylistImportDialog(
                     title = youtube.title,
                     songs = youtube.songs,
                     pageNotice = if (youtube.paginationIncomplete) {
-                        "La playlist se cargó parcialmente. Se guardarán las canciones que aparecen acá."
+                        "La playlist se cargó parcialmente. Se guardarán las canciones que aparecen aquí."
                     } else null
                 )
             } else {
                 check(SpotifyPlaylistImporter.extractPlaylistId(link) != null || SpotifyPlaylistImporter.isShortLink(link)) {
-                    "Ingresá un enlace válido a una playlist de Spotify, YouTube o YouTube Music."
+                    "Ingresa un enlace válido a una playlist de Spotify, YouTube o YouTube Music."
                 }
                 val spotify = SpotifyPlaylistImporter.importPlaylist(link) { completed, total, song ->
                     progress = if (total > 0) completed.toFloat() / total else null
@@ -91,7 +96,7 @@ fun PlaylistImportDialog(
         } catch (e: Exception) {
             if (browseId != null) {
                 PlatformLog.w("NuvoxPlaylistImport", "Falló la importación de la playlist de YouTube", e)
-                error = "No se pudo importar la playlist. Verificá que sea pública, que tenga videos disponibles y volvé a intentar."
+                error = "No se pudo importar la playlist. Verifica que sea pública, que tenga videos disponibles y vuelve a intentar."
             } else {
                 error = e.message ?: "No se pudo importar la playlist."
             }
@@ -111,7 +116,7 @@ fun PlaylistImportDialog(
             throw e
         } catch (e: Exception) {
             PlatformLog.w("NuvoxPlaylistImport", "Falló el guardado de la playlist importada", e)
-            error = "No se pudo guardar la playlist. Volvé a intentar."
+            error = "No se pudo guardar la playlist. Vuelve a intentar."
         } finally {
             saving = false
         }
@@ -119,9 +124,14 @@ fun PlaylistImportDialog(
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
+        modifier = dialogModifier,
+        properties = dialogProperties,
         title = { Text("Importar playlist") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 val playlist = result
                 if (playlist == null) {
                     OutlinedTextField(

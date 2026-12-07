@@ -10,10 +10,10 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -77,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -162,7 +164,8 @@ fun PlayerScreen(
     onArtistClick: (String) -> Unit = {},
     onAlbumClick: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onPlaylistClick: (String, String?, String?, String?) -> Unit = { _, _, _, _ -> },
-    onSleepTimerClick: () -> Unit = {}
+    onSleepTimerClick: () -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val sourcePlaylist by PlaybackQueue.sourcePlaylistFlow.collectAsState()
     val context = LocalContext.current
@@ -170,12 +173,21 @@ fun PlayerScreen(
     val accentColor = Color(AppSettings.accentColorHex)
     val baseBgColor = if (AppSettings.pureBlackAmoled) Color.Black else Color(0xFF121212)
     val artworkCornerShape = RoundedCornerShape(AppSettings.artworkCornerRadiusDp.dp)
+    // La capa de fondo recibe los toques fuera de los controles sin competir con sus gestos.
+    val backgroundInput = Modifier.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent().changes.forEach { it.consume() }
+            }
+        }
+    }
 
     if (controller == null) {
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxSize()
-                .background(baseBgColor),
+                .background(baseBgColor)
+                .then(backgroundInput),
             contentAlignment = Alignment.Center
         ) {
             Text("Cargando reproductor...", color = Color.White)
@@ -249,6 +261,7 @@ fun PlayerScreen(
     }
     val isDownloading = currentVideoId != null && downloadingIds.contains(currentVideoId)
 
+    var songForPlaylist by remember { mutableStateOf<SearchResult?>(null) }
     var showOverflowSheet by remember { mutableStateOf(false) }
     val overflowSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -410,19 +423,31 @@ fun PlayerScreen(
 
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
-    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
     val dismissThresholdPx = screenHeightPx * 0.25f
-    val dragOffsetY = remember { Animatable(0f) }
+    val dismissPlayer by rememberUpdatedState(onBackClick)
+    var dragOffsetY by remember(screenHeightPx) { mutableFloatStateOf(0f) }
+    var dragResetJob by remember { mutableStateOf<Job?>(null) }
+
+    fun resetPlayerDrag() {
+        dragResetJob?.cancel()
+        dragResetJob = coroutineScope.launch {
+            animate(dragOffsetY, 0f, animationSpec = spring()) { value, _ ->
+                dragOffsetY = value
+            }
+        }
+    }
 
     val artworkSwipeThresholdPx = with(density) { 80.dp.toPx() }
     var artworkDragAccum by remember { mutableFloatStateOf(0f) }
 
-    val sheetProgress = remember { Animatable(0f) }
+    var sheetProgress by remember { mutableFloatStateOf(0f) }
+    var sheetAnimationJob by remember { mutableStateOf<Job?>(null) }
     val sheetMaxHeightPx = screenHeightPx * 0.92f
     val sheetMaxHeightDp = with(density) { sheetMaxHeightPx.toDp() }
 
     val lyricsVisible by remember {
-        derivedStateOf { selectedTab == PlayerSheetTab.LYRICS && sheetProgress.value > 0.02f }
+        derivedStateOf { selectedTab == PlayerSheetTab.LYRICS && sheetProgress > 0.02f }
     }
     // Plegar la hoja la desplaza fuera de pantalla sin quitarla de la composición.
     if (lyricsVisible && AppSettings.keepScreenOnLyrics) {
@@ -500,18 +525,40 @@ fun PlayerScreen(
     val lyricsForCurrentSong = if (lyricsLoadedFor == lyricsTrack) lyricsResult else null
 
     fun snapSheet(target: Float) {
-        coroutineScope.launch {
-            sheetProgress.animateTo(
+        sheetAnimationJob?.cancel()
+        sheetAnimationJob = coroutineScope.launch {
+            animate(
+                initialValue = sheetProgress,
                 targetValue = target,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioLowBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
-            )
+            ) { value, _ ->
+                sheetProgress = value.coerceIn(0f, 1f)
+            }
         }
     }
 
-    BackHandler(enabled = sheetProgress.value > 0.01f) {
+    val sheetDragModifier = Modifier.pointerInput(sheetMaxHeightPx) {
+        detectVerticalDragGestures(
+            onDragStart = { sheetAnimationJob?.cancel() },
+            onDragEnd = { snapSheet(if (sheetProgress > 0.3f) 1f else 0f) },
+            onDragCancel = { snapSheet(if (sheetProgress > 0.3f) 1f else 0f) }
+        ) { change, dragAmount ->
+            change.consume()
+            sheetProgress = (sheetProgress - dragAmount / sheetMaxHeightPx).coerceIn(0f, 1f)
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        dragResetJob?.cancel()
+        dragOffsetY = 0f
+        sheetAnimationJob?.cancel()
+        sheetProgress = if (sheetProgress > 0.3f) 1f else 0f
+    }
+
+    BackHandler(enabled = sheetProgress > 0.01f) {
         snapSheet(0f)
     }
 
@@ -587,7 +634,9 @@ fun PlayerScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize().background(baseBgColor)) {
+        Box(modifier = Modifier.matchParentSize().then(backgroundInput))
+
         // --- FONDO DINÁMICO: En modo Pantalla Completa Spotify usa la carátula a pantalla entera con degradados ---
         if (isFullscreenStyle && !artworkUrl.isNullOrBlank()) {
             AsyncImage(
@@ -622,38 +671,25 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationY = dragOffsetY.value
-                    alpha = 1f - (dragOffsetY.value / screenHeightPx).coerceIn(0f, 1f) * 0.6f
+                    translationY = dragOffsetY
                 }
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 18.dp)
-                .pointerInput(Unit) {
+                .pointerInput(screenHeightPx) {
                     detectVerticalDragGestures(
+                        onDragStart = { dragResetJob?.cancel() },
                         onDragEnd = {
-                            if (dragOffsetY.value > dismissThresholdPx) {
-                                onBackClick()
+                            if (dragOffsetY > dismissThresholdPx) {
+                                dismissPlayer()
                             } else {
-                                coroutineScope.launch {
-                                    dragOffsetY.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
-                                }
+                                resetPlayerDrag()
                             }
                         },
-                        onDragCancel = {
-                            coroutineScope.launch {
-                                dragOffsetY.animateTo(0f, animationSpec = spring())
-                            }
-                        }
+                        onDragCancel = { resetPlayerDrag() }
                     ) { change, dragAmount ->
                         change.consume()
-                        val newOffset = (dragOffsetY.value + dragAmount).coerceIn(0f, screenHeightPx)
-                        coroutineScope.launch { dragOffsetY.snapTo(newOffset) }
+                        dragOffsetY = (dragOffsetY + dragAmount).coerceIn(0f, screenHeightPx)
                     }
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1097,21 +1133,7 @@ fun PlayerScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                snapSheet(if (sheetProgress.value > 0.3f) 1f else 0f)
-                            },
-                            onDragCancel = {
-                                snapSheet(if (sheetProgress.value > 0.3f) 1f else 0f)
-                            }
-                        ) { change, dragAmount ->
-                            change.consume()
-                            val delta = -dragAmount / sheetMaxHeightPx
-                            val newProgress = (sheetProgress.value + delta).coerceIn(0f, 1f)
-                            coroutineScope.launch { sheetProgress.snapTo(newProgress) }
-                        }
-                    }
+                    .then(sheetDragModifier)
                     .padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
@@ -1143,27 +1165,13 @@ fun PlayerScreen(
                 .fillMaxWidth()
                 .height(sheetMaxHeightDp)
                 .graphicsLayer {
-                    translationY = sheetMaxHeightPx * (1f - sheetProgress.value)
+                    translationY = sheetMaxHeightPx * (1f - sheetProgress)
                 }
                 .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .background(Color(0xFF181818))
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            snapSheet(if (sheetProgress.value > 0.3f) 1f else 0f)
-                        },
-                        onDragCancel = {
-                            snapSheet(if (sheetProgress.value > 0.3f) 1f else 0f)
-                        }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        val delta = -dragAmount / sheetMaxHeightPx
-                        val newProgress = (sheetProgress.value + delta).coerceIn(0f, 1f)
-                        coroutineScope.launch { sheetProgress.snapTo(newProgress) }
-                    }
-                }
+                .then(sheetDragModifier)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1269,6 +1277,10 @@ fun PlayerScreen(
         }
 
         // --- MENÚ DE 3 PUNTOS DEL REPRODUCTOR ---
+        songForPlaylist?.let { song ->
+            AddToPlaylistDialog(songs = listOf(song), onDismiss = { songForPlaylist = null })
+        }
+
         if (showOverflowSheet && currentMediaItem != null) {
             ModalBottomSheet(
                 onDismissRequest = { showOverflowSheet = false },
@@ -1317,6 +1329,21 @@ fun PlayerScreen(
                         )
                         val message = if (added) "Se agregó al final de la fila" else "Ya está en la fila"
                         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    },
+                    onAddToPlaylist = {
+                        val item = currentMediaItem ?: return@SongOverflowSheetContent
+                        songForPlaylist = queueSongs.getOrNull(queueCurrentIndex)
+                            ?.takeIf { it.videoId == item.mediaId }
+                            ?: SearchResult(
+                                videoId = item.mediaId,
+                                title = item.mediaMetadata.title?.toString() ?: "Desconocido",
+                                artist = item.mediaMetadata.artist?.toString() ?: "Desconocido",
+                                thumbnail = item.mediaMetadata.artworkUri?.toString().orEmpty(),
+                                duration = 0,
+                                durationText = "",
+                                publishedTime = "",
+                                views = ""
+                            )
                     },
                     onSaveMixToPlaylist = {
                         currentMediaItem?.let { saveSongMixAsPlaylist(it) }
@@ -2076,6 +2103,7 @@ private fun SongOverflowSheetContent(
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
+    onAddToPlaylist: () -> Unit,
     onSaveMixToPlaylist: () -> Unit,
     onShare: () -> Unit,
     onStartMix: () -> Unit,
@@ -2203,6 +2231,11 @@ private fun SongOverflowSheetContent(
                 label = if (isDownloaded) "Eliminar descarga" else "Descargar",
                 enabled = !isDownloading,
                 onClick = { onToggleDownload(); onDismiss() }
+            )
+            OverflowMenuItem(
+                icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                label = "Agregar a playlist",
+                onClick = { onAddToPlaylist(); onDismiss() }
             )
             OverflowMenuItem(
                 icon = Icons.AutoMirrored.Rounded.QueueMusic,

@@ -197,12 +197,12 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-            .build()
 
         // Para la música cuando el código vence, aunque la app esté cerrada.
         ec.spotmusic.access.AccessPlaybackGuard.attach(this, exoPlayer, serviceScope)
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
 
         // Lo último que sonaba (si hay), para reanudarlo cuando llegue la playlist.
         getSharedPreferences(RESUME_PREFS, MODE_PRIVATE).let { prefs ->
