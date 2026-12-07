@@ -36,6 +36,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.marco.nuvox.data.UpdatePlatform
+import com.marco.nuvox.ui.CheckForUpdates
 import com.marco.nuvox.ui.NuvoxAboutContent
 
 @Composable
@@ -47,6 +49,10 @@ internal fun TubeSettingsScreen(
     onLinksClick: () -> Unit,
     onDownloadsClick: () -> Unit,
     onClearHistory: () -> Unit,
+    accountState: TubeAccountUiState = TubeAccountUiState(),
+    onLoginClick: () -> Unit = {},
+    onSyncAccount: () -> Unit = {},
+    onLogout: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -56,6 +62,8 @@ internal fun TubeSettingsScreen(
     var pauseHistory by remember { mutableStateOf(settings.pauseHistory) }
     var sponsorBlockEnabled by remember { mutableStateOf(settings.sponsorBlockEnabled) }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var showDefaultLinks by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
 
     var selector by remember { mutableStateOf<String?>(null) }
     val dismiss = { selector = null }
@@ -68,8 +76,27 @@ internal fun TubeSettingsScreen(
                 Text("Ajustes", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                Section("Cuenta")
+                if (!accountState.isLoggedIn) {
+                    TubeRow(
+                        "Iniciar sesión en YouTube",
+                        Icons.Rounded.AccountCircle,
+                        "Sincronizar suscripciones, Me gusta e historial",
+                        action = onLoginClick
+                    )
+                } else {
+                    val accountTitle = accountState.profile?.name?.ifBlank { "Cuenta de YouTube" } ?: "Cuenta de YouTube"
+                    val accountSubtitle = when {
+                        accountState.isSyncing -> "Sincronizando..."
+                        !accountState.lastSyncSummary.isNullOrBlank() -> accountState.lastSyncSummary
+                        !accountState.profile?.handle.isNullOrBlank() -> accountState.profile?.handle.orEmpty()
+                        else -> "Sesión activa · Toca para sincronizar"
+                    }
+                    TubeRow(accountTitle, Icons.Rounded.AccountCircle, accountSubtitle, action = onSyncAccount)
+                    TubeRow("Cerrar sesión", Icons.Rounded.Refresh, "Desconectar cuenta de YouTube") { confirmLogout = true }
+                }
                 Section("General")
-                TubeRow("Enlaces compatibles", Icons.Rounded.Link, "Abrir videos con Nuvox Tube", action = onLinksClick)
+                TubeRow("Enlaces compatibles", Icons.Rounded.Link, "Abrir enlaces de YouTube en Nuvox Tube") { showDefaultLinks = true }
                 TubeRow("Permisos y almacenamiento", Icons.Rounded.Security, "Ajustes de Android") {
                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
                 }
@@ -103,6 +130,12 @@ internal fun TubeSettingsScreen(
                     BuildConfig.VERSION_NAME,
                     Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp)
                 )
+                CheckForUpdates(
+                    context,
+                    UpdatePlatform.NUVOXTUBE,
+                    BuildConfig.VERSION_NAME,
+                    Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp)
+                )
             }
         }
     }
@@ -119,6 +152,12 @@ internal fun TubeSettingsScreen(
     }
     if (confirmClearHistory) {
         ConfirmClearHistory(onClearHistory) { confirmClearHistory = false }
+    }
+    if (showDefaultLinks) {
+        TubeDefaultLinksScreen(onClose = { showDefaultLinks = false })
+    }
+    if (confirmLogout) {
+        ConfirmTubeLogoutDialog(onConfirm = { confirmLogout = false; onLogout() }, onDismiss = { confirmLogout = false })
     }
 }
 

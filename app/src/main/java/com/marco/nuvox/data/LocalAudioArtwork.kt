@@ -8,19 +8,22 @@ import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.graphics.Bitmap
-import android.graphics.Point
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.MediaStore.Audio.Media
+import android.util.LruCache
+import android.util.Size
 import androidx.core.graphics.drawable.toBitmap
 import com.marco.nuvox.R
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+
+private const val COVER_SIZE = 512
 
 internal fun deviceAudioUri(id: String): Uri? {
     if (!id.startsWith("content://")) return null
@@ -38,22 +41,30 @@ internal fun localArtworkUri(context: Context, track: Uri, modified: Long? = nul
         .apply { if (modified != null) appendQueryParameter("v", modified.toString()) }.build()
 
 internal fun songArtworkUri(context: Context?, id: String, thumbnail: String?): Uri? {
-    if (!thumbnail.isNullOrBlank()) return Uri.parse(thumbnail)
-    val track = deviceAudioUri(id) ?: return null
-    return if (context != null) localArtworkUri(context, track) else Uri.withAppendedPath(track, "albumart")
+    val saved = thumbnail?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+    val track = deviceAudioUri(id) ?: return saved
+    if (context == null) return saved ?: Uri.withAppendedPath(track, "albumart")
+    val artwork = localArtworkUri(context, track)
+    return when {
+        saved == null || saved == track || saved == Uri.withAppendedPath(track, "albumart") -> artwork
+        saved.authority?.endsWith(".localart") == true ->
+            saved.buildUpon().authority(artwork.authority).build()
+        else -> saved
+    }
 }
 
 /** Entrega la misma imagen local a Coil, Media3 y los controles de Android. */
 class LocalAudioArtworkProvider : ContentProvider() {
     override fun onCreate() = true
-    override fun getType(uri: Uri) = "image/*"
+    override fun getType(uri: Uri) = "image/png"
 
+    private val cache = object : LruCache<Uri, ByteArray>(16 * 1024 * 1024) {
+        override fun sizeOf(key: Uri, value: ByteArray) = value.size
+    }
+    private val cacheLocks = Array(8) { Any() }
     private val defaultCover by lazy {
         val drawable = requireNotNull(requireNotNull(context).getDrawable(R.drawable.ic_local_record))
-        ByteArrayOutputStream().use { out ->
-            drawable.toBitmap(192, 192).compress(Bitmap.CompressFormat.PNG, 100, out)
-            out.toByteArray()
-        }
+        encodeCover(drawable.toBitmap(192, 192))
     }
 
     override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
@@ -61,12 +72,27 @@ class LocalAudioArtworkProvider : ContentProvider() {
         val parts = uri.pathSegments
         val id = parts.getOrNull(1)?.toLongOrNull()
         if (mode != "r" || parts.size != 2 || id == null || id < 0) throw FileNotFoundException()
-        val volume = parts[0]
-        val track = ContentUris.withAppendedId(MediaStore.Audio.Media.getContentUri(volume), id)
-        val resolver = ctx.contentResolver
-        platformCover(resolver, track, Uri.withAppendedPath(track, "albumart"))?.let { return it }
+        val track = ContentUris.withAppendedId(Media.getContentUri(parts[0]), id)
+        // openPipeHelper ejecuta la extracción y la escritura en un worker del proveedor.
+        val fd = openPipeHelper(uri, getType(uri), null, Unit) { output, _, _, _, _ ->
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(output).use { stream ->
+                    val lock = cacheLocks[(uri.hashCode() and Int.MAX_VALUE) % cacheLocks.size]
+                    val bytes = synchronized(lock) {
+                        cache.get(uri) ?: loadCover(ctx, track).also { cache.put(uri, it) }
+                    }
+                    stream.write(bytes)
+                }
+            } catch (_: IOException) {
+                // El lector puede salir de la pantalla antes de terminar de leer la imagen.
+            }
+        }
+        return AssetFileDescriptor(fd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+    }
 
-        // Algunos proveedores no generan una miniatura aunque el archivo tenga imagen incrustada.
+    private fun loadCover(ctx: Context, track: Uri): ByteArray {
+        val resolver = ctx.contentResolver
+
         val picture = readArtwork {
             val retriever = MediaMetadataRetriever()
             try {
@@ -76,42 +102,62 @@ class LocalAudioArtworkProvider : ContentProvider() {
                 retriever.release()
             }
         }
-        if (picture != null && picture.isNotEmpty()) return imageBytes(uri, picture)
+        val cover = picture?.let { readArtwork { decodeEmbeddedCover(it) } }
+            ?: platformCover(resolver, track, Uri.withAppendedPath(track, "albumart"))
+            ?: albumCover(resolver, track)
+        return cover?.let(::encodeCover) ?: defaultCover
+    }
 
+    private fun albumCover(resolver: ContentResolver, track: Uri): Bitmap? {
         val albumId = readArtwork {
-            resolver.query(track, arrayOf(Media.ALBUM_ID, Media.ALBUM, Media.ARTIST), null, null, null)?.use { row ->
-                if (row.moveToFirst() && listOf(row.getString(1), row.getString(2)).all {
-                        !it.isNullOrBlank() && it != "<unknown>"
-                    }) row.getLong(0) else null
+            resolver.query(track, arrayOf(Media.ALBUM_ID, Media.ALBUM), null, null, null)?.use { row ->
+                if (row.moveToFirst()) {
+                    val album = row.getString(1)
+                    row.getLong(0).takeIf { it > 0 && !album.isNullOrBlank() && album != MediaStore.UNKNOWN_STRING }
+                } else null
             }
-        }
-        if (albumId != null && albumId > 0) {
-            val album = ContentUris.withAppendedId(MediaStore.Audio.Albums.getContentUri(volume), albumId)
-            val legacy = MediaStore.Audio.Media.getContentUri(volume).buildUpon()
-                .path("/$volume/audio/albumart/$albumId").build()
-            platformCover(resolver, album, legacy)?.let { return it }
-        }
-        return imageBytes(uri, defaultCover)
+        } ?: return null
+        val volume = track.pathSegments.first()
+        val album = ContentUris.withAppendedId(MediaStore.Audio.Albums.getContentUri(volume), albumId)
+        val legacy = Media.getContentUri(volume).buildUpon()
+            .path("/$volume/audio/albumart/$albumId").build()
+        return platformCover(resolver, album, legacy)
     }
 
-    private fun platformCover(resolver: ContentResolver, item: Uri, legacy: Uri): AssetFileDescriptor? = readArtwork {
+    private fun platformCover(resolver: ContentResolver, item: Uri, legacy: Uri): Bitmap? = readArtwork {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val size = Bundle().apply { putParcelable(ContentResolver.EXTRA_SIZE, Point(768, 768)) }
-            resolver.openTypedAssetFileDescriptor(item, "image/*", size)
+            resolver.loadThumbnail(item, Size(COVER_SIZE, COVER_SIZE), null)
         } else {
-            resolver.openAssetFileDescriptor(legacy, "r")
+            resolver.openInputStream(legacy)?.use { BitmapFactory.decodeStream(it) }
         }
     }
 
-    private fun imageBytes(uri: Uri, bytes: ByteArray): AssetFileDescriptor {
-        val fd = openPipeHelper(uri, "image/*", null, bytes) { output, _, _, _, data ->
-            try {
-                ParcelFileDescriptor.AutoCloseOutputStream(output).use { it.write(data) }
-            } catch (_: IOException) {
-                // El lector puede salir de la pantalla antes de terminar de leer la imagen.
-            }
+    private fun decodeEmbeddedCover(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val longestSide = maxOf(bounds.outWidth, bounds.outHeight)
+        if (longestSide <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = Integer.highestOneBit((longestSide / COVER_SIZE).coerceAtLeast(1))
         }
-        return AssetFileDescriptor(fd, 0, bytes.size.toLong())
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    private fun encodeCover(bitmap: Bitmap): ByteArray {
+        val longestSide = maxOf(bitmap.width, bitmap.height)
+        val cover = if (longestSide > COVER_SIZE) {
+            val scale = COVER_SIZE.toFloat() / longestSide
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bitmap
+        return ByteArrayOutputStream().use { out ->
+            cover.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
     }
 
     private inline fun <T> readArtwork(read: () -> T?): T? = try {

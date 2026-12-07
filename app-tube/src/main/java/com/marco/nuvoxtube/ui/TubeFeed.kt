@@ -2,6 +2,7 @@ package com.marco.nuvoxtube
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -37,7 +38,8 @@ internal fun TubeFeed(
     onVideoClick: (TubeVideo) -> Unit,
     onChannelClick: (TubeVideo) -> Unit,
     onDeleteDownload: (TubeVideo) -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onClearFilters: (() -> Unit)? = null
 ) {
     FeedRefreshContainer(state, onRefresh) {
         when {
@@ -74,14 +76,15 @@ internal fun TubeFeed(
                     Spacer(modifier = Modifier.height(12.dp))
                     if (state.mode != FeedMode.LIBRARY) {
                         Button(
-                            onClick = onRetry,
+                            onClick = onClearFilters ?: onRetry,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.White,
                                 contentColor = Color.Black
                             ),
                             shape = RoundedCornerShape(50)
                         ) {
-                            Text("Reintentar", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(if (onClearFilters != null) "Volver a Todos" else "Reintentar",
+                                fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -94,11 +97,12 @@ internal fun TubeFeed(
                 ) {
                     val sectionTitle = when (state.mode) {
                         FeedMode.SHORTS -> "Shorts"
-                        FeedMode.SUBSCRIPTIONS -> "Suscripciones"
+                        FeedMode.SUBSCRIPTIONS -> null
                         FeedMode.LIBRARY -> when (state.librarySection) {
                             LibrarySection.HISTORY -> "Historial"
                             LibrarySection.LIKED -> "Me gusta"
                             LibrarySection.DOWNLOADS -> "Descargas"
+                            LibrarySection.WATCH_LATER -> "Ver más tarde"
                         }
                         FeedMode.HOME -> null
                     }
@@ -270,29 +274,33 @@ internal fun TubeLibraryTabs(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        listOf(
-            LibrarySection.LIKED to "Me gusta",
-            LibrarySection.HISTORY to "Historial",
-            LibrarySection.DOWNLOADS to "Descargas"
-        ).forEach { (value, label) ->
-            val isSelected = section == value
-            Box(
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) Color.White else ChipBg)
-                    .clickable { onSelect(value) }
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            ) {
-                Text(
-                    text = label,
-                    color = if (isSelected) Color.Black else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                )
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                LibrarySection.LIKED to "Me gusta",
+                LibrarySection.WATCH_LATER to "Ver más tarde",
+                LibrarySection.HISTORY to "Historial",
+                LibrarySection.DOWNLOADS to "Descargas"
+            ).forEach { (value, label) ->
+                val isSelected = section == value
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSelected) Color.White else ChipBg)
+                        .clickable { onSelect(value) }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = if (isSelected) Color.Black else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                    )
+                }
             }
         }
-        Spacer(modifier = Modifier.weight(1f))
         if (canClearHistory) {
             ClearHistoryButton(onClearHistory)
         }

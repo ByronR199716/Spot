@@ -15,7 +15,7 @@ plugins {
 }
 
 val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
-val desktopPackageVersion = "1.4.7"
+val desktopPackageVersion = "1.4.9"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11

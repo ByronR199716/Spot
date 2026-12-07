@@ -1,5 +1,7 @@
 package com.marco.nuvox.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.marco.nuvox.data.PlaylistsStore
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.SpotifyPlaylistImporter
@@ -38,6 +41,8 @@ fun PlaylistImportDialog(
     context: Any,
     initialLink: String,
     startImmediately: Boolean = false,
+    dialogModifier: Modifier = Modifier,
+    dialogProperties: DialogProperties = DialogProperties(),
     onDismiss: () -> Unit
 ) {
     var link by remember(initialLink) { mutableStateOf(initialLink) }
@@ -119,9 +124,14 @@ fun PlaylistImportDialog(
 
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
+        modifier = dialogModifier,
+        properties = dialogProperties,
         title = { Text("Importar playlist") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 val playlist = result
                 if (playlist == null) {
                     OutlinedTextField(

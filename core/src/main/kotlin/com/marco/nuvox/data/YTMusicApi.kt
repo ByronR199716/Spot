@@ -528,6 +528,28 @@ object YTMusicApi {
         }
     }
 
+    class AccountProfile(val name: String, val photoUrl: String?)
+
+    /** Comprueba una sesión candidata sin modificar la sesión activa ni su persistencia. */
+    suspend fun verifyAccountSession(cookie: String): AccountProfile? = withContext(Dispatchers.IO) {
+        if (extractSapisid(cookie) == null) return@withContext null
+        val payload = """{"context": ${buildContext(visitorDataOverride = null)}}"""
+        val response = postJson(ACCOUNT_MENU_URL, payload, cookie = cookie, verifyingAccount = true)
+            ?: return@withContext null
+        val header = findFirstObjectByKey(JSONObject(response), "activeAccountHeaderRenderer")
+            ?: return@withContext null
+        val nameText = header.optJSONObject("accountName") ?: return@withContext null
+        val name = nameText.optString("simpleText").ifBlank {
+            val runs = nameText.optJSONArray("runs")
+            (0 until (runs?.length() ?: 0)).joinToString("") { runs?.optJSONObject(it)?.optString("text").orEmpty() }
+        }.trim()
+        if (name.isEmpty()) return@withContext null
+        val thumbnails = header.optJSONObject("accountPhoto")?.optJSONArray("thumbnails")
+        val photo = thumbnails?.optJSONObject(thumbnails.length() - 1)?.optString("url")
+            ?.takeIf { it.isNotBlank() }?.let(::normalizeProfilePhotoUrl)
+        AccountProfile(name, photo)
+    }
+
     private fun normalizeProfilePhotoUrl(raw: String): String {
         var clean = raw
             .replace("\\u003d", "=")
@@ -556,9 +578,12 @@ object YTMusicApi {
         url: String,
         jsonPayload: String,
         tag: String = "NuvoxApi",
-        visitorDataHeader: String? = currentVisitorData
+        visitorDataHeader: String? = currentVisitorData,
+        cookie: String? = sessionCookie,
+        verifyingAccount: Boolean = false
     ): String? {
         val connection = URI.create(url).toURL().openConnection() as HttpURLConnection
+        if (verifyingAccount) connection.instanceFollowRedirects = false
         connection.requestMethod = "POST"
         connection.connectTimeout = CONNECT_TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
@@ -574,7 +599,7 @@ object YTMusicApi {
             connection.setRequestProperty("X-Goog-Visitor-Id", visitorDataHeader)
         }
 
-        sessionCookie?.let { cookie ->
+        cookie?.let { cookie ->
             connection.setRequestProperty("Cookie", cookie)
             connection.setRequestProperty("X-Goog-AuthUser", "0")
             buildAuthHeader(cookie)?.let { auth ->
@@ -587,6 +612,9 @@ object YTMusicApi {
 
         return if (connection.responseCode == 200) {
             connection.inputStream.bufferedReader().use { it.readText() }
+        } else if (verifyingAccount) {
+            connection.errorStream?.close()
+            null
         } else {
             val errorBody = try {
                 connection.errorStream?.bufferedReader()?.use { it.readText() }
@@ -1402,7 +1430,9 @@ object YTMusicApi {
         val entry = audioUrlCache.getOrPut(AudioCacheKey(videoId, quality, attempt, catalogCountry), isValid = {
             it.expiresAtEpochSec - 60 > System.currentTimeMillis() / 1000
         }) {
-            extractAudioUrlFromNewPipe(videoId, attempt, quality)?.takeIf { it.isNotBlank() }?.let { url ->
+            OkHttpDownloaderImpl.cancellableExtraction {
+                extractAudioUrlFromNewPipe(videoId, attempt, quality)
+            }?.takeIf { it.isNotBlank() }?.let { url ->
                 val expireEpoch = extractExpireEpoch(url) ?: (System.currentTimeMillis() / 1000 + 1800)
                 CachedAudioUrl(url, expireEpoch)
             }
@@ -1704,7 +1734,7 @@ object YTMusicApi {
     }
 
     suspend fun getVideoSources(videoId: String, maxHeight: Int = 720): VideoPlaybackSources? =
-        withContext(Dispatchers.IO) { extractVideoSourcesFromNewPipe(videoId, maxHeight) }
+        OkHttpDownloaderImpl.cancellableExtraction { extractVideoSourcesFromNewPipe(videoId, maxHeight) }
 
     private fun extractVideoSourcesFromNewPipe(
         videoId: String,

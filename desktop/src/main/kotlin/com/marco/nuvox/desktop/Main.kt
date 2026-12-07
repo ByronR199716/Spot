@@ -107,7 +107,9 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import com.marco.nuvox.data.SpotifyPlaylistImporter
+import com.marco.nuvox.data.UpdatePlatform
 import com.marco.nuvox.ui.PlaylistImportDialog
+import com.marco.nuvox.ui.StartupUpdateNotice
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -210,7 +212,12 @@ import com.marco.nuvox.data.toFavoriteSong
 import com.marco.nuvox.data.toSearchResult
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.SongAlbumInfo
+import java.awt.Desktop
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
+import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
+import javax.swing.filechooser.FileNameExtensionFilter
 import java.awt.datatransfer.StringSelection
 import com.marco.nuvox.player.LyricLine
 import com.marco.nuvox.player.LyricsRepository
@@ -234,6 +241,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -838,28 +846,12 @@ private val LocalPodcasts = compositionLocalOf<PodcastsController?> { null }
 
 // ───────────────────────────── Helper de Playlists (renombrar / reordenar / guardar cola) ─────────────────────────────
 
-private suspend fun rewritePlaylistsOrder(transform: (List<Playlist>) -> List<Playlist>) {
-    val current = try {
-        PlaylistsStore.getPlaylists(dataDir).first()
-    } catch (e: Exception) {
-        return
-    }
-    val updated = transform(current)
-    if (updated == current) return
-    for (pl in current) {
-        PlaylistsStore.deletePlaylist(dataDir, pl.id)
-    }
-    PlaylistsStore.restorePlaylists(dataDir, updated)
-}
-
 private fun renamePlaylistInStore(playlistId: String, newName: String) {
     val clean = newName.trim()
     if (clean.isEmpty()) return
     appScope.launch {
         try {
-            rewritePlaylistsOrder { list ->
-                list.map { if (it.id == playlistId) it.copy(name = clean) else it }
-            }
+            PlaylistsStore.renamePlaylist(dataDir, playlistId, clean)
         } catch (e: Exception) {
         }
     }
@@ -868,15 +860,7 @@ private fun renamePlaylistInStore(playlistId: String, newName: String) {
 private fun movePlaylistInStore(playlistId: String, delta: Int) {
     appScope.launch {
         try {
-            rewritePlaylistsOrder { list ->
-                val idx = list.indexOfFirst { it.id == playlistId }
-                val target = idx + delta
-                if (idx == -1 || target !in list.indices) list
-                else list.toMutableList().apply {
-                    val item = removeAt(idx)
-                    add(target, item)
-                }
-            }
+            PlaylistsStore.movePlaylist(dataDir, playlistId, delta)
         } catch (e: Exception) {
         }
     }
@@ -1226,72 +1210,6 @@ private val LocalDownloads = compositionLocalOf<DownloadsController?> { null }
 
 // ───────────────────────────── Cuenta de Google (cookie + accountsCookie + foto + estado) ─────────────────────────────
 
-private data class ParsedCookiesInput(
-    val musicCookie: String,
-    val accountsCookie: String? = null,
-    val detectedAccountsHost: String? = null
-)
-
-private fun extractCookie(raw: String, domainFilter: String = "youtube.com"): String {
-    val t = raw.trim()
-    if (t.isEmpty()) return ""
-    if (t.startsWith("[")) {
-        return try {
-            val arr = JSONArray(t)
-            val objs = (0 until arr.length()).map { arr.getJSONObject(it) }
-            val filtered = objs.filter { it.optString("domain").contains(domainFilter, ignoreCase = true) }
-            val chosen = if (filtered.isNotEmpty()) filtered else objs
-            chosen.joinToString("; ") { "${it.getString("name")}=${it.getString("value")}" }
-        } catch (e: Exception) {
-            ""
-        }
-    }
-    val curl = Regex("""(?i)(?:-H\s+['"]cookie:\s*([^'"]+)['"]|(?:-b|--cookie)\s+['"]([^'"]+)['"])""").find(t)
-    if (curl != null) return (curl.groups[1]?.value ?: curl.groups[2]?.value ?: "").trim()
-    return t.removePrefix("cookie:").removePrefix("Cookie:").trim()
-}
-
-private fun parseCookiesBundle(rawMusic: String, rawAccounts: String): ParsedCookiesInput {
-    val music = extractCookie(rawMusic, "youtube.com")
-    var acc = extractCookie(rawAccounts, "google.")
-    var host: String? = null
-
-    // Si el usuario pegó un JSON de Cookie-Editor en el primer campo y también incluye cookies de google.*, las rescatamos
-    val trimmed = rawMusic.trim()
-    if (trimmed.startsWith("[")) {
-        try {
-            val arr = JSONArray(trimmed)
-            val objs = (0 until arr.length()).map { arr.getJSONObject(it) }
-            val googleOnes = objs.filter {
-                val d = it.optString("domain").lowercase()
-                d.contains("google.") && !d.contains("youtube.com")
-            }
-            if (acc.isEmpty() && googleOnes.isNotEmpty()) {
-                acc = googleOnes.joinToString("; ") { "${it.getString("name")}=${it.getString("value")}" }
-            }
-            googleOnes.map { it.optString("domain").trimStart('.') }
-                .firstOrNull { it.startsWith("accounts.google.") }
-                ?.let { host = it }
-        } catch (e: Exception) {
-        }
-    }
-    if (host == null && rawAccounts.trim().startsWith("[")) {
-        try {
-            val arr = JSONArray(rawAccounts.trim())
-            (0 until arr.length())
-                .map { arr.getJSONObject(it).optString("domain").trimStart('.') }
-                .firstOrNull { it.startsWith("accounts.google.") }
-                ?.let { host = it }
-        } catch (e: Exception) {
-        }
-    }
-    return ParsedCookiesInput(
-        musicCookie = music,
-        accountsCookie = acc.takeIf { it.isNotBlank() },
-        detectedAccountsHost = host?.let { sanitizeAccountsHost(it) }
-    )
-}
-
 private val REGIONAL_ACCOUNTS_HOST = Regex(
     """^accounts\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$""",
     RegexOption.IGNORE_CASE
@@ -1322,6 +1240,8 @@ private class AccountController(private val scope: CoroutineScope) {
         private set
     var photoUrl by mutableStateOf<String?>(null)
         private set
+    var accountName by mutableStateOf<String?>(null)
+        private set
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -1350,6 +1270,11 @@ private class AccountController(private val scope: CoroutineScope) {
                 }
             }
             refresh()
+            val restoredCookie = YTMusicApi.getSessionCookie()
+            if (restoredCookie != null) {
+                val profile = runCatching { YTMusicApi.verifyAccountSession(restoredCookie) }.getOrNull()
+                if (restoredCookie == YTMusicApi.getSessionCookie()) accountName = profile?.name
+            }
             if (loggedIn && photoUrl.isNullOrBlank() && hasAccountsCookie) {
                 tryFetchPhoto()
             }
@@ -1377,7 +1302,7 @@ private class AccountController(private val scope: CoroutineScope) {
         val music = sessionStore.getString("cookie")
         val acc = sessionStore.getString("accounts_cookie")
         val host = sessionStore.getString("accounts_host") ?: "accounts.google.com"
-        hasMusicSapisid = music?.contains("SAPISID") == true || music?.contains("__Secure-3PAPISID") == true
+        hasMusicSapisid = SessionCookieParser.hasSession(music.orEmpty())
         hasAccountsCookie = !acc.isNullOrBlank()
         savedAccountsHost = sanitizeAccountsHost(host, "accounts.google.com")
     }
@@ -1402,65 +1327,48 @@ private class AccountController(private val scope: CoroutineScope) {
         statusNotice = null
     }
 
+    fun showInputError(message: String) {
+        statusNotice = null
+        error = message
+    }
+
     fun login(
         rawMusicCookie: String,
         rawAccountsCookie: String = "",
         accountsHostInput: String = "accounts.google.com",
         customPhotoUrl: String = ""
     ) {
-        val bundle = parseCookiesBundle(rawMusicCookie, rawAccountsCookie)
+        if (busy) return
+        clearMessages()
+        val bundle = SessionCookieParser.parse(rawMusicCookie, rawAccountsCookie)
         val cookie = bundle.musicCookie
-        if (cookie.isEmpty()) {
-            error = "Pegá primero la cookie de music.youtube.com."
+        if (!SessionCookieParser.hasSession(cookie)) {
+            error = "No se encontró una sesión activa. Falta SAPISID o __Secure-3PAPISID. Iniciá sesión en YouTube Music antes de copiar o exportar las cookies."
             return
         }
-        if (!cookie.contains("SAPISID") && !cookie.contains("__Secure-3PAPISID")) {
-            error = "Esa cookie no parece de una sesión iniciada (falta SAPISID). Copiala del encabezado cookie de una petición a music.youtube.com."
-            return
-        }
-        val finalHost = sanitizeAccountsHost(
-            bundle.detectedAccountsHost ?: accountsHostInput,
-            "accounts.google.com"
-        )
-
+        val finalHost = sanitizeAccountsHost(bundle.accountsHost ?: accountsHostInput)
+        busy = true
         scope.launch {
-            busy = true
-            error = null
-            statusNotice = null
-            val failure: String? = withContext(Dispatchers.IO) {
-                try {
-                    YTMusicApi.loginWithCookies(
-                        context = dataDir,
-                        musicCookie = cookie,
-                        accountsCookie = bundle.accountsCookie,
-                        accountsHost = finalHost
-                    )
-                    if (customPhotoUrl.isNotBlank()) {
-                        YTMusicApi.cacheProfilePhotoUrl(dataDir, customPhotoUrl.trim())
-                    } else if (bundle.accountsCookie != null) {
-                        val fetchedPhoto = YTMusicApi.tryFetchProfilePhotoViaListAccounts()
-                        if (!fetchedPhoto.isNullOrBlank()) {
-                            YTMusicApi.cacheProfilePhotoUrl(dataDir, fetchedPhoto)
-                        }
-                    }
-                    // Forzamos la recarga del feed con la sesión recién iniciada
-                    try {
-                        YTMusicApi.getHomeFeedCached(forceRefresh = true)
-                    } catch (_: Exception) {
-                    }
-                    if (YTMusicApi.isLoggedIn()) null
-                    else "loginWithCookies completó pero isLoggedIn() sigue en false."
-                } catch (e: Throwable) {
-                    "${e::class.simpleName}: ${e.message}"
+            try {
+                val profile = YTMusicApi.verifyAccountSession(cookie)
+                if (profile == null) {
+                    error = "YouTube Music no pudo confirmar la sesión. Iniciá sesión en el navegador y volvé a copiar o exportar las cookies."
+                    return@launch
                 }
-            }
-            busy = false
-            if (failure == null) {
+                withContext(Dispatchers.IO) {
+                    YTMusicApi.loginWithCookies(dataDir, cookie, bundle.accountsCookie, finalHost)
+                    val photo = customPhotoUrl.trim().ifBlank { profile.photoUrl.orEmpty() }
+                    if (photo.isNotBlank()) YTMusicApi.cacheProfilePhotoUrl(dataDir, photo)
+                }
+                accountName = profile.name
                 refresh()
                 version++
-                statusNotice = "Sesión conectada y recomendaciones personalizadas actualizadas."
-            } else {
-                error = "No se pudo conectar. Detalle: $failure"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "No se pudo conectar con YouTube Music. Volvé a intentarlo."
+            } finally {
+                busy = false
             }
         }
     }
@@ -1484,9 +1392,8 @@ private class AccountController(private val scope: CoroutineScope) {
                 accountsHostInput,
                 sanitizeAccountsHost(savedAccountsHost)
             )
-            val accCookie = extractCookie(rawAccountsCookie, "google.").ifBlank {
-                sessionStore.getString("accounts_cookie").orEmpty()
-            }.takeIf { it.isNotBlank() }
+            val accCookie = SessionCookieParser.parse("", rawAccountsCookie).accountsCookie
+                ?: sessionStore.getString("accounts_cookie")
 
             withContext(Dispatchers.IO) {
                 YTMusicApi.loginWithCookies(
@@ -1576,6 +1483,7 @@ private class AccountController(private val scope: CoroutineScope) {
                 } catch (e: Exception) {
                 }
             }
+            accountName = null
             refresh()
             version++
             statusNotice = null
@@ -1590,7 +1498,22 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
     var accountsCookie by remember { mutableStateOf("") }
     var accountsHost by remember(account.savedAccountsHost) { mutableStateOf(account.savedAccountsHost) }
     var customPhoto by remember(account.photoUrl) { mutableStateOf(account.photoUrl.orEmpty()) }
+    var showManual by remember(account.loggedIn) { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var importingCookies by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun connect(raw: String) {
+        musicCookie = ""
+        account.login(raw, accountsCookie, accountsHost, customPhoto)
+    }
+
+    fun openInBrowser(url: String, errorMessage: String) {
+        try {
+            Desktop.getDesktop().browse(java.net.URI.create(url))
+        } catch (e: Exception) {
+            account.showInputError(errorMessage)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -1613,13 +1536,16 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    if (account.loggedIn) "Cuenta de Google conectada" else "Conectar cuenta de Google",
+                    if (account.loggedIn) account.accountName?.let { "Conectado como $it" } ?: "Cuenta conectada"
+                    else "Conectar YouTube Music",
                     fontWeight = FontWeight.ExtraBold
                 )
             }
         },
         text = {
-            Column(Modifier.width(520.dp)) {
+            Column(Modifier.width(520.dp).heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Text("Iniciar sesión es opcional. Sirve para sincronizar tu biblioteca e historial.", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
                 if (account.loggedIn) {
                     // Resumen del estado de la sesión actual
                     Column(
@@ -1715,32 +1641,85 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     }
                 } else {
                     Text(
-                        "1. Abrí music.youtube.com en Chrome o Edge con tu cuenta.\n" +
-                            "2. Apretá F12 → pestaña Network (Red) → recargá con F5.\n" +
-                            "3. Tocá una petición a music.youtube.com y copiá el encabezado «cookie» (o exportá en JSON con Cookie-Editor).\n" +
-                            "4. Pegalo acá abajo.",
+                        "1. Instalá la extensión Get cookies.txt LOCALLY en Chrome, Edge o Brave.\n" +
+                            "2. Abrí YouTube Music con tu cuenta iniciada, tocá el ícono de la extensión y elegí Export.\n" +
+                            "3. Tocá Importar cookies.txt y elegí el archivo descargado.",
                         color = Muted,
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = musicCookie,
-                        onValueChange = { musicCookie = it; account.clearMessages() },
-                        placeholder = { Text("Pegá la cookie de music.youtube.com (o JSON de Cookie-Editor)") },
-                        minLines = 3,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                        Text(
-                            if (showAdvanced) "Ocultar campos opcionales (foto de perfil / accounts.google)"
-                            else "+ Opcional: agregar cookie de accounts.google.com o URL de foto de perfil",
-                            color = Green,
-                            fontSize = 12.sp
-                        )
+                    Button(enabled = !account.busy && !importingCookies, onClick = {
+                        if (importingCookies || account.busy) return@Button
+                        importingCookies = true
+                        scope.launch {
+                            try {
+                                val file = chooseCookiesFile() ?: return@launch
+                                if (!file.extension.equals("txt", ignoreCase = true)) {
+                                    account.showInputError("Elegí un archivo .txt.")
+                                    return@launch
+                                }
+                                val bytes = withContext(Dispatchers.IO) {
+                                    file.inputStream().use { it.readNBytes(1_048_577) }
+                                }
+                                if (bytes.size > 1_048_576) account.showInputError("Elegí un archivo .txt de hasta 1 MB.")
+                                else connect(bytes.toString(Charsets.UTF_8))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                account.showInputError("No se pudo leer el archivo de cookies.")
+                            } finally {
+                                importingCookies = false
+                            }
+                        }
+                    }) { Text("Importar cookies.txt") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            openInBrowser("https://music.youtube.com", "No se pudo abrir YouTube Music en el navegador.")
+                        }) { Text("Abrir YouTube Music") }
+                        TextButton(onClick = {
+                            openInBrowser(
+                                "https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc",
+                                "No se pudo abrir la tienda de extensiones en el navegador."
+                            )
+                        }) { Text("Abrir tienda de extensiones") }
                     }
-                    if (showAdvanced) {
+                    TextButton(
+                        onClick = {
+                            showManual = !showManual
+                            if (!showManual) {
+                                musicCookie = ""
+                                accountsCookie = ""
+                                account.clearMessages()
+                            }
+                        },
+                        enabled = !account.busy
+                    ) {
+                        Text(if (showManual) "Ocultar opciones avanzadas" else "Opciones avanzadas (pegar manualmente)")
+                    }
+                    if (showManual) {
+                        Text(
+                            "Acepta cookies crudas, encabezados HTTP o «Copiar como cURL» desde F12 > Red.",
+                            color = Muted,
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(enabled = !account.busy, onClick = {
+                            val raw = runCatching {
+                                Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+                            }.getOrNull()
+                            if (raw.isNullOrBlank()) account.showInputError("El portapapeles no contiene texto para pegar.")
+                            else connect(raw)
+                        }) { Text("Pegar del portapapeles") }
+                        OutlinedTextField(
+                            value = musicCookie,
+                            onValueChange = { musicCookie = it; account.clearMessages() },
+                            placeholder = { Text("Cookies, encabezados HTTP o cURL") },
+                            minLines = 2,
+                            maxLines = 3,
+                            enabled = !account.busy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
                         OutlinedTextField(
                             value = accountsCookie,
                             onValueChange = { accountsCookie = it; account.clearMessages() },
@@ -1765,9 +1744,14 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        TextButton(
+                            onClick = { connect(musicCookie) },
+                            enabled = !account.busy && musicCookie.isNotBlank()
+                        ) {
+                            Text("Conectar", color = Green, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text("Las cookies quedan guardadas únicamente en esta PC (%APPDATA%\\Nuvox\\session.json).", color = Muted, fontSize = 11.sp)
+                    Text("Las cookies se guardan únicamente en esta PC.", color = Muted, fontSize = 11.sp)
                 }
                 account.statusNotice?.let {
                     Spacer(Modifier.height(8.dp))
@@ -1785,18 +1769,26 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
         },
         confirmButton = {
             if (account.loggedIn) {
-                TextButton(onClick = { account.logout() }) { Text("Cerrar sesión", color = ErrorRed) }
-            } else {
-                TextButton(
-                    onClick = { account.login(musicCookie, accountsCookie, accountsHost, customPhoto) },
-                    enabled = !account.busy
-                ) {
-                    Text("Conectar", color = Green, fontWeight = FontWeight.Bold)
-                }
+                TextButton(onClick = { account.logout() }, enabled = !account.busy) { Text("Cerrar sesión", color = ErrorRed) }
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cerrar") } }
     )
+}
+
+private suspend fun chooseCookiesFile(): File? = suspendCancellableCoroutine { continuation ->
+    // El diálogo modal inicia un loop de eventos AWT. Dejá que Compose termine el clic primero.
+    SwingUtilities.invokeLater {
+        if (!continuation.isActive) return@invokeLater
+        continuation.resumeWith(runCatching {
+            val picker = JFileChooser().apply {
+                fileFilter = FileNameExtensionFilter("Archivos de texto (*.txt)", "txt")
+                isAcceptAllFileFilterUsed = false
+            }
+            val parent = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
+            if (picker.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) picker.selectedFile else null
+        })
+    }
 }
 
 // ───────────────────────────── Reproductor (libmpv) ─────────────────────────────
@@ -3223,6 +3215,7 @@ private fun App(
     focusSearchTick: Int
 ) {
     var showAccount by remember { mutableStateOf(false) }
+    StartupUpdateNotice(dataDir, UpdatePlatform.DESKTOP, System.getProperty("nuvox.desktop.version"), visible = !showAccount)
     var panel by remember { mutableStateOf(0) } // 0 = nada, 1 = cola, 2 = letra
     var showPlaylists by remember { mutableStateOf(true) }
     var section by remember { mutableStateOf(0) }
@@ -3675,25 +3668,44 @@ private fun PlaylistsPanel(
         )
     }
     toDelete?.let { pl ->
-        AlertDialog(
-            onDismissRequest = { toDelete = null },
-            containerColor = CardBg,
-            title = { Text("¿Eliminar playlist?", fontWeight = FontWeight.ExtraBold) },
-            text = { Text("Se va a eliminar «${pl.name}» con sus ${pl.songs.size} canciones. Las canciones no se borran de tus favoritos.", color = Muted) },
-            confirmButton = {
-                TextButton(onClick = {
-                    toDelete = null
-                    appScope.launch {
-                        try {
-                            PlaylistsStore.deletePlaylist(dataDir, pl.id)
-                        } catch (e: Exception) {
-                        }
-                    }
-                }) { Text("Eliminar", color = ErrorRed) }
-            },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancelar") } }
-        )
+        DeleteLocalPlaylistDialog(pl, onDismiss = { toDelete = null })
     }
+}
+
+@Composable
+private fun DeleteLocalPlaylistDialog(playlist: Playlist, onDismiss: () -> Unit, onDeleted: () -> Unit = {}) {
+    val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        containerColor = CardBg,
+        title = { Text("¿Eliminar playlist?", fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Text(
+                if (failed) "No se pudo eliminar «${playlist.name}»."
+                else "Se va a eliminar «${playlist.name}» con sus ${playlist.songs.size} canciones.",
+                color = Muted
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = !deleting, onClick = {
+                deleting = true
+                scope.launch {
+                    try {
+                        PlaylistsStore.deletePlaylist(dataDir, playlist.id)
+                        onDismiss()
+                        onDeleted()
+                    } catch (e: java.io.IOException) {
+                        failed = true
+                    } finally {
+                        deleting = false
+                    }
+                }
+            }) { Text("Eliminar", color = ErrorRed) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !deleting) { Text("Cancelar") } }
+    )
 }
 
 @Composable
@@ -3931,6 +3943,29 @@ private fun NameDialog(
 private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
     val playlists by remember { PlaylistsStore.getPlaylists(dataDir) }.collectAsState(initial = emptyList())
     var creatingNew by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val favorite = remember(song) {
+        song.toFav?.invoke()
+            ?: FavoriteSong(song.videoId, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
+    }
+
+    fun save(action: suspend () -> String?) {
+        if (saving) return
+        saving = true
+        status = null
+        scope.launch {
+            try {
+                val message = action()
+                if (message == null) onClose() else status = message
+            } catch (e: java.io.IOException) {
+                status = "No se pudo guardar la playlist."
+            } finally {
+                saving = false
+            }
+        }
+    }
 
     if (creatingNew) {
         NameDialog(
@@ -3938,19 +3973,10 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
             confirm = "Crear y agregar",
             onConfirm = { name ->
                 creatingNew = false
-                val fav = song.toFav?.invoke()
-                    ?: FavoriteSong(song.videoId, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
-                appScope.launch {
-                    try {
-                        PlaylistsStore.createPlaylist(dataDir, name)
-                        val created = PlaylistsStore.getPlaylists(dataDir).first().firstOrNull { it.name == name }
-                        if (created != null) {
-                            PlaylistsStore.addSongToPlaylist(dataDir, created.id, fav)
-                        }
-                    } catch (e: Exception) {
-                    }
+                save {
+                    PlaylistsStore.createLocalPlaylist(dataDir, name, listOf(favorite))
+                    null
                 }
-                onClose()
             },
             onDismiss = { creatingNew = false }
         )
@@ -3958,9 +3984,9 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
     }
 
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!saving) onClose() },
         containerColor = CardBg,
-        title = { Text("Agregar a una playlist", fontWeight = FontWeight.ExtraBold) },
+        title = { Text("Agregar a playlist", fontWeight = FontWeight.ExtraBold) },
         text = {
             Column {
                 Row(
@@ -3968,7 +3994,7 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF2A2A2A))
-                        .clickable { creatingNew = true }
+                        .clickable(enabled = !saving) { creatingNew = true }
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3977,31 +4003,35 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
                     Text("Nueva playlist…", fontWeight = FontWeight.Bold, color = Green)
                 }
                 Spacer(Modifier.height(8.dp))
+                status?.let { Text(it, color = Muted) }
                 if (playlists.isEmpty()) {
                     Text("Todavía no tenés playlists creadas.", color = Muted)
                 } else {
                     LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                        items(playlists) { pl ->
+                        items(playlists, key = { it.id }) { pl ->
+                            val alreadyAdded = pl.songs.any { it.videoId == song.videoId }
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        val fav = song.toFav?.invoke()
-                                            ?: FavoriteSong(song.videoId, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
-                                        appScope.launch {
-                                            try {
-                                                PlaylistsStore.addSongToPlaylist(dataDir, pl.id, fav)
-                                            } catch (e: Exception) {
+                                    .clickable(enabled = !saving && !alreadyAdded) {
+                                        save {
+                                            when (PlaylistsStore.addSongsToPlaylist(dataDir, pl.id, listOf(favorite))) {
+                                                null -> "La playlist ya no existe."
+                                                0 -> "La canción ya está en la playlist."
+                                                else -> null
                                             }
                                         }
-                                        onClose()
                                     }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(pl.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${pl.songs.size}", color = Muted, fontSize = 12.sp)
+                                Text(
+                                    if (alreadyAdded) "Ya agregada" else "${pl.songs.size}",
+                                    color = Muted,
+                                    fontSize = 12.sp
+                                )
                             }
                         }
                     }
@@ -4009,7 +4039,7 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } }
+        dismissButton = { TextButton(onClick = onClose, enabled = !saving) { Text("Cancelar") } }
     )
 }
 
@@ -4021,7 +4051,12 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
     }.collectAsState(initial = emptyList())
     val pl = playlists.firstOrNull { it.id == route.id }
     val songs = remember(pl) { pl?.songs?.map { it.toSong() } ?: emptyList() }
-    var renaming by remember { mutableStateOf(false) }
+    var renaming by remember(route.id) { mutableStateOf(false) }
+    var playlistToDelete by remember(route.id) { mutableStateOf<Playlist?>(null) }
+
+    playlistToDelete?.let { playlist ->
+        DeleteLocalPlaylistDialog(playlist, onDismiss = { playlistToDelete = null }, onDeleted = onBack)
+    }
 
     Column(Modifier.fillMaxSize()) {
         BackBar("Volver", onBack)
@@ -4038,6 +4073,9 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
                     DesktopIcon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Renombrar")
+                }
+                TextButton(onClick = { playlistToDelete = pl }) {
+                    Text("Eliminar playlist", color = ErrorRed)
                 }
                 Spacer(Modifier.width(8.dp))
                 if (songs.isNotEmpty()) PlayButton("Reproducir") { player.playQueue(songs, 0, from) }
@@ -6674,6 +6712,10 @@ private fun PlayerBar(
     val isFav = song != null && favs.isFav(song.videoId)
     var sleepMenu by remember { mutableStateOf(false) }
     var speedMenu by remember { mutableStateOf(false) }
+    var songForPlaylist by remember { mutableStateOf<Song?>(null) }
+    songForPlaylist?.let { selected ->
+        AddToPlaylistDialog(selected) { songForPlaylist = null }
+    }
     val palette = LocalDesktopPalette.current
     val nowPlaying: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -6732,6 +6774,9 @@ private fun PlayerBar(
             }
             if (song != null && (song.isPodcastEpisode || LocalPodcasts.current?.progressOf(song.videoId) != null)) {
                 TextButton({ player.onWatchPodcast?.invoke(song) }) { Text("Ver video") }
+            }
+            IconButton(onClick = { songForPlaylist = song }, enabled = song != null) {
+                DesktopIcon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Agregar a playlist")
             }
             IconButton(onClick = { toggleFav?.invoke() }, enabled = toggleFav != null) {
                 DesktopIcon(

@@ -11,7 +11,16 @@ data class TubeSubscription(
     val channel: String,
     val channelUrl: String = "",
     val avatar: String = ""
-)
+) {
+    fun matches(video: TubeVideo): Boolean = matches(video.channelUrl, video.channel)
+
+    internal fun matches(url: String, name: String): Boolean {
+        if (channelUrl.isNotBlank() && url.isNotBlank()) {
+            return channelUrl.trimEnd('/') == url.trimEnd('/')
+        }
+        return channel.trim().equals(name.trim(), ignoreCase = true)
+    }
+}
 
 /**
  * Persistencia local de las acciones que no dependen de una cuenta de Google:
@@ -30,6 +39,10 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
 
     fun subscriptions(): List<TubeSubscription> =
         decodeList(KEY_SUBSCRIPTIONS, emptyList<TubeSubscription>())
+
+    fun unsubscribe(subscription: TubeSubscription) {
+        writeList(KEY_SUBSCRIPTIONS, subscriptions().filterNot { it.matches(subscription.channelUrl, subscription.channel) })
+    }
 
     fun isSubscribed(channelUrl: String, channel: String): Boolean =
         subscriptions().any { it.matches(channelUrl, channel) }
@@ -82,6 +95,18 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
         return liked
     }
 
+    fun watchLater(): List<TubeVideo> = decodeList(KEY_WATCH_LATER, emptyList())
+
+    fun toggleWatchLater(video: TubeVideo) {
+        val saved = watchLater()
+        val updated = if (saved.any { it.id == video.id }) {
+            saved.filterNot { it.id == video.id }
+        } else {
+            listOf(video) + saved
+        }
+        writeList(KEY_WATCH_LATER, updated.take(MAX_LIBRARY_ITEMS))
+    }
+
     // --- Historial ---
 
     fun history(): List<TubeVideo> = decodeList(KEY_HISTORY, emptyList())
@@ -108,6 +133,40 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
         write(KEY_HISTORY, null)
     }
 
+    // --- Sincronización con cuenta de YouTube ---
+
+    fun mergeSubscriptions(remote: List<TubeSubscription>) {
+        if (remote.isEmpty()) return
+        val merged = mutableListOf<TubeSubscription>()
+        for (item in remote + subscriptions()) {
+            val existingIndex = merged.indexOfFirst { it.matches(item.channelUrl, item.channel) }
+            if (existingIndex < 0) {
+                merged += item
+            } else if (merged[existingIndex].avatar.isBlank() && item.avatar.isNotBlank()) {
+                merged[existingIndex] = merged[existingIndex].copy(avatar = item.avatar)
+            }
+        }
+        writeList(KEY_SUBSCRIPTIONS, merged)
+    }
+
+    fun mergeLikedVideos(remote: List<TubeVideo>) {
+        if (remote.isEmpty()) return
+        val merged = (remote + likedVideos()).distinctBy { it.id }.take(MAX_LIBRARY_ITEMS)
+        writeList(KEY_LIKED, merged)
+    }
+
+    fun mergeWatchLater(remote: List<TubeVideo>) {
+        if (remote.isEmpty()) return
+        val merged = (remote + watchLater()).distinctBy { it.id }.take(MAX_LIBRARY_ITEMS)
+        writeList(KEY_WATCH_LATER, merged)
+    }
+
+    fun mergeHistory(remote: List<TubeVideo>) {
+        if (remote.isEmpty()) return
+        val merged = (history() + remote).distinctBy { it.id }.take(MAX_HISTORY_ITEMS)
+        writeList(KEY_HISTORY, merged)
+    }
+
     private inline fun <reified T> decodeList(key: String, fallback: List<T>): List<T> {
         val raw = read(key) ?: return fallback
         return runCatching { json.decodeFromString<List<T>>(raw) }.getOrDefault(fallback)
@@ -117,16 +176,10 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
         write(key, json.encodeToString(value))
     }
 
-    private fun TubeSubscription.matches(channelUrl: String, channel: String): Boolean {
-        if (channelUrl.isNotBlank() && this.channelUrl.isNotBlank()) {
-            return this.channelUrl == channelUrl
-        }
-        return this.channel.trim().equals(channel.trim(), ignoreCase = true)
-    }
-
     private companion object {
         const val KEY_SUBSCRIPTIONS = "subscriptions_v1"
         const val KEY_LIKED = "liked_videos_v1"
+        const val KEY_WATCH_LATER = "watch_later_v1"
         const val KEY_HISTORY = "history_v1"
         const val MAX_LIBRARY_ITEMS = 100
         const val MAX_HISTORY_ITEMS = 80

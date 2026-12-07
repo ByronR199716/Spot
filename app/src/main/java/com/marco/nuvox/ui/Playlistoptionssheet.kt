@@ -3,15 +3,14 @@ package com.marco.nuvox.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -54,11 +53,12 @@ fun PlaylistOptionsSheet(
     onSortClick: (() -> Unit)? = null,
     onDownloadAll: (() -> Unit)? = null,
     onCleanDuplicates: (() -> Unit)? = null,
-    onDeletePlaylist: (() -> Unit)? = null
+    onDeletePlaylist: (() -> Unit)? = null,
+    onRenamePlaylist: (() -> Unit)? = null
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState()
 
-    ModalBottomSheet(
+    LibraryBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = PlSheetBg,
@@ -67,8 +67,6 @@ fun PlaylistOptionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
                 .padding(bottom = 24.dp)
         ) {
             Row(
@@ -167,6 +165,13 @@ fun PlaylistOptionsSheet(
                 onClick = onPinToggle
             )
 
+            if (onRenamePlaylist != null) {
+                PlaylistFlatOptionRow(
+                    icon = Icons.Rounded.Edit,
+                    label = "Renombrar playlist",
+                    onClick = onRenamePlaylist
+                )
+            }
             if (onDeletePlaylist != null) {
                 Spacer(modifier = Modifier.height(4.dp))
                 HorizontalDivider(color = Color.White.copy(alpha = 0.1f))

@@ -51,6 +51,7 @@ val hasReleaseSigning: Boolean = releaseKeystorePath != null &&
 
 android {
     sourceSets.getByName("main").kotlin.directories.add("../android-shared/src/main/kotlin")
+    sourceSets.getByName("main").kotlin.directories.add("../shared-ui/src/main/kotlin")
 
     namespace = "com.marco.nuvoxtube"
     compileSdk {
@@ -61,8 +62,8 @@ android {
         applicationId = "com.marco.nuvoxtube"
         minSdk = 24
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -62,8 +62,8 @@ android {
         applicationId = "com.marco.nuvox"
         minSdk = 24
         targetSdk = 37
-        versionCode = 27
-        versionName = "3.0.7"
+        versionCode = 28
+        versionName = "3.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

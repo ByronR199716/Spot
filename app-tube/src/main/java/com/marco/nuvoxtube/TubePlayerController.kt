@@ -2,6 +2,7 @@ package com.marco.nuvoxtube
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -68,6 +69,7 @@ data class PlayerUiState(
     val autoplay: Boolean = true,
     val hasNext: Boolean = false,
     val advancing: Boolean = false,
+    val isMuted: Boolean = false,
     val error: String? = null
 ) {
     val qualityLabel: String get() = "${qualityHeight}p"
@@ -134,6 +136,10 @@ class TubePlayerController internal constructor(private val context: Context) {
     private var advanceJob: Job? = null
     private var externalOpenCount = 0
     private var loadJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var prefetchKey: SourceKey? = null
+    private var playbackTiming: PlaybackTiming? = null
+    private var volumeBeforeMute = 1f
     private var sponsorBlockJob: Job? = null
     private var sponsorSegments = emptyList<SponsorSegment>()
     /** Fuentes de la última carga, para poder reintentar con otro stream. */
@@ -148,6 +154,12 @@ class TubePlayerController internal constructor(private val context: Context) {
         private set
 
     private data class SourceKey(val videoId: String, val height: Int, val audioOnly: Boolean)
+    private data class PlaybackTiming(
+        val videoId: String,
+        val operation: String,
+        val started: Long,
+        var prepared: Long? = null
+    )
     private val sourcesCache =
         object : LinkedHashMap<SourceKey, Pair<VideoPlaybackSources, Long>>(8, 0.75f, true) {
             override fun removeEldestEntry(
@@ -191,8 +203,15 @@ class TubePlayerController internal constructor(private val context: Context) {
                 _state.update { it.copy(isPlaying = isPlaying) }
             }
 
+            override fun onVolumeChanged(volume: Float) {
+                _state.update { it.copy(isMuted = volume == 0f) }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) startupWatchdogJob?.cancel()
+                if (playbackState == Player.STATE_READY) {
+                    startupWatchdogJob?.cancel()
+                    logPlaybackReady()
+                }
                 val resolving = playbackState == Player.STATE_IDLE && loadedSources == null && loadJob?.isActive == true
                 _state.update {
                     it.copy(isBuffering = playbackState == Player.STATE_BUFFERING || resolving)
@@ -293,10 +312,79 @@ class TubePlayerController internal constructor(private val context: Context) {
     }
 
     fun play(video: TubeVideo, startPositionMs: Long = 0L) {
+        playSelected(video, startPositionMs, "play", SystemClock.elapsedRealtime())
+    }
+
+    private fun playSelected(video: TubeVideo, startPositionMs: Long, operation: String, started: Long) {
         advanceJob?.cancel()
         setPlaylist(null)
         selectVideo(video, startPositionMs, video.downloadedAudioOnly ?: _state.value.audioOnly)
+        playbackTiming = PlaybackTiming(video.id, operation, started)
         load(video, startPositionMs = startPositionMs, autoPlay = true)
+    }
+
+    internal fun playShort(video: TubeVideo) {
+        if (activeVideo?.id == video.id) return
+        val started = SystemClock.elapsedRealtime()
+        // La resolución del siguiente stream puede tardar. Silenciá y desacoplá el Short anterior.
+        player.stop()
+        player.clearMediaItems()
+        playSelected(video, 0L, "playShort", started)
+    }
+
+    internal fun toggleMute() {
+        if (player.volume == 0f) {
+            player.volume = volumeBeforeMute
+        } else {
+            volumeBeforeMute = player.volume
+            player.volume = 0f
+        }
+    }
+
+    internal fun prefetch(video: TubeVideo) {
+        val state = _state.value
+        val key = SourceKey(video.id, state.qualityHeight, video.downloadedAudioOnly ?: state.audioOnly)
+        if (prefetchKey == key) return
+        cancelPrefetch()
+        if (video.id == activeVideo?.id || cachedSources(key) != null) return
+
+        prefetchKey = key
+        prefetchJob = scope.launch(Dispatchers.IO) {
+            try {
+                if (video.isDownloaded || DownloadsStore.getDownloads(context).first().any {
+                        it.videoId == video.id && File(it.localPath).isFile
+                    }) return@launch
+                obtainSources(video.id, useCache = true, audioOnly = key.audioOnly, height = key.height, prefetch = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("NuvoxPlayer", "No se pudieron precargar fuentes de ${video.id}", e)
+            }
+        }
+    }
+
+    internal fun cancelPrefetch() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prefetchKey = null
+    }
+
+    private fun preparePlayback(video: TubeVideo) {
+        playbackTiming?.takeIf { it.videoId == video.id }?.prepared = SystemClock.elapsedRealtime()
+        player.prepare()
+    }
+
+    private fun logPlaybackReady() {
+        val timing = playbackTiming ?: return
+        val prepared = timing.prepared ?: return
+        if (player.currentMediaItem?.mediaId != timing.videoId) return
+        playbackTiming = null
+        val ready = SystemClock.elapsedRealtime()
+        android.util.Log.d(
+            "NuvoxPerf",
+            "${timing.operation} state=READY videoId=${timing.videoId} " +
+                "totalMs=${ready - timing.started} prepareMs=${ready - prepared}"
+        )
     }
 
     internal fun updateFeedRecommendations(videos: List<TubeVideo>, enabled: Boolean) {
@@ -350,7 +438,7 @@ class TubePlayerController internal constructor(private val context: Context) {
     private fun advance(automatic: Boolean) {
         val current = activeVideo ?: return
         if (externalOpenCount > 0 || advanceJob?.isActive == true || !_state.value.hasNext ||
-            (automatic && !_state.value.autoplay)
+            (automatic && (!recommendationsEnabled || !_state.value.autoplay))
         ) return
         val revision = playbackRevision
         val target = _playingPlaylist.value
@@ -362,7 +450,8 @@ class TubePlayerController internal constructor(private val context: Context) {
                 if (playbackRevision != revision) return@launch
                 val queued = target?.let { findNextInPlaylist(it, current.id) }
                 if (playbackRevision != revision || (automatic &&
-                        (!_state.value.autoplay || player.playbackState != Player.STATE_ENDED))) return@launch
+                        (!recommendationsEnabled || !_state.value.autoplay ||
+                            player.playbackState != Player.STATE_ENDED))) return@launch
 
                 val next = if (queued == null) {
                     val recommendation = nextRecommendation(_recommendations.value, current.id, playedIds)
@@ -404,6 +493,7 @@ class TubePlayerController internal constructor(private val context: Context) {
     }
 
     private fun selectVideo(video: TubeVideo, startPositionMs: Long, audioOnly: Boolean) {
+        playbackTiming = null
         resetSponsorBlock()
         activeVideo = video
         playedIds.add(video.id)
@@ -657,6 +747,8 @@ class TubePlayerController internal constructor(private val context: Context) {
     }
 
     fun stop() {
+        cancelPrefetch()
+        playbackTiming = null
         resetSponsorBlock()
         playbackRevision++
         advanceJob?.cancel()
@@ -678,11 +770,14 @@ class TubePlayerController internal constructor(private val context: Context) {
             qualityHeight = settings.quality,
             audioOnly = settings.audioOnly,
             playbackSpeed = settings.speed,
-            autoplay = settings.autoplay
+            autoplay = settings.autoplay,
+            isMuted = player.volume == 0f
         )
     }
 
     internal fun release() {
+        cancelPrefetch()
+        playbackTiming = null
         resetSponsorBlock()
         playbackRevision++
         loadJob?.cancel()
@@ -715,7 +810,24 @@ class TubePlayerController internal constructor(private val context: Context) {
             )
         }
 
+        val state = _state.value
+        val key = SourceKey(video.id, state.qualityHeight, state.audioOnly)
+        val pendingPrefetch = if (useCache && video.localPath == null && prefetchKey == key) {
+            // Al llegar al Short, la carga activa toma la consulta que ya estaba en vuelo.
+            prefetchJob.also {
+                prefetchJob = null
+                prefetchKey = null
+            }
+        } else null
+
         loadJob = scope.launch {
+            if (pendingPrefetch != null) {
+                try {
+                    pendingPrefetch.join()
+                } finally {
+                    pendingPrefetch.cancel()
+                }
+            }
             // Si el video está descargado localmente, se reproduce directamente desde el archivo
             val localPath = video.localPath
             if (localPath != null) {
@@ -737,7 +849,7 @@ class TubePlayerController internal constructor(private val context: Context) {
                     currentSourceIsProgressive = true
                     val mediaSource = createSource(Uri.fromFile(preferred).toString(), video)
                     player.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
-                    player.prepare()
+                    preparePlayback(video)
                     player.playWhenReady = autoPlay
                     _state.update {
                         it.copy(
@@ -778,59 +890,54 @@ class TubePlayerController internal constructor(private val context: Context) {
         videoId: String,
         useCache: Boolean,
         audioOnly: Boolean = _state.value.audioOnly,
-        height: Int = _state.value.qualityHeight
+        height: Int = _state.value.qualityHeight,
+        prefetch: Boolean = false
     ): VideoPlaybackSources? {
+        val started = SystemClock.elapsedRealtime()
         val key = SourceKey(videoId, height, audioOnly)
-
-        if (useCache) {
-            synchronized(sourcesCache) {
-                sourcesCache[key]?.takeIf {
-                    System.currentTimeMillis() - it.second < SOURCE_CACHE_MS
-                }?.first
-            }?.let { cached ->
-                android.util.Log.d("NuvoxPlayer", "Fuentes desde caché: $key")
-                return cached
-            }
+        val cached = if (useCache) cachedSources(key) else null
+        try {
+            return cached ?: extractSources(key, attempts = if (prefetch) 1 else SOURCE_ATTEMPTS)
+        } finally {
+            android.util.Log.d(
+                "NuvoxPerf",
+                "obtainSources videoId=$videoId cacheHit=${cached != null} prefetch=$prefetch " +
+                    "cancelled=${!coroutineContext.isActive} ms=${SystemClock.elapsedRealtime() - started}"
+            )
         }
+    }
 
-        repeat(SOURCE_ATTEMPTS) { attempt ->
-            val sources = withContext(Dispatchers.IO) {
-                if (audioOnly) {
-                    val direct = YTMusicApi.getAudioUrl(videoId)
-                    if (direct != null) {
-                        VideoPlaybackSources(
-                            progressiveUrl = direct,
-                            videoOnlyUrl = null,
-                            videoOnlyHeight = null,
-                            audioUrl = direct
-                        )
-                    } else {
-                        // Si el endpoint de audio de YouTube Music falla, se
-                        // reutiliza el audio del extractor de video normal.
-                        runCatching {
-                            YTMusicApi.getVideoSources(videoId, 360)?.audioUrl
-                        }.getOrNull()?.let { url ->
-                            VideoPlaybackSources(
-                                progressiveUrl = url,
-                                videoOnlyUrl = null,
-                                videoOnlyHeight = null,
-                                audioUrl = url
-                            )
-                        }
-                    }
-                } else {
-                    YTMusicApi.getVideoSources(videoId, height)
+    private fun cachedSources(key: SourceKey): VideoPlaybackSources? = synchronized(sourcesCache) {
+        sourcesCache[key]?.takeIf { SystemClock.elapsedRealtime() - it.second < SOURCE_CACHE_MS }?.first
+    }
+
+    private suspend fun extractSources(key: SourceKey, attempts: Int): VideoPlaybackSources? {
+        val (videoId, height, audioOnly) = key
+        repeat(attempts) { attempt ->
+            val sources = if (audioOnly) {
+                val audioUrl = YTMusicApi.getAudioUrl(videoId)
+                    ?: YTMusicApi.getVideoSources(videoId, 360)?.audioUrl
+                audioUrl?.let {
+                    VideoPlaybackSources(
+                        progressiveUrl = it,
+                        videoOnlyUrl = null,
+                        videoOnlyHeight = null,
+                        audioUrl = it
+                    )
                 }
+            } else {
+                YTMusicApi.getVideoSources(videoId, height)
             }
 
             if (sources != null) {
+                coroutineContext.ensureActive()
                 synchronized(sourcesCache) {
-                    sourcesCache[key] = sources to System.currentTimeMillis()
+                    sourcesCache[key] = sources to SystemClock.elapsedRealtime()
                 }
                 return sources
             }
 
-            if (attempt < SOURCE_ATTEMPTS - 1) {
+            if (attempt < attempts - 1) {
                 android.util.Log.w(
                     "NuvoxPlayer",
                     "Extracción sin fuentes para $videoId (intento ${attempt + 1}); reintentando"
@@ -883,7 +990,7 @@ class TubePlayerController internal constructor(private val context: Context) {
         currentSourceIsProgressive = choice.progressive
         loadedQuality = _state.value.qualityHeight
         player.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
-        player.prepare()
+        preparePlayback(video)
         player.playWhenReady = autoPlay
 
         // Sólo vigilar el arranque del merge. STATE_READY cancela este plazo.

@@ -29,6 +29,8 @@ import com.marco.nuvox.data.catalogLanguage
 import com.marco.nuvox.data.parseSharedSong
 import com.marco.nuvox.player.PlaybackQueue
 import com.marco.nuvox.player.rememberMediaController
+import com.marco.nuvox.data.UpdatePlatform
+import com.marco.nuvox.ui.StartupUpdateNotice
 import com.marco.nuvox.ui.MainScreen
 import com.marco.nuvox.ui.NuvoxOnboardingOverlay
 import com.marco.nuvox.ui.PlaybackShortcut
@@ -242,6 +244,13 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         }
+
+                        StartupUpdateNotice(
+                            storageContext = applicationContext,
+                            platform = UpdatePlatform.ANDROID,
+                            installedVersion = BuildConfig.VERSION_NAME,
+                            visible = clipboardPrompt == null
+                        )
 
                         // Guía interactiva paso a paso (aparece la primera vez o al repetirla desde Cuenta)
                         NuvoxOnboardingOverlay()

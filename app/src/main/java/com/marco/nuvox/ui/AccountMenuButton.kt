@@ -40,6 +40,7 @@ import com.marco.nuvox.data.AppSettings
 import com.marco.nuvox.data.LibraryBackup
 import com.marco.nuvox.data.LibraryImportResult
 import com.marco.nuvox.data.YTMusicApi
+import com.marco.nuvox.data.UpdatePlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -79,13 +80,6 @@ fun AccountMenuButton(
     val actions = LocalAccountMenuActions.current
 
     var showMenu by remember { mutableStateOf(false) }
-    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
-
-    // Busca nueva versión en GitHub Releases (una vez por sesión, máx. cada 12 h)
-    LaunchedEffect(Unit) {
-        availableUpdate = UpdateChecker.checkIfDue(context)
-    }
-
     val activeAccount = AppSettings.activeAccount
     val accounts = AppSettings.googleAccounts
     val accentColor = Color(AppSettings.accentColorHex)
@@ -336,65 +330,6 @@ fun AccountMenuButton(
         }
     }
 
-    availableUpdate?.let { info ->
-        NuvoxUpdateDialog(
-            info = info,
-            onDownload = {
-                UpdateChecker.openRelease(context, info)
-                availableUpdate = null
-            },
-            onLater = {
-                UpdateChecker.skipVersion(context, info.versionName)
-                availableUpdate = null
-            }
-        )
-    }
-}
-
-@Composable
-private fun NuvoxUpdateDialog(
-    info: UpdateInfo,
-    onDownload: () -> Unit,
-    onLater: () -> Unit
-) {
-    val accentColor = Color(AppSettings.accentColorHex)
-    AlertDialog(
-        onDismissRequest = onLater,
-        containerColor = Color(0xFF212121),
-        title = {
-            Text("Nueva versión disponible", color = Color.White, fontWeight = FontWeight.Bold)
-        },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = "Nuvox ${info.versionName} ya está disponible.",
-                    color = Color(0xFFD1D5DB),
-                    fontSize = 14.sp
-                )
-                if (info.notes.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = info.notes,
-                        color = Color(0xFFB3B3B3),
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        maxLines = 10,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDownload) {
-                Text("Descargar", color = accentColor, fontWeight = FontWeight.ExtraBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onLater) {
-                Text("Más tarde", color = Color.Gray)
-            }
-        }
-    )
 }
 
 @Composable
@@ -552,10 +487,8 @@ fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
 
             Spacer(modifier = Modifier.height(18.dp))
 
-            if (UpdateChecker.isConfigured()) {
-                CheckForUpdatesRow()
-                Spacer(modifier = Modifier.height(8.dp))
-            }
+            CheckForUpdates(context, UpdatePlatform.ANDROID, versionName)
+            Spacer(modifier = Modifier.height(8.dp))
             AboutCardRow(
                 icon = Icons.Rounded.Share,
                 title = "Compartir Nuvox con amigos",
@@ -586,41 +519,6 @@ fun NuvoxAboutBottomSheet(onDismiss: () -> Unit) {
                 }
             )
         }
-    }
-}
-
-@Composable
-private fun CheckForUpdatesRow() {
-    val context = LocalContext.current
-    var checking by remember { mutableStateOf(false) }
-    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
-
-    LaunchedEffect(checking) {
-        if (checking) {
-            when (val result = UpdateChecker.checkNow(context)) {
-                is UpdateResult.Available -> availableUpdate = result.info
-                UpdateResult.UpToDate -> Toast.makeText(context, "No hay una versión más reciente", Toast.LENGTH_SHORT).show()
-                UpdateResult.Failed -> Toast.makeText(context, "No se pudo comprobar la versión", Toast.LENGTH_SHORT).show()
-            }
-            checking = false
-        }
-    }
-
-    AboutCardRow(
-        icon = Icons.Rounded.Update,
-        title = "Buscar actualizaciones",
-        subtitle = if (checking) "Consultando la última versión…" else null,
-        onClick = { checking = true }
-    )
-    availableUpdate?.let { info ->
-        NuvoxUpdateDialog(
-            info = info,
-            onDownload = {
-                UpdateChecker.openRelease(context, info)
-                availableUpdate = null
-            },
-            onLater = { availableUpdate = null }
-        )
     }
 }
 

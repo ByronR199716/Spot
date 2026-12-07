@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.marco.nuvox.NuvoxProjectLinks
+import com.marco.nuvox.data.UpdatePlatform
+import com.marco.nuvox.ui.CheckForUpdates
 import com.marco.nuvox.data.LibraryBackup
 import com.marco.nuvox.data.LibraryImportResult
 import com.marco.nuvox.player.AudioQuality
@@ -351,6 +353,7 @@ internal fun DesktopSettings(
 
             SettingsSection("Acerca de") {
                 val version = System.getProperty("nuvox.desktop.version")
+                CheckForUpdates(dir, UpdatePlatform.DESKTOP, version)
                 SettingsRow(
                     title = "Nuvox Desktop",
                     icon = {

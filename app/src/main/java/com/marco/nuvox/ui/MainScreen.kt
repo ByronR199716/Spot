@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
@@ -97,7 +98,7 @@ fun MainScreen(
     val navController = rememberNavController()
     val items = listOf(Screen.Home, Screen.Search, Screen.Library, Screen.Explore)
 
-    var showFullScreenPlayer by remember { mutableStateOf(false) }
+    var showFullScreenPlayer by rememberSaveable { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var activeSearchQuery by rememberSaveable { mutableStateOf("") }
     var searchSongsOnly by rememberSaveable { mutableStateOf(false) }
@@ -145,7 +146,13 @@ fun MainScreen(
 
     playlistImportLink?.let { link ->
         key(link) {
-            PlaylistImportDialog(context, link, startImmediately = link.isNotEmpty()) {
+            PlaylistImportDialog(
+                context = context,
+                initialLink = link,
+                startImmediately = link.isNotEmpty(),
+                dialogModifier = libraryDialogModifier(),
+                dialogProperties = libraryDialogProperties
+            ) {
                 playlistImportLink = null
             }
         }
@@ -439,11 +446,13 @@ fun MainScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color(0xFF282828))
                         ) {
-                            MiniPlayer(
-                                controller = controller,
-                                onClick = { showFullScreenPlayer = true },
-                                onSleepTimerClick = onSleepTimerClick
-                            )
+                            if (!showFullScreenPlayer) {
+                                MiniPlayer(
+                                    controller = controller,
+                                    onClick = { showFullScreenPlayer = true },
+                                    onSleepTimerClick = onSleepTimerClick
+                                )
+                            }
                         }
                     }
 
@@ -833,9 +842,13 @@ fun MainScreen(
 
             PlayerScreen(
                 controller = controller,
+                modifier = Modifier.zIndex(1f),
                 onBackClick = { showFullScreenPlayer = false },
                 onQueueClick = {},
-                onArtistClick = onArtistClick,
+                onArtistClick = { artist ->
+                    showFullScreenPlayer = false
+                    onArtistClick(artist)
+                },
                 onAlbumClick = onPlayerAlbumClick,
                 onPlaylistClick = { playlistId, title, artist, thumbnail ->
                     showFullScreenPlayer = false

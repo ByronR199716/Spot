@@ -37,7 +37,71 @@ object PlaylistsStore {
 
     // Crea una playlist nueva vacía con el nombre indicado
     suspend fun createPlaylist(context: Any, name: String) {
-        saveNewPlaylist(context, name, emptyList())
+        createLocalPlaylist(context, name)
+    }
+
+    suspend fun createLocalPlaylist(context: Any, name: String, songs: List<FavoriteSong> = emptyList()) {
+        saveNewPlaylist(context, validatedName(name), songs.distinctBy { it.videoId })
+    }
+
+    suspend fun renamePlaylist(context: Any, playlistId: String, name: String) {
+        val cleanName = validatedName(name)
+        editPlaylists(context) { playlists ->
+            playlists.map { if (it.id == playlistId) it.copy(name = cleanName) else it }
+        }
+    }
+
+    suspend fun movePlaylist(context: Any, playlistId: String, delta: Int) {
+        editPlaylists(context) { playlists ->
+            val index = playlists.indexOfFirst { it.id == playlistId }
+            val target = index + delta
+            if (index < 0 || target !in playlists.indices) playlists
+            else playlists.toMutableList().apply { add(target, removeAt(index)) }
+        }
+    }
+
+    private fun validatedName(name: String): String = name.trim().also {
+        require(it.isNotEmpty()) { "El nombre de la playlist no puede estar vacío." }
+    }
+
+    private suspend fun editPlaylists(context: Any, transform: (List<Playlist>) -> List<Playlist>) {
+        ds(context).edit { preferences ->
+            val current = Json.decodeFromString<List<Playlist>>(preferences[PLAYLISTS_KEY] ?: "[]")
+            val updated = transform(current)
+            if (updated != current) preferences[PLAYLISTS_KEY] = Json.encodeToString(updated)
+        }
+    }
+
+    suspend fun deduplicatePlaylists(context: Any, playlistIds: Set<String>): Int {
+        var removed = 0
+        editPlaylists(context) { playlists ->
+            playlists.map { playlist ->
+                if (playlist.id !in playlistIds) playlist
+                else {
+                    val uniqueSongs = playlist.songs.distinctBy { it.videoId }
+                    removed += playlist.songs.size - uniqueSongs.size
+                    playlist.copy(songs = uniqueSongs)
+                }
+            }
+        }
+        return removed
+    }
+
+    // Devuelve la cantidad agregada, o null si la playlist ya no existe.
+    suspend fun addSongsToPlaylist(context: Any, playlistId: String, songs: List<FavoriteSong>): Int? {
+        var added: Int? = null
+        editPlaylists(context) { playlists ->
+            playlists.map { playlist ->
+                if (playlist.id != playlistId) playlist
+                else {
+                    val ids = playlist.songs.mapTo(HashSet()) { it.videoId }
+                    val newSongs = songs.filter { ids.add(it.videoId) }
+                    added = newSongs.size
+                    playlist.copy(songs = playlist.songs + newSongs)
+                }
+            }
+        }
+        return added
     }
 
     suspend fun saveNewPlaylist(context: Any, name: String, songs: List<FavoriteSong>) {
@@ -107,6 +171,10 @@ object PlaylistsStore {
 
     // Agrega una canción a una playlist existente
     suspend fun addSongToPlaylist(context: Any, playlistId: String, song: FavoriteSong, allowDuplicate: Boolean = false) {
+        if (!allowDuplicate) {
+            addSongsToPlaylist(context, playlistId, listOf(song))
+            return
+        }
         ds(context).edit { preferences ->
             val currentJson = preferences[PLAYLISTS_KEY] ?: "[]"
             val currentList = try {
@@ -118,10 +186,7 @@ object PlaylistsStore {
             val index = currentList.indexOfFirst { it.id == playlistId }
             if (index != -1) {
                 val playlist = currentList[index]
-                val alreadyExists = playlist.songs.any { it.videoId == song.videoId }
-                if (!alreadyExists || allowDuplicate) {
-                    currentList[index] = playlist.copy(songs = playlist.songs + song)
-                }
+                currentList[index] = playlist.copy(songs = playlist.songs + song)
             }
 
             preferences[PLAYLISTS_KEY] = Json.encodeToString(currentList)

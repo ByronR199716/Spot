@@ -585,19 +585,7 @@ fun LibraryScreen(
 
     val cleanDuplicateSongsInPlaylists: () -> Unit = {
         coroutineScope.launch {
-            var cleanedCount = 0
-            playlists.forEach { pl ->
-                val uniqueSongs = pl.songs.distinctBy { it.videoId }
-                val diff = pl.songs.size - uniqueSongs.size
-                if (diff > 0) {
-                    cleanedCount += diff
-                    val uniqueIds = uniqueSongs.map { it.videoId }.toSet()
-                    PlaylistsStore.removeSongsFromPlaylist(context, pl.id, uniqueIds)
-                    uniqueSongs.forEach { song ->
-                        PlaylistsStore.addSongToPlaylist(context, pl.id, song, allowDuplicate = false)
-                    }
-                }
-            }
+            val cleanedCount = PlaylistsStore.deduplicatePlaylists(context, playlists.map { it.id }.toSet())
             if (cleanedCount > 0) {
                 snackbarHostState.showSnackbar("Se limpiaron $cleanedCount canciones duplicadas")
             }
@@ -1301,7 +1289,7 @@ fun LibraryScreen(
                                     val message = if (query.isNotBlank())
                                         "No se encontraron podcasts para \"$query\"."
                                     else
-                                        "Aún no seguís ningún podcast. Tocá \"Agregar podcast\" para sumar el primero."
+                                        "Aún no seguís ningún podcast. Tocá + y elegí \"Agregar podcast\" para sumar el primero."
                                     EmptyLibraryMessage(message)
                                 }
                             } else {
@@ -1504,25 +1492,6 @@ fun LibraryScreen(
             }
         }
 
-        ExtendedFloatingActionButton(
-            onClick = {
-                if (activeFilter == LibraryFilter.PODCASTS) onAddPodcastClick()
-                else showCreateMenuSheet = true
-            },
-            containerColor = Color(0xFF1DB954),
-            contentColor = Color.Black,
-            icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
-            text = {
-                Text(
-                    if (activeFilter == LibraryFilter.PODCASTS) "Agregar podcast" else "Nueva",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = 96.dp)
-        )
-
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
@@ -1534,7 +1503,7 @@ fun LibraryScreen(
     // --- DIÁLOGO SELECTOR DE DESCARGA: SOLO AUDIO vs VIDEO (1 o VARIOS TEMAS) ---
     pendingDownloadTarget?.let { targetSongs ->
         val isBatch = targetSongs.size > 1
-        AlertDialog(
+        LibraryAlertDialog(
             onDismissRequest = { pendingDownloadTarget = null },
             containerColor = Color(0xFF1A1A1A),
             shape = RoundedCornerShape(22.dp),
@@ -1864,7 +1833,7 @@ fun LibraryScreen(
     }
 
     playlistPendingDelete?.let { target ->
-        AlertDialog(
+        LibraryAlertDialog(
             onDismissRequest = { playlistPendingDelete = null },
             containerColor = Color(0xFF1A1A1A),
             title = {
@@ -1940,7 +1909,7 @@ fun LibraryScreen(
 
     if (showCreateMenuSheet) {
         val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
+        LibraryBottomSheet(
             onDismissRequest = { showCreateMenuSheet = false },
             sheetState = sheetState,
             containerColor = Color(0xFF1A1A1A),
@@ -1952,10 +1921,25 @@ fun LibraryScreen(
                     fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, bottom = 16.dp)
                 )
 
+                if (activeFilter == LibraryFilter.PODCASTS) {
+                    CreateMenuItem(
+                        icon = Icons.Rounded.Add,
+                        title = "Agregar podcast",
+                        subtitle = "Explorá podcasts para seguir",
+                        onClick = {
+                            coroutineScope.launch {
+                                sheetState.hide()
+                                showCreateMenuSheet = false
+                                onAddPodcastClick()
+                            }
+                        }
+                    )
+                }
+
                 CreateMenuItem(
                     icon = Icons.Rounded.MusicNote,
-                    title = "Playlist",
-                    subtitle = "Crea una playlist con canciones o episodios",
+                    title = "Nueva playlist",
+                    subtitle = "Creá una playlist con canciones o episodios",
                     onClick = {
                         coroutineScope.launch { sheetState.hide() }.invokeOnCompletion {
                             showCreateMenuSheet = false
@@ -2029,7 +2013,7 @@ fun LibraryScreen(
 
     if (showSortSheet) {
         val sheetState = rememberModalBottomSheetState()
-        ModalBottomSheet(
+        LibraryBottomSheet(
             onDismissRequest = { showSortSheet = false },
             sheetState = sheetState,
             containerColor = Color(0xFF1A1A1A),
@@ -2069,7 +2053,7 @@ fun LibraryScreen(
 
     if (showCreateDialog) {
         var playlistName by remember { mutableStateOf("") }
-        AlertDialog(
+        LibraryAlertDialog(
             onDismissRequest = { showCreateDialog = false },
             containerColor = Color(0xFF1A1A1A),
             title = { Text("Nueva playlist", color = textWhite, fontWeight = FontWeight.Bold) },
@@ -2092,12 +2076,11 @@ fun LibraryScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (playlistName.isNotBlank()) {
-                        coroutineScope.launch { PlaylistsStore.createPlaylist(context, playlistName.trim()) }
-                    }
+                TextButton(enabled = playlistName.isNotBlank(), onClick = {
+                    val name = playlistName
                     showCreateDialog = false
-                }) { Text("Crear", color = Color(0xFF1DB954)) }
+                    coroutineScope.launch { PlaylistsStore.createPlaylist(context, name) }
+                }) { Text("Crear", color = if (playlistName.isNotBlank()) Color(0xFF1DB954) else Color.Gray) }
             },
             dismissButton = {
                 TextButton(onClick = { showCreateDialog = false }) { Text("Cancelar", color = Color.Gray) }
@@ -2574,125 +2557,121 @@ private fun SmartPlaylistBottomSheet(
     onRemoveTrack: (SearchResult) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    LibraryBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF161616)
+        containerColor = Color(0xFF161616),
+        scrollContent = false
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(bottom = 24.dp)
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = smartPlaylist.badge,
-                        color = smartPlaylist.accentColor,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = smartPlaylist.title,
-                        color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "${smartPlaylist.songs.size} canciones seleccionadas",
-                        color = Color.Gray,
-                        fontSize = 12.sp
-                    )
-                }
-                IconButton(onClick = onDownloadAll) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = "Descargar lista en Audio o Video",
-                        tint = smartPlaylist.accentColor
-                    )
-                }
-                OutlinedButton(
-                    onClick = onSaveAsLocalPlaylist,
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Text("Guardar", color = Color.White, fontSize = 12.sp)
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                Button(
-                    onClick = onPlayAll,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = smartPlaylist.accentColor,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(50)
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Play", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 380.dp)
-            ) {
-                itemsIndexed(
-                    items = smartPlaylist.songs,
-                    key = { idx, s -> "smart_track_${idx}_${s.videoId}" }
-                ) { idx, song ->
+            item {
+                Column {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onTrackClick(idx) }
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AsyncImage(
-                            model = songArtworkUri(LocalContext.current, song.videoId, song.thumbnail),
-                            contentDescription = song.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color.DarkGray)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = song.title,
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = smartPlaylist.badge,
+                                color = smartPlaylist.accentColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
                             Text(
-                                text = song.artist,
+                                text = smartPlaylist.title,
+                                color = Color.White,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "${smartPlaylist.songs.size} canciones seleccionadas",
                                 color = Color.Gray,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontSize = 12.sp
                             )
                         }
-                        IconButton(
-                            onClick = { onRemoveTrack(song) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
+                        IconButton(onClick = onDownloadAll) {
                             Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Quitar canción",
-                                tint = Color.Gray,
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Descargar lista en Audio o Video",
+                                tint = smartPlaylist.accentColor
                             )
                         }
+                        OutlinedButton(
+                            onClick = onSaveAsLocalPlaylist,
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text("Guardar", color = Color.White, fontSize = 12.sp)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Button(
+                            onClick = onPlayAll,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = smartPlaylist.accentColor,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Play", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+            itemsIndexed(
+                items = smartPlaylist.songs,
+                key = { idx, s -> "smart_track_${idx}_${s.videoId}" }
+            ) { idx, song ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onTrackClick(idx) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = songArtworkUri(LocalContext.current, song.videoId, song.thumbnail),
+                        contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.DarkGray)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = song.title,
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = song.artist,
+                            color = Color.Gray,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { onRemoveTrack(song) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Quitar canción",
+                            tint = Color.Gray,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -3795,7 +3774,7 @@ private fun SpotifyPermissionSettingsDialog(
     onGoToSettings: () -> Unit,
     onCancel: () -> Unit
 ) {
-    AlertDialog(
+    LibraryAlertDialog(
         onDismissRequest = onCancel,
         containerColor = Color.White,
         shape = RoundedCornerShape(20.dp),
@@ -3861,12 +3840,15 @@ private fun scanDeviceAudioFiles(context: android.content.Context): List<SearchR
         MediaStore.Audio.Media.DURATION,
         MediaStore.Audio.Media.DATE_MODIFIED
     )
+    val columns = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        projection + MediaStore.MediaColumns.VOLUME_NAME
+    } else projection
     val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
     val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
     try {
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            projection,
+            columns,
             selection,
             null,
             sortOrder
@@ -3876,11 +3858,16 @@ private fun scanDeviceAudioFiles(context: android.content.Context): List<SearchR
             val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
             val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+            val volumeCol = cursor.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
             while (cursor.moveToNext() && results.size < 250) {
                 val id = cursor.getLong(idCol)
                 val title = cursor.getString(titleCol) ?: "Audio local"
                 val artist = cursor.getString(artistCol)?.takeIf { it != "<unknown>" } ?: "Archivo local"
                 val durationSec = (cursor.getLong(durCol) / 1000L).toInt().coerceAtLeast(1)
+                val volume = if (volumeCol >= 0) cursor.getString(volumeCol) else null
+                val collection = volume?.let(MediaStore.Audio.Media::getContentUri)
+                    ?: MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                val artworkTrackUri = ContentUris.withAppendedId(collection, id)
                 val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                 results.add(
                     SearchResult(
@@ -3888,7 +3875,7 @@ private fun scanDeviceAudioFiles(context: android.content.Context): List<SearchR
                         title = title,
                         artist = artist,
                         duration = durationSec,
-                        thumbnail = localArtworkUri(context, contentUri, cursor.getLong(modifiedCol)).toString(),
+                        thumbnail = localArtworkUri(context, artworkTrackUri, cursor.getLong(modifiedCol)).toString(),
                         views = "Local",
                         durationText = "",
                         publishedTime = ""
