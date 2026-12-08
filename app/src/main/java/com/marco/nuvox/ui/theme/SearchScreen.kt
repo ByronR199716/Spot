@@ -1570,7 +1570,14 @@ fun SearchScreen(
                 pinSongShortcut(context, song)
                 songForOptionsSheet = null
             },
-            onDismiss = { songForOptionsSheet = null }
+            onDismiss = { songForOptionsSheet = null },
+            onGoToArtist = if (song.artist.isNotBlank()) {
+                { songForOptionsSheet = null; com.marco.nuvox.ui.SpotNav.goToArtists(song.artist) }
+            } else null,
+            onGoToAlbum = {
+                songForOptionsSheet = null
+                com.marco.nuvox.ui.SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist)
+            }
         )
     }
 

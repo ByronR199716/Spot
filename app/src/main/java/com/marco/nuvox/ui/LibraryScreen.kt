@@ -1749,7 +1749,14 @@ fun LibraryScreen(
                 pinSongShortcut(context, song)
                 songForOptionsSheet = null
             },
-            onDismiss = { songForOptionsSheet = null }
+            onDismiss = { songForOptionsSheet = null },
+            onGoToArtist = if (song.artist.isNotBlank()) {
+                { songForOptionsSheet = null; SpotNav.goToArtists(song.artist) }
+            } else null,
+            onGoToAlbum = {
+                songForOptionsSheet = null
+                SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist)
+            }
         )
     }
 

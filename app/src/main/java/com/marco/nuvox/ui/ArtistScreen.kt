@@ -82,7 +82,9 @@ fun ArtistScreen(
     onSongClick: (List<SearchResult>, Int) -> Unit,
     // (álbum/single tocado, nombre del artista actual — para usarlo como fallback
     // de artista en las canciones del álbum si YT Music no lo trae por fila)
-    onReleaseClick: (ArtistAlbum, String) -> Unit = { _, _ -> }
+    onReleaseClick: (ArtistAlbum, String) -> Unit = { _, _ -> },
+    // SpotMusic: "Ver todos" (enlace a la discografía, título de la sección, nombre del artista)
+    onSeeAllReleases: (com.marco.nuvox.data.ArtistReleasesLink, String, String) -> Unit = { _, _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -359,12 +361,9 @@ fun ArtistScreen(
             if (albums.isNotEmpty()) {
                 item { Spacer(modifier = Modifier.height(24.dp)) }
                 item {
-                    Text(
-                        text = "Álbumes",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    SectionHeaderWithSeeAll(
+                        title = "Álbumes",
+                        onSeeAll = details?.albumsMore?.let { link -> { onSeeAllReleases(link, "Álbumes", artistName) } }
                     )
                 }
                 item {
@@ -389,12 +388,9 @@ fun ArtistScreen(
             if (singles.isNotEmpty()) {
                 item { Spacer(modifier = Modifier.height(24.dp)) }
                 item {
-                    Text(
-                        text = "Singles y EPs",
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    SectionHeaderWithSeeAll(
+                        title = "Singles y EPs",
+                        onSeeAll = details?.singlesMore?.let { link -> { onSeeAllReleases(link, "Singles y EPs", artistName) } }
                     )
                 }
                 item {
@@ -469,6 +465,30 @@ fun ArtistSongRow(
         }
         IconButton(onClick = onAddToPlaylist) {
             Icon(Icons.Rounded.MoreVert, contentDescription = "Más", tint = Color.Gray, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+/** Título de sección con "Ver todos" a la derecha (solo si YouTube Music da la discografía completa). */
+@Composable
+private fun SectionHeaderWithSeeAll(title: String, onSeeAll: (() -> Unit)?) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.weight(1f)
+        )
+        if (onSeeAll != null) {
+            androidx.compose.material3.TextButton(onClick = onSeeAll) {
+                Text("Ver todos", color = Color(0xFFB3B3B3), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

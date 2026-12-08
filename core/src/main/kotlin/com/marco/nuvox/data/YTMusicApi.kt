@@ -46,6 +46,12 @@ data class ArtistAlbum(
     val thumbnail: String
 )
 
+/** Enlace de YouTube Music a la discografía completa de una sección del artista ("Ver todo"). */
+data class ArtistReleasesLink(
+    val browseId: String,
+    val params: String?
+)
+
 data class ArtistDetails(
     val name: String,
     val thumbnail: String,
@@ -54,7 +60,10 @@ data class ArtistDetails(
     val subscriberCount: String?,
     val topSongs: List<SearchResult>,
     val albums: List<ArtistAlbum>,
-    val singles: List<ArtistAlbum>
+    val singles: List<ArtistAlbum>,
+    // SpotMusic: "Ver todos" de Álbumes y de Singles y EPs (null si YouTube no da más).
+    val albumsMore: ArtistReleasesLink? = null,
+    val singlesMore: ArtistReleasesLink? = null
 )
 
 // --- Modelos para "Moods & Genres" (grilla de "Explorar" en Buscar) ---
@@ -1852,6 +1861,67 @@ object YTMusicApi {
         }
     }
 
+    /**
+     * SpotMusic: discografía completa de una sección del artista (lo que abre "Ver todo" en YouTube Music).
+     * Sigue las continuaciones para artistas con muchos lanzamientos (máx. 10 páginas).
+     */
+    suspend fun getArtistReleases(link: ArtistReleasesLink): List<ArtistAlbum> = withContext(Dispatchers.IO) {
+        val out = LinkedHashMap<String, ArtistAlbum>()
+        try {
+            val payload = JSONObject().apply {
+                put("context", JSONObject(buildContext()))
+                put("browseId", link.browseId)
+                if (!link.params.isNullOrBlank()) put("params", link.params)
+            }
+            var response = postJson(BROWSE_URL, payload.toString(), tag = "SpotArtistReleases")?.let { JSONObject(it) }
+            var pages = 0
+            while (response != null && pages < 10) {
+                pages++
+                val items = mutableListOf<JSONObject>()
+                findAllObjectsByKey(response, "musicTwoRowItemRenderer", items)
+                for (item in items) {
+                    val browseId = item.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optString("browseId")?.takeIf { it.isNotBlank() } ?: continue
+                    val title = item.optJSONObject("title")
+                        ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: "Desconocido"
+                    val runs = item.optJSONObject("subtitle")?.optJSONArray("runs")
+                    val subtitle = buildString {
+                        if (runs != null) for (i in 0 until runs.length()) append(runs.optJSONObject(i)?.optString("text").orEmpty())
+                    }.trim()
+                    out.putIfAbsent(
+                        browseId,
+                        ArtistAlbum(
+                            browseId = browseId,
+                            title = title,
+                            subtitle = subtitle,
+                            thumbnail = extractThumbnailUrl(item.optJSONObject("thumbnailRenderer"))
+                        )
+                    )
+                }
+                val token = findContinuationToken(response) ?: break
+                val next = JSONObject().apply { put("context", JSONObject(buildContext())) }
+                response = postJson("$BROWSE_URL&ctoken=$token&continuation=$token&type=next", next.toString(), tag = "SpotArtistReleases")
+                    ?.let { JSONObject(it) }
+            }
+        } catch (e: Exception) {
+            PlatformLog.e("SpotArtistReleases", "Fallo obteniendo la discografía: ${e.message}", e)
+        }
+        out.values.toList()
+    }
+
+    private fun findContinuationToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("nextContinuationData")?.optString("continuation")?.takeIf { it.isNotBlank() }?.let { return it }
+                node.optJSONObject("continuationCommand")?.optString("token")?.takeIf { it.isNotBlank() }?.let { return it }
+                for (k in node.keys()) findContinuationToken(node.opt(k))?.let { return it }
+            }
+            is JSONArray -> for (i in 0 until node.length()) findContinuationToken(node.opt(i))?.let { return it }
+        }
+        return null
+    }
+
     suspend fun getLatestReleasesForArtists(artistNames: List<String>): List<NewRelease> =
         withContext(Dispatchers.IO) {
             val allReleases = mutableListOf<NewRelease>()
@@ -2638,10 +2708,13 @@ object YTMusicApi {
 
         val albums = mutableListOf<ArtistAlbum>()
         val singles = mutableListOf<ArtistAlbum>()
+        var albumsMore: ArtistReleasesLink? = null
+        var singlesMore: ArtistReleasesLink? = null
 
         for (carousel in carouselShelves) {
-            val headerTitle = carousel.optJSONObject("header")
+            val header = carousel.optJSONObject("header")
                 ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+            val headerTitle = header
                 ?.optJSONObject("title")
                 ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: ""
 
@@ -2652,6 +2725,21 @@ object YTMusicApi {
 
                 else -> null
             } ?: continue
+
+            // "Ver todo": YouTube lo pone en el botón del encabezado o en el propio título.
+            val moreEndpoint = (header?.optJSONObject("moreContentButton")
+                ?.optJSONObject("buttonRenderer")
+                ?.optJSONObject("navigationEndpoint")
+                ?: header?.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)
+                    ?.optJSONObject("navigationEndpoint"))
+                ?.optJSONObject("browseEndpoint")
+            val moreLink = moreEndpoint?.optString("browseId")?.takeIf { it.isNotBlank() }?.let {
+                ArtistReleasesLink(it, moreEndpoint.optString("params").takeIf { p -> p.isNotBlank() })
+            }
+            if (moreLink != null) {
+                if (targetList === singles) { if (singlesMore == null) singlesMore = moreLink }
+                else if (albumsMore == null) albumsMore = moreLink
+            }
 
             val contents = carousel.optJSONArray("contents") ?: continue
             for (i in 0 until contents.length()) {
@@ -2687,7 +2775,9 @@ object YTMusicApi {
             subscriberCount = subscriberCount,
             topSongs = topSongs,
             albums = albums,
-            singles = singles
+            singles = singles,
+            albumsMore = albumsMore,
+            singlesMore = singlesMore
         )
     }
 

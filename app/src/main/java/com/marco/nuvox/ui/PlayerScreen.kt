@@ -834,24 +834,29 @@ fun PlayerScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    // SpotMusic: título → álbum de la canción; artista → artista (lista si son varios).
+                    SpotLinkText(
                         text = currentMediaItem?.mediaMetadata?.title?.toString() ?: "Sin título",
                         color = Color.White,
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        enabled = currentMediaItem?.mediaId != null,
+                        onClick = {
+                            val item = currentMediaItem ?: return@SpotLinkText
+                            SpotNav.openAlbumForSong?.invoke(
+                                item.mediaId,
+                                item.mediaMetadata.title?.toString().orEmpty(),
+                                currentArtistName.orEmpty()
+                            )
+                        }
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
+                    SpotLinkText(
                         text = currentArtistName ?: "Artista desconocido",
                         color = Color(0xFFB3B3B3),
                         fontSize = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(enabled = currentArtistName != null) {
-                            onArtistClick(currentArtistName!!)
-                        }
+                        enabled = currentArtistName != null,
+                        onClick = { SpotNav.goToArtists(currentArtistName.orEmpty()) }
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(

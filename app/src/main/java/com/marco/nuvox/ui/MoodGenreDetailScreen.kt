@@ -458,6 +458,15 @@ fun MoodGenreDetailScreen(
                         tell("La sección Fijados alcanzó su límite.")
                     }
                 }
+            },
+            onGoToArtist = song?.takeIf { it.artist.isNotBlank() }?.let { s ->
+                { option = null; SpotNav.goToArtists(s.artist) }
+            },
+            onGoToAlbum = song?.let { s ->
+                {
+                    option = null
+                    SpotNav.openAlbumForSong?.invoke(s.videoId, s.title, s.artist)
+                }
             }
         )
     }

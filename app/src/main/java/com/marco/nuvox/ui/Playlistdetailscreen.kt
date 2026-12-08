@@ -408,6 +408,31 @@ fun PlaylistDetailScreen(
         val statusBarTopPx = WindowInsets.statusBars.getTop(density)
         val listState = rememberLazyListState()
         val screenBg = Color(0xFF121212)
+
+        // SpotMusic: canción a resaltar al llegar con "Ir al álbum" (se consume una sola vez).
+        val highlightRequest = remember(playlistId) {
+            val id = SpotNav.pendingHighlightVideoId
+            val title = SpotNav.pendingHighlightTitle
+            SpotNav.pendingHighlightVideoId = null
+            SpotNav.pendingHighlightTitle = null
+            if (id == null && title == null) null else id.orEmpty() to title.orEmpty()
+        }
+        var highlightDone by remember(playlistId) { mutableStateOf(false) }
+        var flashVideoId by remember(playlistId) { mutableStateOf<String?>(null) }
+        LaunchedEffect(visibleSongs, highlightRequest) {
+            val (wantedId, wantedTitle) = highlightRequest ?: return@LaunchedEffect
+            if (highlightDone || visibleSongs.isEmpty()) return@LaunchedEffect
+            fun norm(t: String) = t.lowercase().replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
+            var idx = visibleSongs.indexOfFirst { it.videoId == wantedId }
+            if (idx < 0 && wantedTitle.isNotBlank()) idx = visibleSongs.indexOfFirst { norm(it.title) == norm(wantedTitle) }
+            highlightDone = true
+            if (idx < 0) return@LaunchedEffect
+            val firstSongItem = 1 + (if (songsAsResults.isNotEmpty()) 1 else 0)
+            runCatching { listState.animateScrollToItem((firstSongItem + idx - 2).coerceAtLeast(0)) }
+            flashVideoId = visibleSongs[idx].videoId
+            kotlinx.coroutines.delay(2500)
+            flashVideoId = null
+        }
         val shuffleOn by com.marco.nuvox.player.PlaybackQueue.shuffleEnabledFlow.collectAsState()
 
         // Color de la portada para el degradado (se calcula una vez por portada).
@@ -701,6 +726,11 @@ fun PlaylistDetailScreen(
                 }
             } else {
                 itemsIndexed(visibleSongs, key = { idx, s -> "playlist_song_${s.videoId}_$idx" }) { index, song ->
+                    Box(
+                        Modifier.background(
+                            if (song.videoId == flashVideoId) Color(0x559B3CF0) else Color.Transparent
+                        )
+                    ) {
                     PlaylistSongRow(
                         song = song,
                         isFavorite = favoriteIds.contains(song.videoId),
@@ -727,6 +757,7 @@ fun PlaylistDetailScreen(
                             }
                         }
                     )
+                    }
                 }
             }
 

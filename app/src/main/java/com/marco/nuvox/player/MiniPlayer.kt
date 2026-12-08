@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import coil.compose.AsyncImage
@@ -142,20 +143,28 @@ fun MiniPlayer(
                     .weight(1f)
                     .padding(end = 4.dp)
             ) {
-                Text(
+                // SpotMusic: título → álbum de la canción; artista → artista (lista si son varios).
+                val miniArtist = currentMediaItem?.mediaMetadata?.artist?.toString()
+                com.marco.nuvox.ui.SpotLinkText(
                     text = currentMediaItem?.mediaMetadata?.title?.toString() ?: "Desconocido",
                     color = Color.White,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    onClick = {
+                        val item = currentMediaItem ?: return@SpotLinkText
+                        com.marco.nuvox.ui.SpotNav.openAlbumForSong?.invoke(
+                            item.mediaId,
+                            item.mediaMetadata.title?.toString().orEmpty(),
+                            miniArtist.orEmpty()
+                        )
+                    }
                 )
-                Text(
-                    text = currentMediaItem?.mediaMetadata?.artist?.toString() ?: "Artista",
+                com.marco.nuvox.ui.SpotLinkText(
+                    text = miniArtist ?: "Artista",
                     color = TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontSize = 12.sp,
+                    enabled = !miniArtist.isNullOrBlank(),
+                    onClick = { com.marco.nuvox.ui.SpotNav.goToArtists(miniArtist.orEmpty()) }
                 )
             }
 

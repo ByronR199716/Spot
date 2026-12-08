@@ -188,6 +188,38 @@ fun MainScreen(
             )
         }
 
+    // SpotMusic: atajos para "Ir al álbum" / "Ir al artista" desde menús, reproductor y minirreproductor.
+    androidx.compose.runtime.DisposableEffect(navController) {
+        SpotNav.openArtist = { name ->
+            showFullScreenPlayer = false
+            onArtistClick(name)
+        }
+        SpotNav.openAlbumForSong = { videoId, songTitle, songArtist ->
+            coroutineScope.launch {
+                val album = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.marco.nuvox.data.YTMusicApi.getSongAlbum(videoId)
+                }
+                if (album == null) {
+                    // Videos (videoclips, en vivo) a veces no tienen álbum: se abre el artista.
+                    android.widget.Toast.makeText(
+                        context,
+                        "Esta canción no tiene álbum. Te llevo al artista.",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    SpotNav.goToArtists(songArtist)
+                } else {
+                    SpotNav.pendingHighlightVideoId = videoId
+                    SpotNav.pendingHighlightTitle = songTitle
+                    onPlayerAlbumClick(album.browseId, album.title, album.artist, album.thumbnail)
+                }
+            }
+        }
+        onDispose {
+            SpotNav.openArtist = null
+            SpotNav.openAlbumForSong = null
+        }
+    }
+
     val onPlaylistClick: (String) -> Unit = { playlistId ->
         navController.navigate("playlist/${Uri.encode(playlistId)}")
     }
@@ -632,6 +664,36 @@ fun MainScreen(
                             artistName = Uri.decode(encodedName),
                             onBackClick = { navController.popBackStack() },
                             onSongClick = onSongClick,
+                            onReleaseClick = onArtistReleaseClick,
+                            onSeeAllReleases = { link, section, artist ->
+                                navController.navigate(
+                                    "artistreleases/${Uri.encode(link.browseId)}" +
+                                            "?params=${Uri.encode(link.params.orEmpty())}" +
+                                            "&section=${Uri.encode(section)}" +
+                                            "&artist=${Uri.encode(artist)}"
+                                )
+                            }
+                        )
+                    }
+
+                    // SpotMusic: discografía completa ("Ver todos" en la pantalla del artista)
+                    composable(
+                        route = "artistreleases/{browseId}?params={params}&section={section}&artist={artist}",
+                        arguments = listOf(
+                            navArgument("browseId") { type = NavType.StringType },
+                            navArgument("params") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("section") { type = NavType.StringType; defaultValue = "" },
+                            navArgument("artist") { type = NavType.StringType; defaultValue = "" }
+                        )
+                    ) { backStackEntry ->
+                        val args = backStackEntry.arguments
+                        val browseId = Uri.decode(args?.getString("browseId").orEmpty())
+                        val params = Uri.decode(args?.getString("params").orEmpty()).ifBlank { null }
+                        ArtistReleasesScreen(
+                            link = com.marco.nuvox.data.ArtistReleasesLink(browseId, params),
+                            sectionTitle = Uri.decode(args?.getString("section").orEmpty()).ifBlank { "Discografía" },
+                            artistName = Uri.decode(args?.getString("artist").orEmpty()),
+                            onBackClick = { navController.popBackStack() },
                             onReleaseClick = onArtistReleaseClick
                         )
                     }
@@ -878,6 +940,9 @@ fun MainScreen(
         songsForPlaylistDialog?.let { songs ->
             AddToPlaylistDialog(songs = songs, onDismiss = { songsForPlaylistDialog = null })
         }
+
+        // Lista para elegir artista cuando la canción tiene varios.
+        SpotArtistChooser()
 
         if (showAddPodcastDialog) {
             AddPodcastDialog(

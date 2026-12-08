@@ -1286,7 +1286,11 @@ fun HomeScreen(
                         menuTarget = null
                         onArtistClick(song.artist)
                     }
-                } else null
+                } else null,
+                onGoToAlbum = {
+                    menuTarget = null
+                    SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist)
+                }
             )
         }
         is HomeMenuTarget.CatalogPlaylist -> {
