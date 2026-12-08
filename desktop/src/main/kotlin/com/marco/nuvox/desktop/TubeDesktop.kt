@@ -28,11 +28,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.marco.nuvox.data.KeyValueStores
 import com.marco.nuvoxtube.*
@@ -189,8 +192,10 @@ internal fun TubeDesktop(
         podcastPlayback = request != null || (tab == "Inicio" && category == "Podcasts")
         playback = TubePlayback().apply { position = positionMs.coerceAtLeast(0) }
         state.queue.removeAll { it.id == video.id }
-        playing = library.downloads().firstOrNull { it.id == video.id && it.isDownloaded }
+        val shortForm = tab == "Shorts" || video.isShortForm
+        val resolved = library.downloads().firstOrNull { it.id == video.id && it.isDownloaded }
             ?: video.takeIf { it.isDownloaded } ?: video.copy(localPath = null)
+        playing = if (shortForm && !resolved.isShortForm) resolved.copy(isShortForm = true) else resolved
     }
     fun leaveVideo() {
         playing = null
@@ -277,10 +282,11 @@ internal fun TubeDesktop(
                     }
                 }
             }
+            val isShort = tab == "Shorts" || video.isShortForm
             val index = videos.indexOfFirst { it.id == video.id }
             val previous = videos.getOrNull(index - 1)?.let { { play(it) } }
             val upcoming = state.queue.firstOrNull() ?: videos.getOrNull(index + 1)?.takeIf { index >= 0 }
-                ?: related.firstOrNull()
+                ?: if (isShort) related.firstOrNull { it.isShortForm } ?: related.firstOrNull() else related.firstOrNull()
             val next = upcoming?.let { { play(it) } }
             val autoNext = tab == "Shorts" || state.queue.isNotEmpty()
             val onStarted: () -> Unit = {
@@ -297,7 +303,7 @@ internal fun TubeDesktop(
                 if (!isLocal) WatchAction(Icons.Filled.Headphones, "Solo audio", action = switchToAudio)
             }
             if (separate) {
-                TubePlayerWindow(video, previous, next, autoNext, { separate = false }, onStarted, playback, audioAction)
+                TubePlayerWindow(video, previous, next, autoNext, { separate = false }, onStarted, playback, isShort, audioAction)
             }
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!full) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -320,7 +326,8 @@ internal fun TubeDesktop(
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             segments = segments,
                             onSeparate = { separate = true },
-                            onFullScreen = { full = it }
+                            onFullScreen = { full = it },
+                            isShort = isShort
                         ) {
                             audioAction()
                             if (!isLocal) {
@@ -394,11 +401,17 @@ val onChannel: (TubeSubscription) -> Unit = { sub ->
                 loading || (tab == "Suscripciones" && activeSubscriptionFeed == null) -> CircularProgressIndicator()
                 error != null -> { Text(error.orEmpty()); TextButton(onClick = { reload++ }) { Text("Reintentar") } }
                 else -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val columns = ((maxWidth + 20.dp) / 244.dp).toInt().coerceIn(1, 4)
+                    val isShortsTab = tab == "Shorts"
+                    val columns = if (isShortsTab) {
+                        shortsGridColumns(maxWidth)
+                    } else {
+                        ((maxWidth + 20.dp) / 244.dp).toInt().coerceIn(1, 4)
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns), state = grid,
                         contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (isShortsTab) 16.dp else 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isShortsTab) 22.dp else 24.dp)
                     ) {
                         if (subscriptions.isNotEmpty() && (tab == "Suscripciones" || tab == "Inicio" && category == "Todo")) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -416,7 +429,7 @@ val onChannel: (TubeSubscription) -> Unit = { sub ->
                                 else -> "No se encontraron videos."
                             }, color = colors.onSurfaceVariant)
                         }
-                        items(videos.take(visibleCount), key = { it.id }) { item ->
+                        items(videos.take(visibleCount), key = { if (isShortsTab) "short:${it.id}" else it.id }) { item ->
                             val offline = remember(item.id, state.revision) { library.downloads().any { it.id == item.id && it.isDownloaded } }
                             val savedForLater = item.id in savedIds
                             val listen = {
@@ -440,12 +453,22 @@ val onChannel: (TubeSubscription) -> Unit = { sub ->
                                 add(ContextMenuItem("Descargar audio") { onDownloadAudio(item) })
                                 if (offline || tab == "Descargas") add(ContextMenuItem("Borrar descarga de video") { state.delete(item) })
                             }
-                            TubeCard(item, availableActions, onPlay = { play(item) }, onChannel = { openChannel(item) }) {
-                                TubeQuickAction(if (savedForLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, laterLabel) {
-                                    watchLater(item)
+                            if (isShortsTab) {
+                                TubeShortCard(item, availableActions, onPlay = { play(item) }, onChannel = { openChannel(item) }) {
+                                    TubeQuickAction(if (savedForLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, laterLabel, compact = true) {
+                                        watchLater(item)
+                                    }
+                                    TubeQuickAction(Icons.Filled.Headphones, "Reproducir solo audio", compact = true, action = listen)
+                                    if (canDownload) TubeQuickAction(Icons.Filled.Download, "Descargar video", compact = true, action = download)
                                 }
-                                TubeQuickAction(Icons.Filled.Headphones, "Reproducir solo audio", action = listen)
-                                if (canDownload) TubeQuickAction(Icons.Filled.Download, "Descargar video", action = download)
+                            } else {
+                                TubeCard(item, availableActions, onPlay = { play(item) }, onChannel = { openChannel(item) }) {
+                                    TubeQuickAction(if (savedForLater) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder, laterLabel) {
+                                        watchLater(item)
+                                    }
+                                    TubeQuickAction(Icons.Filled.Headphones, "Reproducir solo audio", action = listen)
+                                    if (canDownload) TubeQuickAction(Icons.Filled.Download, "Descargar video", action = download)
+                                }
                             }
                         }
                         if (visibleCount < videos.size) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -592,6 +615,128 @@ private fun TubeNotice(state: DesktopTubeState) {
     }
 }
 
+internal fun shortsGridColumns(maxWidth: Dp): Int =
+    ((maxWidth + 16.dp) / 184.dp).toInt().coerceIn(5, 6)
+
+@Composable
+private fun TubeShortCard(
+    video: TubeVideo,
+    actions: List<ContextMenuItem>,
+    onPlay: () -> Unit,
+    onChannel: () -> Unit,
+    quickActions: @Composable RowScope.() -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showActions = hovered || focused || menu
+    val shape = RoundedCornerShape(14.dp)
+    val colors = MaterialTheme.colorScheme
+    ContextMenuArea(items = { actions }) {
+        Column(Modifier.hoverable(interaction).onFocusChanged { focused = it.hasFocus }.focusGroup()) {
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(9f / 16f).clip(shape)
+                    .background(colors.surfaceVariant).clickable(onClick = onPlay)
+            ) {
+                RemoteImage(video.thumbnail, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.36f)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f))))
+                )
+                if (showActions) Row(
+                    Modifier.align(Alignment.TopEnd).padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    content = quickActions
+                )
+                if (video.isShortForm) {
+                    ShortsBadge(Modifier.align(Alignment.BottomStart).padding(8.dp))
+                }
+                val durationBadge = video.durationText.ifBlank { formatDurationSeconds(video.durationSeconds) }
+                if (durationBadge.isNotBlank()) {
+                    Text(
+                        durationBadge,
+                        Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                            .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = .72f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        video.title,
+                        Modifier.clickable(onClick = onPlay),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        Modifier.padding(top = 2.dp).clickable(onClick = onChannel),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (video.channelAvatar.isNotBlank()) {
+                            AccountAvatar(
+                                video.channelAvatar,
+                                video.channel.firstOrNull()?.uppercase(),
+                                Modifier.size(16.dp).clip(CircleShape)
+                            )
+                        }
+                        Text(
+                            video.channel,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    val viewsText = video.views.ifBlank { video.published }
+                    if (viewsText.isNotBlank()) {
+                        Text(
+                            viewsText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+                Box(Modifier.size(28.dp)) {
+                    if (showActions) {
+                        IconButton({ menu = true }, Modifier.fillMaxSize()) {
+                            Icon(Icons.Filled.MoreVert, "Más acciones", Modifier.size(16.dp))
+                        }
+                        DropdownMenu(menu, { menu = false }) {
+                            actions.forEach { action ->
+                                DropdownMenuItem({ Text(action.label) }, { menu = false; action.onClick() })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortsBadge(modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(Icons.Filled.Bolt, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
+        Text("Shorts", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+    }
+}
+
 @Composable
 private fun TubeCard(
     video: TubeVideo,
@@ -615,6 +760,9 @@ private fun TubeCard(
                     Modifier.align(Alignment.TopEnd).padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp), content = quickActions
                 )
+                if (video.isShortForm) {
+                    ShortsBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
+                }
                 val badge = video.durationText.ifBlank { formatDurationSeconds(video.durationSeconds) }
                 if (badge.isNotBlank()) Text(badge, Modifier.align(Alignment.BottomEnd).padding(6.dp)
                     .clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = .72f)).padding(horizontal = 5.dp, vertical = 2.dp),
@@ -652,9 +800,16 @@ private fun TubeCard(
 }
 
 @Composable
-private fun TubeQuickAction(icon: ImageVector, label: String, action: () -> Unit) {
-    IconButton(action, Modifier.size(36.dp).clip(CircleShape).background(Color.Black.copy(alpha = .78f))) {
-        Icon(icon, label, Modifier.size(18.dp), tint = Color.White)
+private fun TubeQuickAction(icon: ImageVector, label: String, compact: Boolean = false, action: () -> Unit) {
+    val size = if (compact) 30.dp else 36.dp
+    val iconSize = if (compact) 16.dp else 18.dp
+    IconButton(
+        action,
+        Modifier.size(size).clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.84f))
+            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+    ) {
+        Icon(icon, label, Modifier.size(iconSize), tint = Color.White)
     }
 }
 

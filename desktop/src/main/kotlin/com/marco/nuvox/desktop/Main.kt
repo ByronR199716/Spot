@@ -5,6 +5,7 @@ import androidx.compose.ui.res.loadImageBitmap
 import androidx.compose.ui.res.useResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,6 +19,7 @@ import androidx.compose.animation.togetherWith
 import com.marco.nuvox.player.SmartPlaylistsProvider
 import com.marco.nuvox.player.SimilarSongsEngine
 import com.marco.nuvox.data.PlayStatsStore
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ContextMenuArea
@@ -27,10 +29,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -88,6 +94,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Home
@@ -130,8 +138,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -160,13 +166,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
@@ -178,21 +193,26 @@ import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
@@ -958,6 +978,11 @@ fun main() {
             size = savedBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: DpSize(1360.dp, 860.dp),
             position = savedBounds?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition.PlatformDefault
         )
+        LaunchedEffect(partyMode) {
+            if (!partyMode && mainWindowState.placement == WindowPlacement.Fullscreen) {
+                mainWindowState.placement = WindowPlacement.Floating
+            }
+        }
         LaunchedEffect(mainWindowState, DesktopLayoutPreferences.rememberWindow) {
             if (DesktopLayoutPreferences.rememberWindow) {
                 snapshotFlow { Triple(mainWindowState.position, mainWindowState.size, mainWindowState.placement) }
@@ -1082,6 +1107,10 @@ fun main() {
                         },
                         partyMode = partyMode,
                         onPartyMode = { partyMode = it },
+                        isFullscreen = mainWindowState.placement == WindowPlacement.Fullscreen,
+                        onToggleFullscreen = {
+                            mainWindowState.placement = togglePartyWindowPlacement(mainWindowState.placement)
+                        },
                         focusSearchTick = focusSearchTick,
                         navigationShortcut = navigationShortcut,
                         onShortcutHandled = { navigationShortcut = null },
@@ -2774,14 +2803,18 @@ private fun rememberRemoteImage(url: String): ImageBitmap? {
 }
 
 @Composable
-internal fun RemoteImage(url: String, modifier: Modifier = Modifier) {
+internal fun RemoteImage(
+    url: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
     val bmp = rememberRemoteImage(url)
     Box(modifier.background(CardBg), contentAlignment = Alignment.Center) {
         if (bmp != null) {
             Image(
                 bitmap = bmp,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -3333,28 +3366,264 @@ internal fun SongList(
     }
 }
 
+internal fun togglePartyWindowPlacement(current: WindowPlacement): WindowPlacement =
+    if (current == WindowPlacement.Fullscreen) WindowPlacement.Floating else WindowPlacement.Fullscreen
+
+internal fun sliderFraction(value: Float, valueRange: ClosedFloatingPointRange<Float>): Float {
+    val span = valueRange.endInclusive - valueRange.start
+    return if (span > 0f) ((value - valueRange.start) / span).coerceIn(0f, 1f) else 0f
+}
+
+internal fun sliderValueFromOffset(
+    x: Float,
+    widthPx: Float,
+    padPx: Float,
+    valueRange: ClosedFloatingPointRange<Float>
+): Float {
+    val span = valueRange.endInclusive - valueRange.start
+    if (span <= 0f) return valueRange.start
+    val usable = (widthPx - 2f * padPx).coerceAtLeast(1f)
+    val fraction = ((x - padPx) / usable).coerceIn(0f, 1f)
+    return valueRange.start + fraction * span
+}
+
 @Composable
-private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
-    val artwork = rememberPlaybackArtwork(player.current)
-    val tint = rememberCoverTint(artwork.bitmap)
-    val palette = LocalDesktopPalette.current
-    val background = when (palette) {
-        DesktopPalette.NIGHT -> Brush.verticalGradient(listOf(tint, RailBg))
-        DesktopPalette.VIOLET -> Brush.radialGradient(listOf(tint, Bg, RailBg), radius = 1150f)
-        DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(RailBg, Bg, tint))
+private fun SlimSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    onValueChangeFinished: (() -> Unit)? = null,
+    trackHeight: Dp = 4.dp,
+    thumbRadius: Dp = 6.dp,
+    activeColor: Color = Green,
+    inactiveColor: Color = TextMain.copy(alpha = 0.16f),
+    thumbColor: Color = TextMain,
+    showThumbAlways: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+    val active = enabled && (hovered || dragging)
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val targetThumbRadius = when {
+        active -> thumbRadius
+        showThumbAlways -> (thumbRadius * 0.68f).coerceAtLeast(3.5.dp)
+        else -> 0.dp
     }
-    BoxWithConstraints(
-        Modifier.fillMaxSize()
-            .background(background)
-            .padding(20.dp)
+    val animatedThumbRadius by animateDpAsState(
+        targetValue = targetThumbRadius,
+        animationSpec = tween(if (reducedMotion) 0 else 150)
+    )
+    val density = LocalDensity.current
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val fraction = sliderFraction(value, valueRange)
+
+    Canvas(
+        modifier
+            .heightIn(min = 20.dp)
+            .hoverable(interactionSource, enabled = enabled)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = value.coerceIn(valueRange.start, valueRange.endInclusive),
+                    range = valueRange
+                )
+                if (enabled) {
+                    setProgress { target ->
+                        val clamped = target.coerceIn(valueRange.start, valueRange.endInclusive)
+                        currentOnValueChange(clamped)
+                        currentOnFinished?.invoke()
+                        true
+                    }
+                }
+            }
+            .then(
+                if (enabled) {
+                    Modifier.pointerInput(valueRange, thumbRadius) {
+                        val padPx = with(density) { thumbRadius.toPx() }
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            dragging = true
+                            currentOnValueChange(sliderValueFromOffset(down.position.x, size.width.toFloat(), padPx, valueRange))
+                            try {
+                                var pointerId = down.id
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    pointerId = change.id
+                                    if (!change.pressed) {
+                                        change.consume()
+                                        break
+                                    }
+                                    change.consume()
+                                    currentOnValueChange(sliderValueFromOffset(change.position.x, size.width.toFloat(), padPx, valueRange))
+                                }
+                            } finally {
+                                dragging = false
+                                currentOnFinished?.invoke()
+                            }
+                        }
+                    }
+                } else Modifier
+            )
     ) {
+        val padPx = thumbRadius.toPx().coerceAtMost(size.width * 0.25f)
+        val usableWidth = (size.width - 2f * padPx).coerceAtLeast(0f)
+        val centerY = size.height / 2f
+        val startX = padPx
+        val endX = padPx + usableWidth
+        val thumbX = padPx + usableWidth * fraction
+        val trackStroke = trackHeight.toPx()
+        val resolvedInactive = if (enabled) inactiveColor else inactiveColor.copy(alpha = 0.45f)
+        val resolvedActive = if (enabled) activeColor else activeColor.copy(alpha = 0.45f)
+
+        drawLine(
+            color = resolvedInactive,
+            start = Offset(startX, centerY),
+            end = Offset(endX, centerY),
+            strokeWidth = trackStroke,
+            cap = StrokeCap.Round
+        )
+        if (usableWidth > 0f && fraction > 0f) {
+            drawLine(
+                color = resolvedActive,
+                start = Offset(startX, centerY),
+                end = Offset(thumbX, centerY),
+                strokeWidth = trackStroke,
+                cap = StrokeCap.Round
+            )
+        }
+        val radiusPx = animatedThumbRadius.toPx()
+        if (radiusPx > 0.5f) {
+            if (active) {
+                drawCircle(
+                    color = resolvedActive.copy(alpha = 0.24f),
+                    radius = radiusPx + 3.dp.toPx(),
+                    center = Offset(thumbX, centerY)
+                )
+            }
+            drawCircle(
+                color = if (enabled) thumbColor else thumbColor.copy(alpha = 0.5f),
+                radius = radiusPx,
+                center = Offset(thumbX, centerY)
+            )
+        }
+    }
+}
+
+@Composable
+private fun Modifier.bottomScrollFade(enabled: Boolean, canScrollForward: Boolean): Modifier {
+    if (!enabled) return this
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val fadeAlpha by animateFloatAsState(
+        targetValue = if (canScrollForward) 1f else 0f,
+        animationSpec = tween(if (reducedMotion) 0 else 220),
+        label = "ScrollBottomFade"
+    )
+    if (fadeAlpha <= 0.01f) return this
+    return this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val fadeHeight = 40.dp.toPx().coerceAtMost(size.height * 0.25f)
+            if (fadeHeight > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - 0.90f * fadeAlpha)),
+                        startY = size.height - fadeHeight,
+                        endY = size.height
+                    ),
+                    topLeft = Offset(0f, size.height - fadeHeight),
+                    size = Size(size.width, fadeHeight),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+        }
+}
+
+private data class PartyAmbientColors(val topTint: Color, val midTint: Color, val bottomTint: Color, val glowTint: Color)
+
+@Composable
+private fun rememberPartyAmbientColors(artwork: ImageBitmap?): PartyAmbientColors {
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val baseTop = lerp(CardBg, Green, 0.16f)
+    val baseGlow = lerp(Green, TextMain, 0.15f)
+    var coverColor by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(artwork) {
+        coverColor = if (artwork == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) { dominantColor(artwork) }
+        }
+    }
+    val targetTop = coverColor?.let { lerp(baseTop, it, 0.65f) } ?: baseTop
+    val targetMid = lerp(Bg, targetTop, 0.42f)
+    val targetBottom = lerp(RailBg, targetTop, 0.16f)
+    val targetGlow = coverColor?.let { lerp(it, Green, 0.26f) } ?: baseGlow
+    val duration = if (reducedMotion) 0 else 750
+    val top by animateColorAsState(targetTop, tween(duration), label = "PartyTopTint")
+    val mid by animateColorAsState(targetMid, tween(duration), label = "PartyMidTint")
+    val bottom by animateColorAsState(targetBottom, tween(duration), label = "PartyBottomTint")
+    val glow by animateColorAsState(targetGlow, tween(duration), label = "PartyGlowTint")
+    return PartyAmbientColors(top, mid, bottom, glow)
+}
+
+@Composable
+private fun PartyScreen(
+    player: PlayerController,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onExit: () -> Unit
+) {
+    val artwork = rememberPlaybackArtwork(player.current)
+    val ambient = rememberPartyAmbientColors(artwork.bitmap)
+    val palette = LocalDesktopPalette.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val radialRadius = with(LocalDensity.current) {
+            (maxOf(maxWidth, maxHeight).toPx() * 0.90f).coerceAtLeast(750f)
+        }
+        val background = when (palette) {
+            DesktopPalette.NIGHT -> Brush.verticalGradient(listOf(ambient.topTint, ambient.midTint, ambient.bottomTint))
+            DesktopPalette.VIOLET -> Brush.radialGradient(
+                listOf(ambient.topTint, ambient.midTint, ambient.bottomTint),
+                radius = radialRadius
+            )
+            DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(ambient.bottomTint, ambient.midTint, ambient.topTint))
+        }
         val wide = maxWidth >= 760.dp
+        val showFullscreenLabel = maxWidth >= 620.dp
         val queueWidth = (maxWidth * 0.34f).coerceIn(300.dp, 420.dp)
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val fullscreenLabel = if (isFullscreen) "Salir de pantalla completa" else "Pantalla completa"
+        Column(
+            Modifier.fillMaxSize().background(background).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 DesktopIcon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Green)
-                Spacer(Modifier.width(10.dp))
                 Text("Modo Fiesta", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                OutlinedButton(
+                    onClick = onToggleFullscreen,
+                    modifier = Modifier.semantics { contentDescription = fullscreenLabel }
+                ) {
+                    DesktopIcon(
+                        if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (showFullscreenLabel) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(fullscreenLabel)
+                    }
+                }
                 OutlinedButton(onClick = onExit) {
                     DesktopIcon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -3363,18 +3632,18 @@ private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
             }
             if (wide) {
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    val queueModifier = Modifier.width(queueWidth).fillMaxHeight().clip(palette.panelShape)
-                    if (palette == DesktopPalette.OCEAN) QueuePanel(player, queueModifier)
-                    PartyNowPlaying(player, artwork, onExit, Modifier.weight(1f).fillMaxHeight())
-                    if (palette != DesktopPalette.OCEAN) QueuePanel(player, queueModifier)
+                    val sideModifier = Modifier.width(queueWidth).fillMaxHeight()
+                    if (palette == DesktopPalette.OCEAN) PartySidePanel(player, sideModifier)
+                    PartyNowPlaying(player, artwork, ambient.glowTint, onExit, Modifier.weight(1f).fillMaxHeight())
+                    if (palette != DesktopPalette.OCEAN) PartySidePanel(player, sideModifier)
                 }
             } else {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    PartyNowPlaying(player, artwork, onExit, Modifier.fillMaxWidth().height(560.dp))
-                    QueuePanel(player, Modifier.fillMaxWidth().height(420.dp).clip(palette.panelShape))
+                    PartyNowPlaying(player, artwork, ambient.glowTint, onExit, Modifier.fillMaxWidth().height(560.dp))
+                    PartySidePanel(player, Modifier.fillMaxWidth().height(420.dp))
                 }
             }
         }
@@ -3382,9 +3651,119 @@ private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
 }
 
 @Composable
+private fun PartySidePanel(player: PlayerController, modifier: Modifier = Modifier) {
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Cola de reproducción, 1 = Letra sincronizada
+    val palette = LocalDesktopPalette.current
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    Column(
+        modifier
+            .clip(palette.panelShape)
+            .background(RailBg.copy(alpha = 0.84f))
+            .border(1.dp, outline.copy(alpha = 0.55f), palette.panelShape)
+    ) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 4.dp)
+        ) {
+            val fullLabels = maxWidth >= 324.dp
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(CardBg.copy(alpha = 0.72f))
+                    .border(1.dp, outline.copy(alpha = 0.45f), CircleShape)
+                    .padding(4.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PartyPanelTab(
+                    selected = selectedTab == 0,
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = if (fullLabels) "Cola de reproducción" else "Cola",
+                    fullDescription = "Cola de reproducción",
+                    modifier = Modifier.weight(1f),
+                    onClick = { selectedTab = 0 }
+                )
+                PartyPanelTab(
+                    selected = selectedTab == 1,
+                    icon = Icons.Filled.Mic,
+                    label = if (fullLabels) "Letra sincronizada" else "Letra",
+                    fullDescription = "Letra sincronizada",
+                    modifier = Modifier.weight(1f),
+                    onClick = { selectedTab = 1 }
+                )
+            }
+        }
+        AnimatedContent(
+            targetState = selectedTab,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                else fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            },
+            label = "PartySidePanelTab"
+        ) { tab ->
+            when (tab) {
+                0 -> QueuePanel(
+                    player = player,
+                    modifier = Modifier.fillMaxSize(),
+                    showHeader = false,
+                    transparentBackground = true,
+                    fadeBottom = true
+                )
+                else -> LyricsPanel(
+                    player = player,
+                    modifier = Modifier.fillMaxSize(),
+                    showHeader = false,
+                    transparentBackground = true,
+                    fadeBottom = true
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyPanelTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    fullDescription: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .semantics { contentDescription = fullDescription }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        DesktopIcon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = if (selected) Green else Muted
+        )
+        Text(
+            label,
+            color = if (selected) TextMain else Muted,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun PartyNowPlaying(
     player: PlayerController,
     artwork: PlaybackArtwork,
+    glowTint: Color,
     onExit: () -> Unit,
     modifier: Modifier
 ) {
@@ -3402,15 +3781,47 @@ private fun PartyNowPlaying(
             }
         } else {
             val panoramic = palette == DesktopPalette.OCEAN
-            val coverSize = minOf(maxWidth - 24.dp, (maxHeight - 312.dp).coerceAtLeast(144.dp), 392.dp)
+            val coverSize = minOf(maxWidth - 48.dp, (maxHeight - 332.dp).coerceAtLeast(144.dp), 380.dp)
                 .coerceAtLeast(0.dp)
-            val coverWidth = if (panoramic) (coverSize * 1.65f).coerceAtMost(maxWidth - 24.dp).coerceAtLeast(0.dp) else coverSize
+            val coverWidth = if (panoramic) (coverSize * 1.65f).coerceAtMost(maxWidth - 48.dp).coerceAtLeast(0.dp) else coverSize
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                PlaybackCover(artwork, Modifier.size(coverWidth, coverSize), panoramic = panoramic, featured = true)
+                Box(
+                    modifier = Modifier
+                        .padding(14.dp)
+                        .drawBehind {
+                            val pad = 32.dp.toPx()
+                            val radius = maxOf(size.width, size.height) * 0.64f
+                            if (radius > 0f) {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            glowTint.copy(alpha = 0.44f),
+                                            glowTint.copy(alpha = 0.16f),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = radius
+                                    ),
+                                    topLeft = Offset(-pad, -pad),
+                                    size = Size(size.width + 2f * pad, size.height + 2f * pad)
+                                )
+                            }
+                        }
+                        .shadow(
+                            elevation = 24.dp,
+                            shape = palette.panelShape,
+                            clip = false,
+                            ambientColor = glowTint,
+                            spotColor = glowTint
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlaybackCover(artwork, Modifier.size(coverWidth, coverSize), panoramic = panoramic, featured = true)
+                }
                 Column(Modifier.widthIn(max = 580.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         song.title,
@@ -3427,7 +3838,10 @@ private fun PartyNowPlaying(
                 }
                 PlaybackProgress(player, Modifier.widthIn(max = 500.dp).fillMaxWidth())
                 PartyControls(player)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     IconButton(onClick = player::toggleMute) {
                         DesktopIcon(
                             if (player.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
@@ -3435,11 +3849,13 @@ private fun PartyNowPlaying(
                             tint = if (player.muted) Green else Muted
                         )
                     }
-                    Slider(
+                    SlimSlider(
                         value = player.volume,
                         onValueChange = player::setVolumeLevel,
                         valueRange = 0f..100f,
-                        modifier = Modifier.width(112.dp).semantics { contentDescription = "Volumen" }
+                        trackHeight = 4.dp,
+                        thumbRadius = 5.dp,
+                        modifier = Modifier.width(124.dp).semantics { contentDescription = "Volumen" }
                     )
                 }
             }
@@ -3507,7 +3923,7 @@ private fun PlaybackProgress(player: PlayerController, modifier: Modifier = Modi
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         val elapsed = drag?.let { (it * duration).toLong() } ?: player.positionMs
         Text(fmt(elapsed), fontSize = 12.sp, color = Muted)
-        Slider(
+        SlimSlider(
             value = if (canSeek) drag ?: (player.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f,
             onValueChange = { drag = it },
             onValueChangeFinished = {
@@ -3515,7 +3931,8 @@ private fun PlaybackProgress(player: PlayerController, modifier: Modifier = Modi
                 drag = null
             },
             enabled = canSeek,
-            colors = SliderDefaults.colors(thumbColor = TextMain, activeTrackColor = Green),
+            trackHeight = 4.dp,
+            thumbRadius = 6.dp,
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                 .semantics { contentDescription = "Posición de reproducción" }
         )
@@ -3551,6 +3968,8 @@ private fun App(
     onLogo: (DesktopLogo) -> Unit,
     partyMode: Boolean,
     onPartyMode: (Boolean) -> Unit,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
     focusSearchTick: Int,
     navigationShortcut: DesktopShortcut?,
     onShortcutHandled: () -> Unit,
@@ -3665,7 +4084,12 @@ private fun App(
     }
 
     if (partyMode) {
-        PartyScreen(player, onExit = { onPartyMode(false) })
+        PartyScreen(
+            player = player,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            onExit = { onPartyMode(false) }
+        )
         return
     }
 
@@ -4540,7 +4964,13 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
 // ───────────────────────────── Cola de reproducción avanzada (Lote C) ─────────────────────────────
 
 @Composable
-private fun QueuePanel(player: PlayerController, modifier: Modifier) {
+private fun QueuePanel(
+    player: PlayerController,
+    modifier: Modifier,
+    showHeader: Boolean = true,
+    transparentBackground: Boolean = false,
+    fadeBottom: Boolean = true
+) {
     var saveAsPlaylistDialog by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
     val queue = player.queue
@@ -4550,13 +4980,19 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
     val rowShape = palette.panelShape
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = index.coerceAtLeast(0))
 
-    Column(modifier.background(RailBg).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DesktopIcon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Green)
-            Spacer(Modifier.width(8.dp))
-            Text("Cola de reproducción", style = MaterialTheme.typography.titleMedium)
+    Column(
+        modifier
+            .then(if (transparentBackground) Modifier else Modifier.background(RailBg))
+            .padding(16.dp)
+    ) {
+        if (showHeader) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DesktopIcon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Green)
+                Spacer(Modifier.width(8.dp))
+                Text("Cola de reproducción", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(4.dp))
         }
-        Spacer(Modifier.height(4.dp))
         if (queue.isEmpty()) {
             Text("La cola está vacía.", color = Muted)
         } else {
@@ -4581,7 +5017,12 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
                     listState.scrollToItem(index)
                 }
             }
-            LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).bottomScrollFade(fadeBottom, listState.canScrollForward),
+                state = listState,
+                contentPadding = PaddingValues(bottom = if (fadeBottom) 16.dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 itemsIndexed(queue) { i, song ->
                     val current = i == index
                     Row(
@@ -4660,21 +5101,35 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
 }
 
 @Composable
-private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
+private fun LyricsPanel(
+    player: PlayerController,
+    modifier: Modifier,
+    showHeader: Boolean = true,
+    transparentBackground: Boolean = false,
+    fadeBottom: Boolean = false
+) {
     val song = player.current
     val target = DesktopLayoutPreferences.lyricsLanguage
-    val artwork = if (DesktopLayoutPreferences.lyricsArtwork) rememberRemoteImage(song?.thumbnail.orEmpty()) else null
+    val artwork = if (!transparentBackground && DesktopLayoutPreferences.lyricsArtwork) {
+        rememberRemoteImage(song?.thumbnail.orEmpty())
+    } else null
     val background = if (artwork != null) lerp(RailBg, rememberCoverTint(artwork), .25f) else RailBg
     val defaultOffset = DesktopPreferences.lyricsOffsetMs
     var offsetMs by remember(player, song?.videoId, defaultOffset) {
         mutableLongStateOf(song?.let { player.lyricsOffsetMs(it.videoId) } ?: 0L)
     }
-    Column(modifier.background(background).padding(16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Letra", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-            if (song != null) {
-                DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
-                    if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+    Column(
+        modifier
+            .then(if (transparentBackground) Modifier else Modifier.background(background))
+            .padding(16.dp)
+    ) {
+        if (showHeader) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Letra", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                if (song != null) {
+                    DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
+                        if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+                    }
                 }
             }
         }
@@ -4682,14 +5137,30 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
             Spacer(Modifier.height(12.dp))
             Text("Poné una canción para ver su letra.", color = Muted)
         } else {
-            Text(
-                "${song.title} · ${song.artist}",
-                color = Muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(12.dp))
+            if (showHeader) {
+                Text(
+                    "${song.title} · ${song.artist}",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${song.title} · ${song.artist}",
+                        Modifier.weight(1f),
+                        color = Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
+                        if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             val seconds = (player.lengthMs / 1_000).toInt().takeIf { it > 0 }
             var retry by remember(song.videoId) { mutableIntStateOf(0) }
             var mode by remember(song.videoId) { mutableStateOf(LyricsDisplayMode.ORIGINAL) }
@@ -4722,15 +5193,22 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
                 }
                 when (res) {
                     is LyricsResult.Synced -> key(song.videoId) {
-                        SyncedLyrics(res.lines, player, offsetMs, mode, translation)
+                        SyncedLyrics(res.lines, player, offsetMs, mode, translation, fadeBottom = fadeBottom)
                     }
-                    is LyricsResult.PlainOnly -> LazyColumn {
-                        item {
-                            val text = remember(res, translation, mode) {
-                                translation?.displayPlain(res.text, mode) ?: res.text
+                    is LyricsResult.PlainOnly -> {
+                        val plainState = rememberLazyListState()
+                        LazyColumn(
+                            modifier = Modifier.bottomScrollFade(fadeBottom, plainState.canScrollForward),
+                            state = plainState,
+                            contentPadding = PaddingValues(bottom = if (fadeBottom) 20.dp else 0.dp)
+                        ) {
+                            item {
+                                val text = remember(res, translation, mode) {
+                                    translation?.displayPlain(res.text, mode) ?: res.text
+                                }
+                                Text(text, fontSize = DesktopLayoutPreferences.lyricsSize.sp,
+                                    lineHeight = (DesktopLayoutPreferences.lyricsSize * 1.4).sp, fontFamily = desktopLyricsFont())
                             }
-                            Text(text, fontSize = DesktopLayoutPreferences.lyricsSize.sp,
-                                lineHeight = (DesktopLayoutPreferences.lyricsSize * 1.4).sp, fontFamily = desktopLyricsFont())
                         }
                     }
                     is LyricsResult.NotFound -> Text("No se encontró la letra de esta canción.", color = Muted)
@@ -4775,7 +5253,8 @@ private fun SyncedLyrics(
     player: PlayerController,
     offsetMs: Long,
     mode: LyricsDisplayMode,
-    translation: TranslatedLyrics?
+    translation: TranslatedLyrics?,
+    fadeBottom: Boolean = false
 ) {
     DisposableEffect(player) {
         player.syncedLyricsVisible = true
@@ -4787,11 +5266,17 @@ private fun SyncedLyrics(
         }
     }
     val state = rememberLazyListState()
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
     LaunchedEffect(lines, active) {
         val index = (active - 2).coerceAtLeast(0)
-        if (DesktopLayoutPreferences.reduceMotion) state.scrollToItem(index) else state.animateScrollToItem(index)
+        if (reducedMotion) state.scrollToItem(index) else state.animateScrollToItem(index)
     }
-    LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        modifier = Modifier.bottomScrollFade(fadeBottom, state.canScrollForward),
+        state = state,
+        contentPadding = PaddingValues(bottom = if (fadeBottom) 20.dp else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         itemsIndexed(lines) { i, line ->
             val isActive = i == active
             val reduced = DesktopLayoutPreferences.reduceMotion
@@ -7001,13 +7486,26 @@ private fun PlayerBar(
                     if (wide) player.toggleMute() else volumeMenu = true
                 }
                 DropdownMenu(volumeMenu, { volumeMenu = false }) {
-                    Slider(player.volume, player::setVolumeLevel, Modifier.width(136.dp).padding(horizontal = 10.dp)
-                        .semantics { contentDescription = "Volumen" }, valueRange = 0f..100f)
+                    SlimSlider(
+                        value = player.volume,
+                        onValueChange = player::setVolumeLevel,
+                        valueRange = 0f..100f,
+                        trackHeight = 3.dp,
+                        thumbRadius = 5.dp,
+                        modifier = Modifier.width(136.dp).padding(horizontal = 10.dp)
+                            .semantics { contentDescription = "Volumen" }
+                    )
                     DropdownMenuItem({ Text(if (player.muted) "Activar sonido" else "Silenciar") }, { player.toggleMute() })
                 }
             }
-            if (wide) Slider(player.volume, player::setVolumeLevel, Modifier.width(70.dp)
-                .semantics { contentDescription = "Volumen" }, valueRange = 0f..100f)
+            if (wide) SlimSlider(
+                value = player.volume,
+                onValueChange = player::setVolumeLevel,
+                valueRange = 0f..100f,
+                trackHeight = 3.dp,
+                thumbRadius = 5.dp,
+                modifier = Modifier.width(74.dp).semantics { contentDescription = "Volumen" }
+            )
             Box {
                 PlayerIcon(Icons.Filled.MoreVert, "Más controles") { menu = true }
                 DropdownMenu(menu, { menu = false }) {
@@ -7097,7 +7595,6 @@ private fun PlayerIcon(icon: ImageVector, label: String, active: Boolean = false
     IconButton(action, Modifier.size(30.dp)) { DesktopIcon(icon, label, Modifier.size(18.dp), tint = if (active) Green else Muted) }
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun PlayerProgressLine(player: PlayerController) {
     val duration = player.lengthMs
@@ -7107,18 +7604,20 @@ private fun PlayerProgressLine(player: PlayerController) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(fmt(drag?.let { (it * duration).toLong() } ?: player.positionMs), fontSize = 10.sp, color = Muted)
-        Slider(fraction, { drag = it }, Modifier.weight(1f).height(20.dp)
-            .semantics { contentDescription = "Posición de reproducción" }, enabled = canSeek,
+        SlimSlider(
+            value = fraction,
+            onValueChange = { drag = it },
             onValueChangeFinished = {
                 if (canSeek) drag?.let { player.seekTo((it * duration).toLong()) }
                 drag = null
             },
-            thumb = { Spacer(Modifier.size(0.dp)) },
-            track = {
-                Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(CardBg)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Green))
-                }
-            }
+            enabled = canSeek,
+            trackHeight = 3.dp,
+            thumbRadius = 5.dp,
+            inactiveColor = CardBg,
+            showThumbAlways = false,
+            modifier = Modifier.weight(1f).height(20.dp)
+                .semantics { contentDescription = "Posición de reproducción" }
         )
         Text(if (duration > 0) fmt(duration) else "–:––", fontSize = 10.sp, color = Muted)
     }

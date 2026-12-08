@@ -6,6 +6,8 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Comment
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -16,9 +18,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.rememberDialogState
@@ -49,11 +53,26 @@ internal class TubePlayback {
     var recorded = false
 }
 
+internal data class ShortStageBounds(val stageWidth: Dp, val stageHeight: Dp, val showSideNav: Boolean)
+
+internal fun calculateShortStageBounds(
+    maxWidth: Dp,
+    maxHeight: Dp,
+    hasNavigation: Boolean
+): ShortStageBounds {
+    val navReserve = if (hasNavigation && maxWidth >= 260.dp) 128.dp else 0.dp
+    val availableWidth = (maxWidth - navReserve).coerceAtLeast(120.dp)
+    val stageHeight = minOf(maxHeight, availableWidth * 16f / 9f).coerceAtLeast(120.dp)
+    val stageWidth = (stageHeight * 9f / 16f).coerceAtMost(availableWidth)
+    return ShortStageBounds(stageWidth, stageHeight, navReserve > 0.dp)
+}
+
 @Composable
 internal fun TubePlayerWindow(
     video: TubeVideo, previous: (() -> Unit)?, next: (() -> Unit)?, autoNext: Boolean,
     onClose: () -> Unit, onStarted: () -> Unit,
     playback: TubePlayback = remember(video.id) { TubePlayback() },
+    isShort: Boolean = video.isShortForm,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     DialogWindow(onCloseRequest = onClose, title = video.title, alwaysOnTop = true,
@@ -61,7 +80,7 @@ internal fun TubePlayerWindow(
         Surface(Modifier.fillMaxSize()) {
             TubePlaybackView(video, playback, previous, next, autoNext, onStarted, window,
                 modifier = Modifier.fillMaxSize().padding(12.dp),
-                onSeparate = onClose, separateLabel = "Volver a la pestaña", actions = actions)
+                onSeparate = onClose, separateLabel = "Volver a la pestaña", isShort = isShort, actions = actions)
         }
     }
 }
@@ -81,6 +100,7 @@ internal fun TubePlaybackView(
     onSeparate: () -> Unit,
     separateLabel: String = "Mini / Ventana aparte",
     onFullScreen: (Boolean) -> Unit = {},
+    isShort: Boolean = video.isShortForm,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val canvas = remember { AwtCanvas().apply { background = Color.BLACK } }
@@ -152,6 +172,8 @@ internal fun TubePlaybackView(
             KeyEvent.VK_SPACE -> { togglePlay(); true }
             KeyEvent.VK_LEFT -> { seek(playback.position - 5_000); true }
             KeyEvent.VK_RIGHT -> { seek(playback.position + 5_000); true }
+            KeyEvent.VK_UP -> if (isShort) { previous?.invoke(); true } else false
+            KeyEvent.VK_DOWN -> if (isShort) { next?.invoke(); true } else false
             KeyEvent.VK_M -> { toggleMute(); true }
             KeyEvent.VK_F -> { toggleFull(); true }
             KeyEvent.VK_ESCAPE -> if (full) { toggleFull(); true } else false
@@ -162,7 +184,7 @@ internal fun TubePlaybackView(
         val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
         val dispatcher = KeyEventDispatcher { event ->
             event.id == KeyEvent.KEY_PRESSED && keyboard.activeWindow == owner &&
-                !event.isControlDown && !event.isAltDown && !event.isMetaDown && keyboardAction(event)
+                !event.isControlDown && !event.isAltDown && !event.isMetaDown && !event.isShiftDown && keyboardAction(event)
         }
         keyboard.addKeyEventDispatcher(dispatcher)
         onDispose { keyboard.removeKeyEventDispatcher(dispatcher) }
@@ -300,7 +322,59 @@ internal fun TubePlaybackView(
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            SwingPanel(factory = { panel }, modifier = Modifier.weight(1f).fillMaxHeight(), background = androidx.compose.ui.graphics.Color.Black)
+            if (isShort) {
+                val hasNav = previous != null || next != null
+                BoxWithConstraints(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(androidx.compose.ui.graphics.Color(0xFF0A0B0E)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bounds = calculateShortStageBounds(maxWidth, maxHeight, hasNav)
+                    Row(
+                        Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (bounds.showSideNav) Spacer(Modifier.width(64.dp))
+                        Box(
+                            Modifier.size(bounds.stageWidth, bounds.stageHeight)
+                                .background(androidx.compose.ui.graphics.Color.Black)
+                        ) {
+                            SwingPanel(
+                                factory = { panel },
+                                modifier = Modifier.fillMaxSize(),
+                                background = androidx.compose.ui.graphics.Color.Black
+                            )
+                        }
+                        if (bounds.showSideNav) {
+                            Spacer(Modifier.width(16.dp))
+                            Column(
+                                Modifier.width(48.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ShortNavButton(
+                                    icon = Icons.Filled.KeyboardArrowUp,
+                                    label = "Short anterior (↑)",
+                                    enabled = previous != null,
+                                    tooltip = showTooltip,
+                                    onClick = { previous?.invoke() }
+                                )
+                                ShortNavButton(
+                                    icon = Icons.Filled.KeyboardArrowDown,
+                                    label = "Siguiente Short (↓)",
+                                    enabled = next != null,
+                                    tooltip = showTooltip,
+                                    onClick = { next?.invoke() }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                SwingPanel(factory = { panel }, modifier = Modifier.weight(1f).fillMaxHeight(), background = androidx.compose.ui.graphics.Color.Black)
+            }
             if (showComments && !full) {
                 CommentsPanel(video.id, Modifier.width(240.dp).fillMaxHeight().padding(start = 12.dp))
             }
@@ -401,6 +475,41 @@ internal fun TubePlaybackView(
             }
         }
         Text(tooltip, Modifier.height(18.dp), style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun ShortNavButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tooltip: (String) -> Unit,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val currentTooltip by rememberUpdatedState(tooltip)
+    DisposableEffect(hovered, label) {
+        if (hovered) currentTooltip(label)
+        onDispose { if (hovered) currentTooltip("") }
+    }
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .hoverable(interaction)
+            .background(
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (enabled) 0.92f else 0.45f)
+            )
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = LocalContentColor.current.copy(alpha = if (enabled) 1f else 0.34f)
+        )
     }
 }
 
