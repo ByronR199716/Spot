@@ -205,7 +205,7 @@ internal class MpvPlayer(
     @Synchronized
     fun addSubtitles(url: String) { commandAsync(0, "sub-add", url, "select") }
     @Synchronized
-    fun setEqualizer(filter: String) { command("af", "set", filter) }
+    fun setEqualizer(filter: String): Boolean = command("af", "set", filter) >= 0
 
     @Synchronized
     fun stop() {

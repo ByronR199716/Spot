@@ -12,6 +12,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class DesktopBundledApertium(private val root: File) {
+    fun hasMode(mode: String): Boolean {
+        if (!supports(mode)) return false
+        // Use the same stages and model paths as translation. The source HTML is created at runtime.
+        return pipeline(mode, "").flatten().all { argument ->
+            val file = File(argument)
+            !file.isAbsolute || file.isFile
+        }
+    }
+
     suspend fun translate(mode: String, input: String): String {
         require(supports(mode))
         val output = try {
@@ -34,7 +43,7 @@ internal class DesktopBundledApertium(private val root: File) {
     }
 
     private suspend fun translateFile(mode: String, source: File): String? = coroutineScope {
-        val processes = ProcessBuilder.startPipeline(pipeline(mode, source).map { arguments ->
+        val processes = ProcessBuilder.startPipeline(pipeline(mode, source.absolutePath).map { arguments ->
             ProcessBuilder(arguments).directory(root).redirectError(ProcessBuilder.Redirect.DISCARD).apply {
                 environment()["LC_ALL"] = "C"
                 environment()["LANG"] = "C"
@@ -57,13 +66,13 @@ internal class DesktopBundledApertium(private val root: File) {
 
     // Debian apertium-eng-spa 0.8.1 defines these two pipelines. The Windows 3.10
     // driver adds word-boundary stages and uses -n to suppress unknown-word marks.
-    private fun pipeline(mode: String, source: File): List<List<String>> {
+    private fun pipeline(mode: String, sourcePath: String): List<List<String>> {
         fun model(file: String) = File(root, "share/apertium/apertium-eng-spa/$file").absolutePath
         fun stage(command: String, vararg args: String) =
             listOf(File(root, "bin/$command.exe").absolutePath, *args)
 
         return buildList {
-            add(stage("apertium-deshtml", source.absolutePath))
+            add(stage("apertium-deshtml", sourcePath))
             add(stage("lt-proc", model("$mode.automorf.bin")))
             add(stage("apertium-wblank-attach"))
             add(stage("apertium-tagger", "-g", model("$mode.prob")))

@@ -51,14 +51,33 @@ internal class DesktopLyricsTranslation(
     }
 }
 
+internal fun resolveBundledApertiumRoot(resourcesDir: String?, launcherPath: String?, javaHome: String?): File? {
+    fun absoluteFile(path: String?): File? = path?.takeIf(String::isNotBlank)?.let(::File)?.takeIf(File::isAbsolute)
+
+    val resources = absoluteFile(resourcesDir)
+    val launcher = absoluteFile(launcherPath)
+    val runtime = absoluteFile(javaHome)?.takeIf { it.name.equals("runtime", ignoreCase = true) }
+    val candidates = listOfNotNull(
+        resources,
+        launcher?.parentFile?.resolve("app/resources"),
+        runtime?.parentFile?.resolve("app/resources"),
+        resources?.resolve("windows-x64")
+    )
+    return candidates.asSequence().map { it.resolve("apertium") }
+        .firstOrNull { it.resolve("bin/apertium-transfer.exe").isFile }
+}
+
 private suspend fun runApertium(modes: List<String>, input: String): String {
-    val bundledMode = modes.firstOrNull(DesktopBundledApertium::supports)
-    if (windows && bundledMode != null && System.getenv("NUVOX_APERTIUM_HOME").isNullOrBlank()) {
-        val bundledRoot = System.getProperty("compose.application.resources.dir")
-            ?.takeIf(String::isNotBlank)
-            ?.let { File(it, "apertium") }
-            ?.takeIf(File::isDirectory)
-        if (bundledRoot != null) return DesktopBundledApertium(bundledRoot).translate(bundledMode, input)
+    val bundled = if (windows && System.getenv("NUVOX_APERTIUM_HOME").isNullOrBlank()) {
+        resolveBundledApertiumRoot(
+            System.getProperty("compose.application.resources.dir"),
+            System.getProperty("jpackage.app-path"),
+            System.getProperty("java.home")
+        )?.let(::DesktopBundledApertium)
+    } else null
+    bundled?.let { engine ->
+        val mode = modes.firstOrNull(engine::hasMode)
+        if (mode != null) return engine.translate(mode, input)
     }
 
     val command = apertiumCommand()
@@ -69,6 +88,7 @@ private suspend fun runApertium(modes: List<String>, input: String): String {
     }
     if (installed == null) {
         val message = when {
+            bundled != null -> "El Apertium incluido en Nuvox no tiene el par de idiomas ${modes.first()}. Instalá ese par en WSL o en Apertium portátil."
             command.directory != null -> "No se pudo abrir Apertium portátil. Revisá la instalación y Git Bash."
             windows -> "Configurá Apertium portátil o instalalo en WSL para traducir sin conexión."
             else -> "Instalá Apertium para traducir sin conexión."
@@ -156,7 +176,11 @@ private suspend fun callApertium(command: ApertiumCommand, arguments: List<Strin
         }
     }
 
-internal val desktopLyricsTranslator by lazy {
+internal fun desktopLyricsCacheDirectory(): File {
     val root = System.getenv("LOCALAPPDATA") ?: File(System.getProperty("user.home"), ".cache").path
-    LyricsTranslator(DesktopLyricsTranslation(), LyricsTranslationCache(File(root, "Nuvox/lyrics-translations")))
+    return File(root, "Nuvox/lyrics-translations")
+}
+
+internal val desktopLyricsTranslator by lazy {
+    LyricsTranslator(DesktopLyricsTranslation(), LyricsTranslationCache(desktopLyricsCacheDirectory()))
 }

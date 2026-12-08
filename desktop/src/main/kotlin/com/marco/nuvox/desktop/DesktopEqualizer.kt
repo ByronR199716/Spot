@@ -1,9 +1,9 @@
 package com.marco.nuvox.desktop
 
 // Ganancias por banda de los presets históricos, aplicadas con el ecualizador de FFmpeg.
-private val frequencies = listOf(60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000)
+internal val desktopEqualizerFrequencies = listOf(60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000)
 
-internal val desktopEqualizerFilters = mapOf(
+internal val desktopEqualizerPresets = mapOf(
     "Flat" to "0 0 0 0 0 0 0 0 0 0",
     "Classical" to "0 0 0 0 0 0 -7.2 -7.2 -7.2 -9.6",
     "Club" to "0 0 8 5.6 5.6 5.6 3.2 0 0 0",
@@ -22,9 +22,15 @@ internal val desktopEqualizerFilters = mapOf(
     "Soft" to "4.8 1.6 0 -2.4 0 4 8 9.6 11.2 12",
     "Soft rock" to "4 4 2.4 0 -4 -5.6 -3.2 0 2.4 8.8",
     "Techno" to "8 5.6 0 -5.6 -4.8 0 8 9.6 9.6 8.8"
-).mapValues { (_, gains) ->
-    val filters = frequencies.zip(gains.split(' ')).filter { (_, gain) -> gain != "0" }
-    if (filters.isEmpty()) "" else filters.joinToString(",", "lavfi=[", "]") { (frequency, gain) ->
-        "equalizer=f=$frequency:t=o:w=1:g=$gain"
+).mapValues { (_, gains) -> gains.split(' ').map(String::toFloat) }
+
+internal fun desktopAudioFilters(bands: List<Float>, preamp: Int, normalize: Boolean): String {
+    val filters = buildList {
+        desktopEqualizerFrequencies.zip(bands).forEach { (frequency, gain) ->
+            if (gain != 0f) add("equalizer=f=$frequency:t=o:w=1:g=$gain")
+        }
+        if (normalize) add("dynaudnorm")
+        if (preamp != 0) add("volume=${preamp}dB")
     }
+    return if (filters.isEmpty()) "" else filters.joinToString(",", "lavfi=[", "]")
 }

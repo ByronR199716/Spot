@@ -47,12 +47,13 @@ class SessionCookieParserTest {
             "accounts.google.com\tFALSE\t/\tTRUE\t0\tACCOUNT\tgoogle",
             ".google.com\tTRUE\t/\tTRUE\t0\tPREF\tgoogle",
             ".youtube.com.evil.test\tTRUE\t/\tTRUE\t0\tEVIL\tignored",
-            "www.youtube.com\tFALSE\t/\tTRUE\t0\tWRONG_HOST\tignored",
+            "www.youtube.com\tFALSE\t/\tTRUE\t0\tPREF\ttube",
             ".youtube.com\tTRUE\t/private\tTRUE\t0\tWRONG_PATH\tignored",
             ".youtube.com\tTRUE\t/\tTRUE\t1\tEXPIRED\tignored"
         ).joinToString("\r\n")
         val parsed = SessionCookieParser.parse(text)
         assertEquals("SAPISID=fake; PREF=netscape", parsed.musicCookie)
+        assertEquals("SAPISID=fake; PREF=tube", parsed.tubeCookie)
         assertEquals("ACCOUNT=google; PREF=google", parsed.accountsCookie)
         assertEquals("accounts.google.com", parsed.accountsHost)
     }

@@ -5,6 +5,7 @@ import java.time.Instant
 
 internal class ParsedSessionCookies(
     val musicCookie: String,
+    val tubeCookie: String,
     val accountsCookie: String?,
     val accountsHost: String?
 )
@@ -41,6 +42,8 @@ internal object SessionCookieParser {
         return ParsedSessionCookies(
             musicCookie = if (scoped == null) unscopedHeader(music)
                 else scopedHeader(scoped, "music.youtube.com", "/youtubei/v1/account/account_menu"),
+            tubeCookie = if (scoped == null) unscopedHeader(music)
+                else scopedHeader(scoped, "www.youtube.com", "/youtubei/v1/browse"),
             accountsCookie = accounts.takeIf { it.isNotEmpty() },
             accountsHost = host.takeIf { it != "accounts.google.com" || scopedAccounts.any { it.domain == host } }
         )

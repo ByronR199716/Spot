@@ -2,6 +2,8 @@ package com.marco.nuvox.desktop
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
@@ -26,7 +28,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -42,6 +46,8 @@ import java.awt.Insets
 import java.awt.Point
 import java.awt.Rectangle
 import java.awt.Toolkit
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 private val floatingWindowSize = DpSize(352.dp, 104.dp)
 
@@ -57,26 +63,45 @@ internal fun miniPlayerLocation(bounds: Rectangle, insets: Insets, size: Dimensi
 internal fun ApplicationScope.DesktopMiniPlayerWindow(
     owner: ComposeWindow,
     mainState: WindowState,
-    enabled: Boolean,
+    show: Boolean,
+    dismiss: () -> Unit,
+    onKeyEvent: (androidx.compose.ui.input.key.KeyEvent) -> Boolean,
     content: @Composable FrameWindowScope.(restore: () -> Unit, dismiss: () -> Unit) -> Unit
 ) {
-    val minimized = mainState.isMinimized
-    var dismissed by remember(minimized) { mutableStateOf(false) }
-    val state = remember { WindowState(position = WindowPosition.PlatformDefault, size = floatingWindowSize) }
-    val show = minimized && enabled && !dismissed
-    LaunchedEffect(show, owner) {
-        if (show && state.position !is WindowPosition.Absolute) {
+    val state = remember {
+        val parts = DesktopLayoutPreferences.miniPosition.split(',').mapNotNull(String::toIntOrNull)
+        val position = if (parts.size == 2) WindowPosition(parts[0].dp, parts[1].dp) else WindowPosition.PlatformDefault
+        WindowState(position = position, size = floatingWindowSize)
+    }
+    val reset = DesktopLayoutPreferences.miniPosition.isBlank()
+    LaunchedEffect(show, owner, reset) {
+        val position = state.position as? WindowPosition.Absolute
+        val visible = position != null && java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.any {
+            val area = it.defaultConfiguration.bounds.intersection(
+                Rectangle(position.x.value.toInt(), position.y.value.toInt(),
+                    floatingWindowSize.width.value.toInt(), floatingWindowSize.height.value.toInt())
+            )
+            area.width >= 100 && area.height >= 44
+        }
+        if (show && (reset || !visible)) {
             val monitor = owner.graphicsConfiguration
-            val position = miniPlayerLocation(
+            val defaultPosition = miniPlayerLocation(
                 monitor.bounds,
                 Toolkit.getDefaultToolkit().getScreenInsets(monitor),
                 Dimension(floatingWindowSize.width.value.toInt(), floatingWindowSize.height.value.toInt())
             )
-            state.position = WindowPosition.Absolute(position.x.dp, position.y.dp)
+            state.position = WindowPosition.Absolute(defaultPosition.x.dp, defaultPosition.y.dp)
+        }
+    }
+    LaunchedEffect(show, state) {
+        if (show) snapshotFlow { state.position }.collectLatest { position ->
+            delay(300)
+            if (position is WindowPosition.Absolute) {
+                DesktopLayoutPreferences.miniPosition = "${position.x.value.toInt()},${position.y.value.toInt()}"
+            }
         }
     }
     if (show && state.position is WindowPosition.Absolute) {
-        val dismiss = { dismissed = true }
         Window(
             onCloseRequest = dismiss,
             state = state,
@@ -84,9 +109,11 @@ internal fun ApplicationScope.DesktopMiniPlayerWindow(
             undecorated = true,
             transparent = true,
             alwaysOnTop = true,
+            onPreviewKeyEvent = onKeyEvent,
             resizable = false
         ) {
             val restore = {
+                dismiss()
                 mainState.isMinimized = false
                 owner.extendedState = owner.extendedState and Frame.ICONIFIED.inv()
                 owner.toFront()
@@ -111,23 +138,55 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
     onRestore: () -> Unit,
     onClose: () -> Unit
 ) {
-    val accent = MaterialTheme.colorScheme.primary
-    val shape = RoundedCornerShape(16.dp)
+    val skin = DesktopLayoutPreferences.miniSkin
+    val accent = when (skin) {
+        DesktopMiniSkin.CLASSIC -> Color(0xFF38D98B)
+        DesktopMiniSkin.CASSETTE -> Color(0xFFF3C27C)
+        DesktopMiniSkin.VINYL -> Color(0xFF92DEA5)
+        DesktopMiniSkin.Y2K -> Color(0xFFC7C9FF)
+    }
+    val shape = RoundedCornerShape(when (skin) {
+        DesktopMiniSkin.CLASSIC -> 16.dp
+        DesktopMiniSkin.CASSETTE -> 8.dp
+        DesktopMiniSkin.VINYL -> 28.dp
+        DesktopMiniSkin.Y2K -> 22.dp
+    })
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var focused by remember { mutableStateOf(false) }
+    val showPlayback = !DesktopLayoutPreferences.miniHoverControls || hovered || focused
     val enabled = title != null && !loading
-    val background = Brush.linearGradient(
-        listOf(lerp(Color(0xFF171B24), accent, 0.12f).copy(alpha = 0.97f), Color(0xF5161820))
-    )
+    val base = when (skin) {
+        DesktopMiniSkin.CLASSIC -> Color(0xFF101916)
+        DesktopMiniSkin.CASSETTE -> Color(0xFF30251E)
+        DesktopMiniSkin.VINYL -> Color(0xFF161816)
+        DesktopMiniSkin.Y2K -> Color(0xFF23284A)
+    }
+    val background = Brush.linearGradient(listOf(lerp(base, accent, .20f), base))
 
-    Box(Modifier.fillMaxSize().padding(6.dp).shadow(5.dp, shape, clip = false)) {
+    Box(Modifier.fillMaxSize().hoverable(interaction).onFocusChanged { focused = it.hasFocus }.focusGroup()
+        .padding(6.dp).shadow(5.dp, shape, clip = false)) {
         Box(Modifier.fillMaxSize().clip(shape).border(1.dp, Color.White.copy(alpha = 0.12f), shape)) {
             WindowDraggableArea(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().background(background)) {
                     Row(
-                        modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 114.dp),
+                        modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = if (showPlayback) 114.dp else 42.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RemoteImage(artwork, Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)))
+                        val artworkShape = if (skin == DesktopMiniSkin.VINYL) CircleShape else RoundedCornerShape(8.dp)
+                        Box(Modifier.size(56.dp).clip(artworkShape), contentAlignment = Alignment.Center) {
+                            RemoteImage(artwork, Modifier.fillMaxSize())
+                            if (skin == DesktopMiniSkin.VINYL) {
+                                Box(Modifier.size(12.dp).background(base, CircleShape).border(2.dp, accent, CircleShape))
+                            }
+                            if (skin == DesktopMiniSkin.CASSETTE) {
+                                Row(Modifier.align(Alignment.BottomCenter).padding(4.dp).background(base, CircleShape)
+                                    .padding(horizontal = 6.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    repeat(2) { Box(Modifier.size(6.dp).border(1.dp, accent, CircleShape)) }
+                                }
+                            }
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
                                 title ?: "Nada en reproducción",
@@ -161,7 +220,7 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
                 MiniWindowAction(Icons.Filled.Close, "Cerrar mini reproductor", onClose)
             }
             Row(
-                Modifier.align(Alignment.CenterEnd).padding(top = 14.dp, end = 8.dp),
+                Modifier.align(Alignment.CenterEnd).padding(top = 14.dp, end = 8.dp).alpha(if (showPlayback) 1f else 0f),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -174,7 +233,7 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
                     modifier = Modifier.size(36.dp).clip(CircleShape),
                     colors = IconButtonDefaults.iconButtonColors(
                         containerColor = accent,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        contentColor = Color.Black,
                         disabledContainerColor = accent.copy(alpha = 0.18f)
                     )
                 ) {

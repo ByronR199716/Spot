@@ -3,7 +3,7 @@
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
 //   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
 // Generar .msi:  .\gradlew.bat :desktop:packageMsi   (requiere WiX Toolset 3.x)
-//   -> desktop\build\compose\binaries\main\msi\Nuvox-1.4.5.msi
+//   -> desktop\build\compose\binaries\main\msi\Nuvox-2.0.0.msi
 // Preparar los recursos nativos con desktop\prepare-windows-runtime.ps1 antes de empaquetar.
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -15,7 +15,7 @@ plugins {
 }
 
 val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
-val desktopPackageVersion = "1.4.9"
+val desktopPackageVersion = "2.0.0"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -83,15 +83,24 @@ compose.desktop {
 }
 
 tasks.matching { it.name == "packageMsi" }.configureEach {
+    notCompatibleWithConfigurationCache("jpackage no es compatible con configuration cache")
     doFirst {
         val resources = windowsResources.get().dir("windows-x64")
+        val apertium = resources.dir("apertium")
         check(resources.file("libmpv-2.dll").asFile.isFile &&
-                resources.file("apertium/bin/apertium-transfer.exe").asFile.isFile &&
+                apertium.file("bin/apertium-transfer.exe").asFile.isFile &&
                 resources.file("native-sources.txt").asFile.isFile
         ) { "Prepará los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
+        for (mode in listOf("eng-spa", "spa-eng")) {
+            check(apertium.file("share/apertium/modes/$mode.mode").asFile.isFile &&
+                apertium.file("share/apertium/apertium-eng-spa/$mode.automorf.bin").asFile.isFile &&
+                apertium.file("share/apertium/apertium-eng-spa/$mode.autogen.bin").asFile.isFile
+            ) { "Faltan los datos de Apertium para $mode. Volvé a ejecutar desktop\\prepare-windows-runtime.ps1." }
+        }
     }
 }
 
 tasks.withType<Test>().configureEach {
     System.getProperty("nuvox.test.clip")?.let { systemProperty("nuvox.test.clip", it) }
+    System.getProperty("nuvox.test.bundledApertium")?.let { systemProperty("nuvox.test.bundledApertium", it) }
 }

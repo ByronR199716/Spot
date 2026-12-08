@@ -5,9 +5,44 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class DesktopLyricsTranslationTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun findsBundledApertiumNextToTheInstalledLauncher() {
+        val install = temp.newFolder("Programs", "Nuvox")
+        val launcher = File(install, "Nuvox.exe").apply { writeText("fixture") }
+        val runtime = File(install, "runtime").apply { mkdir() }
+        val bundled = createBundledEngine(File(install, "app/resources"))
+        val incomplete = temp.newFolder("wrong-resources")
+        File(incomplete, "apertium").mkdir()
+
+        assertEquals(bundled, resolveBundledApertiumRoot(incomplete.path, launcher.path, null))
+        assertEquals(bundled, resolveBundledApertiumRoot("\$APPDIR\\resources", null, runtime.path))
+    }
+
+    @Test
+    fun usesConfiguredComposeResourcesInDevelopmentAndIgnoresEmptyDirectories() {
+        val resources = temp.newFolder("preparedResources")
+        val bundled = createBundledEngine(resources)
+        assertEquals(bundled, resolveBundledApertiumRoot(resources.path, null, null))
+        assertNull(resolveBundledApertiumRoot(temp.newFolder("empty").path, null, null))
+        val staging = temp.newFolder("staging")
+        val staged = createBundledEngine(File(staging, "windows-x64"))
+        assertEquals(staged, resolveBundledApertiumRoot(staging.path, null, null))
+    }
+
+    private fun createBundledEngine(resources: File): File {
+        val engine = File(resources, "apertium")
+        File(engine, "bin").mkdirs()
+        File(engine, "bin/apertium-transfer.exe").writeText("fixture")
+        return engine
+    }
+
     @Test
     fun detectsTheSourceLanguageLocally() = runBlocking {
         val engine = DesktopLyricsTranslation()
@@ -58,6 +93,9 @@ class DesktopLyricsTranslationTest {
         assumeTrue(root.isNotBlank())
         assertTrue(System.getProperty("os.name").startsWith("Windows"))
         val bundled = DesktopBundledApertium(File(root))
+        assertTrue(bundled.hasMode("eng-spa"))
+        assertTrue(bundled.hasMode("spa-eng"))
+        assertFalse(bundled.hasMode("por-spa"))
         val engine = DesktopLyricsTranslation { modes, input ->
             bundled.translate(modes.first(), input)
         }
