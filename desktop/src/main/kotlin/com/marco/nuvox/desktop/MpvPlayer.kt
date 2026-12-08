@@ -11,7 +11,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.awt.Canvas
 import java.io.File
 
 internal const val MPV_POLL_INTERVAL_MS = 300L
@@ -39,7 +38,7 @@ internal class MpvNativeEvent(pointer: Pointer) : Structure(pointer) {
 }
 
 internal class MpvPlayer(
-    canvas: Canvas? = null,
+    windowId: Long? = null,
     userAgent: String? = System.getProperty("nuvox.mpv.userAgent"),
     private val pollDispatcher: CoroutineDispatcher = Dispatchers.IO,
     hardwareDecoding: Boolean = true
@@ -74,11 +73,11 @@ internal class MpvPlayer(
             option("demuxer-max-back-bytes", "16MiB")
             option("demuxer-readahead-secs", "30")
             option("cache-pause", "yes")
-            option("cache-pause-initial", if (canvas == null) "yes" else "no")
-            option("cache-pause-wait", if (canvas == null) "2" else "1")
+            option("cache-pause-initial", if (windowId == null) "yes" else "no")
+            option("cache-pause-wait", if (windowId == null) "2" else "1")
             option("hwdec", if (hardwareDecoding) "auto-safe" else "no")
             option("video-sync", "audio")
-            if (canvas == null) {
+            if (windowId == null) {
                 option("vid", "no")
             } else {
                 option("vo", "gpu")
@@ -86,7 +85,7 @@ internal class MpvPlayer(
                 option("d3d11-sync-interval", "0")
                 option("ao", "wasapi")
                 option("audio-stream-silence", "yes")
-                option("wid", Native.getComponentID(canvas).toString())
+                option("wid", windowId.toString())
             }
             checkResult(api.mpv_initialize(handle))
         } catch (e: Exception) {

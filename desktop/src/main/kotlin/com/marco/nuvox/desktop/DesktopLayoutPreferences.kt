@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.marco.nuvox.data.KeyValueStores
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.io.IOException
@@ -70,8 +72,21 @@ internal object DesktopLayoutPreferences {
     var imageCacheMiB by preference(96) { it.toInt().coerceIn(16, 256) }
     var preamp by preference(0) { it.toInt().coerceIn(-12, 12) }
     var normalizeVolume by preference(false, String::toBooleanStrict)
-    var lastSection by preference(0) { it.toInt().coerceIn(0, 5) }
+    val lastSection by preference(0) { it.toInt().coerceIn(0, 5) }
     var restoreSession by preference(false, String::toBooleanStrict)
+
+    suspend fun saveLastSection(section: Int) {
+        if (section == lastSection) return
+        val key = ::lastSection.name
+        val encoded = section.toString()
+        try {
+            withContext(Dispatchers.IO) { store.edit { putString(key, encoded) } }
+            values = values + (key to encoded)
+            error = false
+        } catch (_: IOException) {
+            error = true
+        }
+    }
 
     fun reset() {
         try {

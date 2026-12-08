@@ -5,7 +5,6 @@ import androidx.compose.ui.res.loadImageBitmap
 import androidx.compose.ui.res.useResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -19,7 +18,6 @@ import androidx.compose.animation.togetherWith
 import com.marco.nuvox.player.SmartPlaylistsProvider
 import com.marco.nuvox.player.SimilarSongsEngine
 import com.marco.nuvox.data.PlayStatsStore
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.ContextMenuArea
@@ -29,8 +27,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -180,7 +176,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
@@ -193,12 +188,6 @@ import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.PointerType
-import androidx.compose.ui.input.pointer.isPrimaryPressed
-import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
@@ -211,13 +200,10 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
@@ -964,6 +950,7 @@ fun main() {
         var logo by remember { mutableStateOf(readDesktopLogo(logoFile)) }
         var logoError by remember { mutableStateOf(false) }
         var partyMode by remember { mutableStateOf(false) }
+        var tubeFullscreen by remember { mutableStateOf(false) }
         // Sube cada vez que se aprieta Ctrl+Espacio: el buscador global lo escucha y toma el foco.
         var focusSearchTick by remember { mutableStateOf(0) }
         var navigationShortcut by remember { mutableStateOf<DesktopShortcut?>(null) }
@@ -983,9 +970,24 @@ fun main() {
             size = savedBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: DpSize(1360.dp, 860.dp),
             position = savedBounds?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition.PlatformDefault
         )
-        LaunchedEffect(partyMode) {
-            if (!partyMode && mainWindowState.placement == WindowPlacement.Fullscreen) {
-                mainWindowState.placement = WindowPlacement.Floating
+        fun setTubeFullscreen(enabled: Boolean) {
+            tubeFullscreen = enabled
+            if (mainWindowState.isMinimized) return
+            mainWindowState.placement = resolveDesktopWindowPlacement(
+                current = mainWindowState.placement,
+                partyMode = partyMode,
+                tubeFullscreen = enabled
+            )
+        }
+        LaunchedEffect(partyMode, tubeFullscreen, mainWindowState.isMinimized) {
+            if (mainWindowState.isMinimized) return@LaunchedEffect
+            val target = resolveDesktopWindowPlacement(
+                current = mainWindowState.placement,
+                partyMode = partyMode,
+                tubeFullscreen = tubeFullscreen
+            )
+            if (mainWindowState.placement != target) {
+                mainWindowState.placement = target
             }
         }
         LaunchedEffect(mainWindowState, DesktopLayoutPreferences.rememberWindow) {
@@ -1003,21 +1005,33 @@ fun main() {
         var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
         var miniManual by remember { mutableStateOf(false) }
         var miniDismissed by remember(mainWindowState.isMinimized) { mutableStateOf(false) }
-        val miniVisible = miniManual || (mainWindowState.isMinimized && DesktopPreferences.miniPlayerOnMinimize &&
-            player.current != null && !miniDismissed)
+        val tubeMini = account.tubeState.miniPlayback
+        val miniVisible = shouldShowDesktopMiniPlayer(
+            manual = miniManual,
+            minimized = mainWindowState.isMinimized,
+            enabled = DesktopPreferences.miniPlayerOnMinimize,
+            dismissed = miniDismissed,
+            hasMusic = player.current != null,
+            hasTubeVideo = tubeMini != null
+        )
         fun dismissMini() {
             miniManual = false
             miniDismissed = true
         }
-        fun handleShortcut(event: androidx.compose.ui.input.key.KeyEvent, editing: Boolean, playback: Boolean? = null): Boolean {
+        fun handleShortcut(
+            event: androidx.compose.ui.input.key.KeyEvent,
+            editing: Boolean,
+            playback: Boolean? = null,
+            miniTube: TubeMiniPlayback? = null
+        ): Boolean {
             if (event.type != KeyEventType.KeyDown) return false
             val chord = event.desktopChord() ?: return false
             val action = DesktopLayoutPreferences.shortcuts.actionFor(chord, editing) ?: return false
             if (playback != null && action.playback != playback) return false
             when (action) {
-                DesktopShortcut.PLAY -> player.togglePlay()
-                DesktopShortcut.NEXT -> player.next()
-                DesktopShortcut.PREVIOUS -> player.previous()
+                DesktopShortcut.PLAY -> if (miniTube != null) miniTube.playback.toggle?.invoke() else player.togglePlay()
+                DesktopShortcut.NEXT -> if (miniTube != null) miniTube.next?.invoke() else player.next()
+                DesktopShortcut.PREVIOUS -> if (miniTube != null) miniTube.previous?.invoke() else player.previous()
                 DesktopShortcut.VOLUME_UP -> player.setVolumeLevel((player.volume + 5).coerceAtMost(100f))
                 DesktopShortcut.VOLUME_DOWN -> player.setVolumeLevel((player.volume - 5).coerceAtLeast(0f))
                 DesktopShortcut.MUTE -> player.toggleMute()
@@ -1067,6 +1081,10 @@ fun main() {
                         partyMode = false
                         true
                     }
+                    tubeFullscreen && ev.type == KeyEventType.KeyDown && ev.key == Key.Escape -> {
+                        setTubeFullscreen(false)
+                        true
+                    }
                     ev.type == KeyEventType.KeyDown && ev.isCtrlPressed &&
                         (ev.key in zoomInKeys || ev.key in zoomOutKeys || ev.key in zoomResetKeys) -> {
                         DesktopLayoutPreferences.uiScale = when (ev.key) {
@@ -1083,6 +1101,8 @@ fun main() {
         ) {
             DisposableEffect(window) {
                 window.minimumSize = java.awt.Dimension(560, 420)
+                window.background = java.awt.Color.BLACK
+                window.contentPane.background = java.awt.Color.BLACK
                 mainWindow = window
                 onDispose { mainWindow = null }
             }
@@ -1111,11 +1131,16 @@ fun main() {
                             if (!logoError) logo = selected
                         },
                         partyMode = partyMode,
-                        onPartyMode = { partyMode = it },
+                        onPartyMode = { enabled ->
+                            if (enabled) tubeFullscreen = false
+                            partyMode = enabled
+                        },
                         isFullscreen = mainWindowState.placement == WindowPlacement.Fullscreen,
                         onToggleFullscreen = {
                             mainWindowState.placement = togglePartyWindowPlacement(mainWindowState.placement)
                         },
+                        tubeFullscreen = tubeFullscreen,
+                        onTubeFullscreen = ::setTubeFullscreen,
                         focusSearchTick = focusSearchTick,
                         navigationShortcut = navigationShortcut,
                         onShortcutHandled = { navigationShortcut = null },
@@ -1135,11 +1160,29 @@ fun main() {
         }
         mainWindow?.let { owner ->
             DesktopMiniPlayerWindow(owner, mainWindowState, miniVisible, ::dismissMini,
-                onKeyEvent = { handleShortcut(it, false) }) { restore, dismiss ->
+                onKeyEvent = { handleShortcut(it, false, miniTube = tubeMini) }) { restore, dismiss ->
                 NuvoxTheme(palette) {
                     val song = player.current
                     val length = player.lengthMs.takeIf { it > 0 } ?: song?.durationSec?.times(1_000L) ?: 0L
-                    DesktopMiniPlayerCard(
+                    if (tubeMini != null) {
+                        val playback = tubeMini.playback
+                        DesktopMiniPlayerCard(
+                            title = tubeMini.video.title,
+                            artist = tubeMini.video.channel.orEmpty(),
+                            artwork = tubeMini.video.thumbnail,
+                            progress = if (playback.duration > 0) {
+                                (playback.position.toFloat() / playback.duration).coerceIn(0f, 1f)
+                            } else 0f,
+                            isPlaying = playback.playing,
+                            loading = playback.loading,
+                            onPrevious = tubeMini.previous,
+                            onToggle = { playback.toggle?.invoke() },
+                            animateProgress = true,
+                            onNext = tubeMini.next,
+                            onRestore = restore,
+                            onClose = dismiss
+                        )
+                    } else DesktopMiniPlayerCard(
                         title = song?.title,
                         artist = song?.artist.orEmpty(),
                         artwork = song?.thumbnail.orEmpty(),
@@ -2022,8 +2065,14 @@ private suspend fun chooseCookiesFile(): File? = suspendCancellableCoroutine { c
 // ───────────────────────────── Reproductor (libmpv) ─────────────────────────────
 
 internal class PlayerController(private val scope: CoroutineScope) {
-    private val engine = runCatching { MpvPlayer() }
+    private val audioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val engine = runCatching { MpvPlayer(pollDispatcher = audioDispatcher) }
     private val player = engine.getOrNull()
+
+    private fun audioCommand(command: MpvPlayer.() -> Unit) {
+        val engine = player ?: return
+        scope.launch(audioDispatcher) { engine.command() }
+    }
     private val audioSettings = com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_audio")
     private val lyricsSettings by lazy { com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_lyrics_offsets") }
     var syncedLyricsVisible = false
@@ -2054,9 +2103,12 @@ internal class PlayerController(private val scope: CoroutineScope) {
     fun applyAudioFilters() {
         val filter = desktopAudioFilters(equalizerBands, DesktopLayoutPreferences.preamp,
             DesktopLayoutPreferences.normalizeVolume)
-        if (player?.setEqualizer(filter) == false) {
-            message = "El motor de audio no pudo aplicar los filtros."
-            recordDesktopDiagnostic("libmpv rechazó los filtros de audio")
+        val engine = player ?: return
+        scope.launch {
+            if (!withContext(audioDispatcher) { engine.setEqualizer(filter) }) {
+                message = "El motor de audio no pudo aplicar los filtros."
+                recordDesktopDiagnostic("libmpv rechazó los filtros de audio")
+            }
         }
     }
 
@@ -2158,7 +2210,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
         sleepEndsAt = System.currentTimeMillis() + minutes * 60_000L
         sleepJob = scope.launch {
             delay(minutes * 60_000L)
-            player?.setPaused(true)
+            audioCommand { setPaused(true) }
             sleepEndsAt = null
         }
     }
@@ -2166,10 +2218,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
     fun setSpeed(speed: Float) {
         val clean = speed.coerceIn(0.5f, 2.5f)
         playbackSpeed = clean
-        try {
-            player?.setSpeed(clean)
-        } catch (_: Throwable) {
-        }
+        audioCommand { setSpeed(clean) }
     }
 
     fun seekBy(deltaMs: Long) {
@@ -2351,7 +2400,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
         val song = queue.getOrNull(index) ?: return
         restoredQueuePaused = false
         playbackJob?.cancel()
-        player?.stop()
+        audioCommand { stop() }
         isPlaying = false
         if (current?.videoId != song.videoId || attempts == 0) {
             sponsorJob?.cancel()
@@ -2406,8 +2455,12 @@ internal class PlayerController(private val scope: CoroutineScope) {
             usingLocal = local != null
             playbackJob = scope.launch {
                 try {
-                    p.setVolume(volume)
-                    p.load(input, startMs = pendingStartSeekMs)
+                    val start = pendingStartSeekMs
+                    val level = volume
+                    withContext(audioDispatcher) {
+                        p.setVolume(level)
+                        p.load(input, startMs = start)
+                    }
                     monitorPlayback(p)
                 } catch (e: CancellationException) {
                     throw e
@@ -2435,7 +2488,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
             YTMusicApi.reportAudioUrlRejected(song.videoId)
             startCurrent()
         } else {
-            player?.stop()
+            audioCommand { stop() }
             finishListening()
             loading = false
             isPlaying = false
@@ -2548,9 +2601,11 @@ internal class PlayerController(private val scope: CoroutineScope) {
         }
     }
 
-    fun videoResumePosition(videoId: String): Long {
+    suspend fun videoResumePosition(videoId: String): Long {
         if (current?.videoId == videoId) return positionMs
-        return EpisodeProgressStore.get(dataDir, videoId)?.takeUnless { it.isFinished }?.positionMs ?: 0L
+        return withContext(Dispatchers.IO) {
+            EpisodeProgressStore.get(dataDir, videoId)?.takeUnless { it.isFinished }?.positionMs ?: 0L
+        }
     }
 
     fun resumeFromVideo(song: Song, position: Long, from: PlaySource) {
@@ -2565,28 +2620,42 @@ internal class PlayerController(private val scope: CoroutineScope) {
             queue = queue.map { if (it.videoId == song.videoId) song else it }
         }
         val engine = player
-        if (engine != null && playbackJob?.isActive == true && engine.seek(position)) {
-            positionMs = position
-            engine.setPaused(false)
-            saveCurrentEpisodeProgress(force = true)
-        } else {
+        val activePlayback = playbackJob
+        fun restartAtPosition() {
             attempts = 0
             pendingStartSeekMs = position
             startCurrent()
+        }
+        if (engine == null || activePlayback?.isActive != true) {
+            restartAtPosition()
+            return
+        }
+        scope.launch {
+            val resumed = withContext(audioDispatcher) {
+                if (!activePlayback.isActive || !engine.seek(position)) false
+                else {
+                    engine.setPaused(false)
+                    true
+                }
+            }
+            if (playbackJob !== activePlayback || current?.videoId != song.videoId) return@launch
+            if (resumed) {
+                positionMs = position
+                saveCurrentEpisodeProgress(force = true)
+            } else restartAtPosition()
         }
     }
 
     fun pauseForVideo() {
         job?.cancel()
         loading = false
-        player?.setPaused(true)
+        audioCommand { setPaused(true) }
     }
 
     fun togglePlay() {
-        val p = player ?: return
-        if (current == null) return
+        if (player == null || current == null) return
         if (playbackJob?.isActive == true) {
-            p.setPaused(!p.isPaused())
+            audioCommand { setPaused(!isPaused()) }
         } else if (!loading) {
             attempts = 0
             pendingStartSeekMs = if (restoredQueuePaused) positionMs else 0
@@ -2612,7 +2681,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
             job?.cancel()
             playbackJob?.cancel()
             finishListening()
-            player?.stop()
+            audioCommand { stop() }
             isPlaying = false
             loading = false
         } else {
@@ -2701,7 +2770,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
             job?.cancel()
             playbackJob?.cancel()
             sponsorJob?.cancel()
-            player?.stop()
+            audioCommand { stop() }
             isPlaying = false
             loading = false
             queue = emptyList()
@@ -2727,7 +2796,8 @@ internal class PlayerController(private val scope: CoroutineScope) {
 
     fun toggleMute() {
         muted = !muted
-        player?.setMute(muted)
+        val mute = muted
+        audioCommand { setMute(mute) }
     }
 
     fun enqueue(song: Song) {
@@ -2747,14 +2817,14 @@ internal class PlayerController(private val scope: CoroutineScope) {
     }
 
     fun seekTo(ms: Long) {
-        player?.seek(ms)
+        audioCommand { seek(ms) }
         positionMs = ms
         saveCurrentEpisodeProgress(force = true)
     }
 
     fun setVolumeLevel(v: Float) {
         volume = v
-        player?.setVolume(v)
+        audioCommand { setVolume(v) }
     }
 
     fun restoreQueue() {
@@ -3436,151 +3506,14 @@ internal fun SongList(
 internal fun togglePartyWindowPlacement(current: WindowPlacement): WindowPlacement =
     if (current == WindowPlacement.Fullscreen) WindowPlacement.Floating else WindowPlacement.Fullscreen
 
-internal fun sliderFraction(value: Float, valueRange: ClosedFloatingPointRange<Float>): Float {
-    val span = valueRange.endInclusive - valueRange.start
-    return if (span > 0f) ((value - valueRange.start) / span).coerceIn(0f, 1f) else 0f
-}
-
-internal fun sliderValueFromOffset(
-    x: Float,
-    widthPx: Float,
-    padPx: Float,
-    valueRange: ClosedFloatingPointRange<Float>
-): Float {
-    val span = valueRange.endInclusive - valueRange.start
-    if (span <= 0f) return valueRange.start
-    if (widthPx <= 0f) return valueRange.start
-    val pad = padPx.coerceIn(0f, widthPx * 0.25f)
-    val fraction = ((x - pad) / (widthPx - 2f * pad)).coerceIn(0f, 1f)
-    return valueRange.start + fraction * span
-}
-
-@Composable
-internal fun SlimSlider(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    onValueChangeFinished: (() -> Unit)? = null,
-    trackHeight: Dp = 4.dp,
-    thumbRadius: Dp = 6.dp,
-    activeColor: Color = Green,
-    inactiveColor: Color = TextMain.copy(alpha = 0.16f),
-    thumbColor: Color = TextMain,
-    showThumbAlways: Boolean = true
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val hovered by interactionSource.collectIsHoveredAsState()
-    var dragging by remember { mutableStateOf(false) }
-    val active = enabled && (hovered || dragging)
-    val reducedMotion = DesktopLayoutPreferences.reduceMotion
-    val targetThumbRadius = when {
-        active -> thumbRadius
-        showThumbAlways -> (thumbRadius * 0.68f).coerceAtLeast(3.5.dp)
-        else -> 0.dp
-    }
-    val animatedThumbRadius by animateDpAsState(
-        targetValue = targetThumbRadius,
-        animationSpec = tween(if (reducedMotion) 0 else 150)
-    )
-    val currentOnValueChange by rememberUpdatedState(onValueChange)
-    val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
-    val currentRange by rememberUpdatedState(valueRange)
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentThumbRadius by rememberUpdatedState(thumbRadius)
-    val fraction = sliderFraction(value, valueRange)
-
-    Canvas(
-        modifier
-            // Canvas uses Spacer internally. Give the pointer node a fixed height, too.
-            .height(24.dp)
-            .hoverable(interactionSource, enabled = enabled)
-            .semantics(mergeDescendants = true) {
-                progressBarRangeInfo = ProgressBarRangeInfo(
-                    current = value.coerceIn(valueRange.start, valueRange.endInclusive),
-                    range = valueRange
-                )
-                if (enabled) {
-                    setProgress { target ->
-                        val clamped = target.coerceIn(valueRange.start, valueRange.endInclusive)
-                        currentOnValueChange(clamped)
-                        currentOnFinished?.invoke()
-                        true
-                    }
-                }
-            }
-            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
-            .pointerInput(Unit) {
-                fun update(x: Float) {
-                    currentOnValueChange(sliderValueFromOffset(x, size.width.toFloat(), currentThumbRadius.toPx(), currentRange))
-                }
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    val mouse = down.type == PointerType.Mouse
-                    if (!currentEnabled || (mouse && !currentEvent.buttons.isPrimaryPressed)) return@awaitEachGesture
-                    down.consume()
-                    dragging = true
-                    update(down.position.x)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            change.consume()
-                            if (currentEnabled && change.position.x != change.previousPosition.x) update(change.position.x)
-                            if (!change.pressed || (mouse && !event.buttons.isPrimaryPressed)) {
-                                currentOnFinished?.invoke()
-                                break
-                            }
-                        }
-                    } finally {
-                        dragging = false
-                    }
-                }
-            }
-    ) {
-        val padPx = thumbRadius.toPx().coerceAtMost(size.width * 0.25f)
-        val usableWidth = (size.width - 2f * padPx).coerceAtLeast(0f)
-        val centerY = size.height / 2f
-        val startX = padPx
-        val endX = padPx + usableWidth
-        val thumbX = padPx + usableWidth * fraction
-        val trackStroke = trackHeight.toPx()
-        val resolvedInactive = if (enabled) inactiveColor else inactiveColor.copy(alpha = 0.45f)
-        val resolvedActive = if (enabled) activeColor else activeColor.copy(alpha = 0.45f)
-
-        drawLine(
-            color = resolvedInactive,
-            start = Offset(startX, centerY),
-            end = Offset(endX, centerY),
-            strokeWidth = trackStroke,
-            cap = StrokeCap.Round
-        )
-        if (usableWidth > 0f && fraction > 0f) {
-            drawLine(
-                color = resolvedActive,
-                start = Offset(startX, centerY),
-                end = Offset(thumbX, centerY),
-                strokeWidth = trackStroke,
-                cap = StrokeCap.Round
-            )
-        }
-        val radiusPx = animatedThumbRadius.toPx()
-        if (radiusPx > 0.5f) {
-            if (active) {
-                drawCircle(
-                    color = resolvedActive.copy(alpha = 0.24f),
-                    radius = radiusPx + 3.dp.toPx(),
-                    center = Offset(thumbX, centerY)
-                )
-            }
-            drawCircle(
-                color = if (enabled) thumbColor else thumbColor.copy(alpha = 0.5f),
-                radius = radiusPx,
-                center = Offset(thumbX, centerY)
-            )
-        }
-    }
+internal fun resolveDesktopWindowPlacement(
+    current: WindowPlacement,
+    partyMode: Boolean,
+    tubeFullscreen: Boolean
+): WindowPlacement = when {
+    tubeFullscreen -> WindowPlacement.Fullscreen
+    !partyMode && current == WindowPlacement.Fullscreen -> WindowPlacement.Floating
+    else -> current
 }
 
 @Composable
@@ -3922,6 +3855,7 @@ private fun PartyNowPlaying(
                         valueRange = 0f..100f,
                         trackHeight = 4.dp,
                         thumbRadius = 5.dp,
+                        scrollStep = 5f,
                         modifier = Modifier.width(124.dp).semantics { contentDescription = "Volumen" }
                     )
                 }
@@ -4037,6 +3971,8 @@ private fun App(
     onPartyMode: (Boolean) -> Unit,
     isFullscreen: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
+    tubeFullscreen: Boolean = false,
+    onTubeFullscreen: (Boolean) -> Unit = {},
     focusSearchTick: Int,
     navigationShortcut: DesktopShortcut?,
     onShortcutHandled: () -> Unit,
@@ -4085,8 +4021,10 @@ private fun App(
         val previous = history.lastOrNull()
         if (previous != null) traverse(history, forward) else stack = stack.dropLast(1)
     }
-    LaunchedEffect(section, DesktopLayoutPreferences.restoreSession) {
-        if (DesktopLayoutPreferences.restoreSession) DesktopLayoutPreferences.lastSection = section
+    LaunchedEffect(DesktopLayoutPreferences.restoreSession) {
+        if (DesktopLayoutPreferences.restoreSession) {
+            snapshotFlow { section }.collect { DesktopLayoutPreferences.saveLastSection(it) }
+        }
     }
 
     // Buscador global (siempre arriba). Al buscar, se va a la sección Buscar y se ejecuta la búsqueda.
@@ -4104,11 +4042,10 @@ private fun App(
     val watchVideo by rememberUpdatedState<(Song) -> Unit>({ song ->
         val originSection = section
         val originStack = stack
-        val position = player.videoResumePosition(song.videoId)
         player.pauseForVideo()
         searchState.listOpen = false
         tubeState.videoRequest = TubeVideoRequest(
-            song.asTubeVideo(), position,
+            song.asTubeVideo(),
             onBack = { section = originSection; stack = originStack },
             onAudio = { videoPosition ->
                 player.resumeFromVideo(song, videoPosition, PlaySource(song.artist, originSection, originStack.lastOrNull()))
@@ -4162,6 +4099,7 @@ private fun App(
 
     val tubeVisible = section == 4 && stack.isEmpty()
     val tubeWatchVisible = tubeWatching && tubeVisible
+    val tubeFullVisible = tubeFullscreen && tubeWatchVisible
     LaunchedEffect(focusSearchTick) {
         if (focusSearchTick != handledSearchFocus) {
             if (tubeWatching && section == 4) navigate(1)
@@ -4172,7 +4110,7 @@ private fun App(
     val tint = rememberCoverTint(artwork.bitmap)
     val palette = LocalDesktopPalette.current
     BoxWithConstraints(Modifier.fillMaxSize().background(Bg)
-        .then(if (DesktopLayoutPreferences.thinWindowBorder) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant) else Modifier)
+        .then(if (DesktopLayoutPreferences.thinWindowBorder && !tubeFullVisible) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant) else Modifier)
         .onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             when {
@@ -4252,8 +4190,11 @@ private fun App(
                 ) {
                     Column(
                         Modifier.fillMaxSize()
-                            .then(if (tubeVisible) Modifier.background(Bg) else Modifier)
-                            .padding(horizontal = contentInset, vertical = 16.dp)
+                            .then(if (tubeVisible) Modifier.background(if (tubeFullVisible) Color.Black else Bg) else Modifier)
+                            .padding(
+                                horizontal = if (tubeFullVisible) 0.dp else contentInset,
+                                vertical = if (tubeFullVisible) 0.dp else 16.dp
+                            )
                     ) {
                         if (!tubeWatchVisible) {
                             resetNotice?.let { NoticeBar(it, autoDismiss = false) { resetNotice = null } }
@@ -4316,7 +4257,8 @@ private fun App(
                                             player.resumeFromVideo(video.asDesktopSong(isPodcast), position, PlaySource("Nuvox Tube", section = 4))
                                         }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) },
                                         sidebar = tubeSidebar, pendingSearch = pendingTubeSearch, onSearchConsumed = { pendingTubeSearch = null },
-                                        onQueryCleared = { tubeSearch.text = "" })
+                                        onQueryCleared = { tubeSearch.text = "" },
+                                        isFullScreen = tubeFullscreen, onFullScreenChange = onTubeFullscreen)
                                     2 -> LibraryScreen(player, favs, open)
                                     else -> key(account.version) { DesktopExploreScreen(player, open) }
                                 }
@@ -7578,6 +7520,7 @@ private fun PlayerBar(
                         valueRange = 0f..100f,
                         trackHeight = 3.dp,
                         thumbRadius = 5.dp,
+                        scrollStep = 5f,
                         modifier = Modifier.width(136.dp).padding(horizontal = 10.dp)
                             .semantics { contentDescription = "Volumen" }
                     )
@@ -7590,6 +7533,7 @@ private fun PlayerBar(
                 valueRange = 0f..100f,
                 trackHeight = 3.dp,
                 thumbRadius = 5.dp,
+                scrollStep = 5f,
                 modifier = Modifier.width(74.dp).semantics { contentDescription = "Volumen" }
             )
             Box {

@@ -1,33 +1,135 @@
 package com.marco.nuvox.desktop
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.use
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerButtons
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowPlacement
+import com.marco.nuvoxtube.TubeVideo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import javax.swing.JPanel
 
 class DesktopPolishTest {
+    @Test
+    fun tubeMiniPlayerShowsSpinnerOnlyDuringLoadAndInitialBuffering() {
+        val playback = TubePlayback()
+        assertTrue(playback.loading)
+        assertFalse(playback.playing)
+
+        playback.phase = TubeLoadPhase.READY
+        playback.buffering = true
+        assertTrue(playback.loading)
+        assertFalse(playback.playing)
+
+        playback.paused = true
+        assertFalse(playback.loading)
+        assertFalse(playback.playing)
+
+        playback.paused = false
+        playback.buffering = false
+        playback.hasStarted = true
+        assertFalse(playback.loading)
+        assertTrue(playback.playing)
+
+        playback.buffering = true
+        assertFalse(playback.loading)
+        assertTrue(playback.playing)
+
+        playback.paused = true
+        assertFalse(playback.loading)
+        assertFalse(playback.playing)
+
+        playback.phase = TubeLoadPhase.ENDED
+        assertFalse(playback.loading)
+        assertFalse(playback.playing)
+    }
+
+    @Test
+    fun sliderKeepsFixedHeightInBoundedWindow() {
+        var size = IntSize.Zero
+        ImageComposeScene(width = 1280, height = 720, density = Density(1f)) {
+            Column(Modifier.fillMaxSize()) {
+                SlimSlider(0.5f, {}, Modifier.fillMaxWidth().onSizeChanged { size = it })
+            }
+        }.use { it.render(0L) }
+        assertEquals(1280, size.width)
+        assertTrue("Slider height was ${size.height}", size.height in 22..24)
+    }
+
+    @Test
+    fun fullscreenAndPopupKeepVideoAndBottomControlsVisible() {
+        for ((size, fullScreen) in listOf(IntSize(1280, 720) to true, IntSize(860, 640) to false)) {
+            var video = IntSize.Zero
+            var controlsTop = 0f
+            var controlsHeight = 0
+            ImageComposeScene(width = size.width, height = size.height, density = Density(1f)) {
+                val inset = if (fullScreen) 0.dp else 12.dp
+                TubeVideoLayout(
+                    Modifier.fillMaxSize().padding(inset),
+                    fullScreen,
+                    stage = { Box(it.onSizeChanged { video = it }) }
+                ) {
+                    Column(Modifier.fillMaxWidth().onGloballyPositioned {
+                        controlsTop = it.positionInRoot().y
+                        controlsHeight = it.size.height
+                    }) {
+                        SlimSlider(0.5f, {}, Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth().height(48.dp)) {
+                            SlimSlider(0.5f, {}, Modifier.width(100.dp))
+                        }
+                    }
+                }
+            }.use { it.render(0L) }
+            assertTrue(video.width > 0 && video.height > 0)
+            assertTrue(controlsTop > video.height)
+            assertTrue(controlsHeight >= 70)
+            assertEquals(size.height - if (fullScreen) 4f else 12f, controlsTop + controlsHeight, 0.5f)
+        }
+    }
+
+    @Test
+    fun minimizingShowsMiniPlayerForMusicOrTube() {
+        for ((music, tube) in listOf(true to false, false to true, true to true)) {
+            assertTrue(shouldShowDesktopMiniPlayer(false, true, true, false, music, tube))
+            assertFalse(shouldShowDesktopMiniPlayer(false, false, true, false, music, tube))
+            assertFalse(shouldShowDesktopMiniPlayer(false, true, false, false, music, tube))
+            assertFalse(shouldShowDesktopMiniPlayer(false, true, true, true, music, tube))
+        }
+        assertFalse(shouldShowDesktopMiniPlayer(false, true, true, false, false, false))
+        assertTrue(shouldShowDesktopMiniPlayer(true, false, false, false, false, false))
+    }
+
     @Test
     fun shortsGridAdaptsBetweenFiveAndSixColumns() {
         assertEquals(5, shortsGridColumns(680.dp))
@@ -130,5 +232,278 @@ class DesktopPolishTest {
         }
         assertTrue(value > 75f)
         assertEquals(2, finished)
+    }
+
+    @Test
+    fun slimSliderSupportsMouseWheelScrollAndIgnoresInputWhenDisabled() {
+        var volume = 50f
+        var enabledValue = 10f
+        ImageComposeScene(width = 220, height = 100, density = Density(1f)) {
+            var vol by remember { mutableFloatStateOf(50f) }
+            Column(Modifier.fillMaxSize()) {
+                SlimSlider(
+                    value = vol,
+                    onValueChange = { vol = it; volume = it },
+                    valueRange = 0f..100f,
+                    scrollStep = 5f,
+                    modifier = Modifier.width(160.dp)
+                )
+                SlimSlider(
+                    value = 10f,
+                    onValueChange = { enabledValue = it },
+                    enabled = false,
+                    valueRange = 0f..100f,
+                    scrollStep = 5f,
+                    modifier = Modifier.width(160.dp)
+                )
+            }
+        }.use { scene ->
+            scene.render(0L)
+            scene.sendPointerEvent(
+                PointerEventType.Scroll,
+                Offset(80f, 10f),
+                scrollDelta = Offset(0f, -2f)
+            )
+            scene.render(16_000_000L)
+            assertEquals(60f, volume, 0.01f)
+
+            scene.sendPointerEvent(
+                PointerEventType.Press,
+                Offset(80f, 34f),
+                buttons = PointerButtons(isPrimaryPressed = true),
+                button = PointerButton.Primary
+            )
+            scene.sendPointerEvent(
+                PointerEventType.Release,
+                Offset(80f, 34f),
+                buttons = PointerButtons(),
+                button = PointerButton.Primary
+            )
+            scene.sendPointerEvent(
+                PointerEventType.Scroll,
+                Offset(80f, 34f),
+                scrollDelta = Offset(0f, -2f)
+            )
+            scene.render(32_000_000L)
+            assertEquals(10f, enabledValue, 0.01f)
+        }
+    }
+
+    @Test
+    fun filterRelatedVideosFiltersByChannelOrReturnsAll() {
+        val currentUrl = "https://www.youtube.com/@CanalNuvox/"
+        val v1 = TubeVideo("1", "Uno", "Canal Nuvox", "", channelUrl = "https://www.youtube.com/@CanalNuvox")
+        val v2 = TubeVideo("2", "Dos", "Otro Canal", "", channelUrl = "https://www.youtube.com/@Otro")
+        val v3 = TubeVideo("3", "Tres", "canal nuvox", "", channelUrl = "")
+        val v4 = TubeVideo("4", "Cuatro", "Canal Nuvox", "", channelUrl = "https://www.youtube.com/@OtroHomónimo")
+        val related = listOf(v1, v2, v3, v4)
+
+        assertEquals(related, filterRelatedVideos(related, TubeSideTab.ALL, "Canal Nuvox", currentUrl))
+        assertEquals(related, filterRelatedVideos(related, TubeSideTab.RELATED, "Canal Nuvox", currentUrl))
+        assertEquals(listOf(v1, v3), filterRelatedVideos(related, TubeSideTab.CHANNEL, "Canal Nuvox", currentUrl))
+        assertEquals(listOf(v1, v3, v4), filterRelatedVideos(related, TubeSideTab.CHANNEL, "Canal Nuvox", ""))
+        assertTrue(filterRelatedVideos(related, TubeSideTab.COMMENTS, "Canal Nuvox", currentUrl).isEmpty())
+    }
+
+    @Test
+    fun theaterModeTogglesOnlyForRegularNonFullscreenVideos() {
+        assertTrue(nextTheaterMode(current = false, isShort = false, isFullScreen = false))
+        assertFalse(nextTheaterMode(current = true, isShort = false, isFullScreen = false))
+        assertFalse(nextTheaterMode(current = false, isShort = true, isFullScreen = false))
+        assertFalse(nextTheaterMode(current = true, isShort = false, isFullScreen = true))
+    }
+
+    @Test
+    fun descriptionCollapseReflectsLineCountAndLength() {
+        assertFalse(shouldCollapseDescription(""))
+        assertFalse(shouldCollapseDescription("Descripción corta en una línea."))
+        assertTrue(shouldCollapseDescription("Línea 1\nLínea 2\nLínea 3\nLínea 4"))
+        assertTrue(shouldCollapseDescription("a".repeat(181)))
+    }
+
+    @Test
+    fun tubeWatchLayoutPreservesPlayerAcrossTheaterAndFullscreen() {
+        var theaterMode by mutableStateOf(false)
+        var fullScreen by mutableStateOf(false)
+        var initCount = 0
+        var disposeCount = 0
+        var attachCount = 0
+        var detachCount = 0
+        var topBarVisible = false
+        var watchInfoVisible = false
+        var commentsVisible = false
+        var sidePanelVisible = false
+        var playerSize = IntSize.Zero
+
+        val attachTracker = object : ModifierNodeElement<AttachTrackNode>() {
+            override fun create(): AttachTrackNode = AttachTrackNode(
+                onAttach = { attachCount++ },
+                onDetach = { detachCount++ }
+            )
+
+            override fun update(node: AttachTrackNode) {}
+            override fun InspectorInfo.inspectableProperties() { name = "attachTracker" }
+            override fun equals(other: Any?): Boolean = other === this
+            override fun hashCode(): Int = System.identityHashCode(this)
+        }
+
+        ImageComposeScene(width = 1200, height = 800, density = Density(1f)) {
+            TubeWatchLayout(
+                fullScreen = fullScreen,
+                theaterMode = theaterMode,
+                isShort = false,
+                topBar = {
+                    DisposableEffect(Unit) {
+                        topBarVisible = true
+                        onDispose { topBarVisible = false }
+                    }
+                    Box(Modifier.fillMaxWidth().height(40.dp))
+                },
+                player = { playerModifier, stageHeight ->
+                    remember { initCount++ }
+                    DisposableEffect(Unit) {
+                        onDispose { disposeCount++ }
+                    }
+                    val stageModifier = if (stageHeight != null) playerModifier.height(stageHeight) else playerModifier
+                    Box(
+                        stageModifier
+                            .then(attachTracker)
+                            .onSizeChanged { playerSize = it }
+                    )
+                },
+                watchInfo = {
+                    DisposableEffect(Unit) {
+                        watchInfoVisible = true
+                        onDispose { watchInfoVisible = false }
+                    }
+                    Box(Modifier.fillMaxWidth().height(120.dp))
+                },
+                comments = {
+                    DisposableEffect(Unit) {
+                        commentsVisible = true
+                        onDispose { commentsVisible = false }
+                    }
+                    Box(Modifier.fillMaxWidth().height(120.dp))
+                },
+                sidePanel = { _, panelModifier ->
+                    DisposableEffect(Unit) {
+                        sidePanelVisible = true
+                        onDispose { sidePanelVisible = false }
+                    }
+                    Box(panelModifier.height(200.dp))
+                }
+            )
+        }.use { scene ->
+            fun step(nextTheater: Boolean, nextFull: Boolean, timestampNs: Long) {
+                theaterMode = nextTheater
+                fullScreen = nextFull
+                Snapshot.sendApplyNotifications()
+                scene.render(timestampNs)
+                assertEquals(1, initCount)
+                assertEquals(0, disposeCount)
+                assertEquals(1, attachCount)
+                assertEquals(0, detachCount)
+            }
+
+            // Normal
+            scene.render(0L)
+            assertEquals(1, initCount)
+            assertEquals(0, disposeCount)
+            assertEquals(1, attachCount)
+            assertEquals(0, detachCount)
+            assertTrue(topBarVisible && watchInfoVisible && commentsVisible && sidePanelVisible)
+            assertTrue(playerSize.width in 700 until 1000)
+
+            // Normal -> Teatro
+            step(nextTheater = true, nextFull = false, timestampNs = 16_000_000L)
+            assertTrue(topBarVisible && watchInfoVisible && commentsVisible && sidePanelVisible)
+            assertEquals(1200, playerSize.width)
+
+            // Teatro -> Fullscreen
+            step(nextTheater = true, nextFull = true, timestampNs = 32_000_000L)
+            assertFalse(topBarVisible)
+            assertFalse(watchInfoVisible)
+            assertFalse(commentsVisible)
+            assertFalse(sidePanelVisible)
+            assertEquals(IntSize(1200, 800), playerSize)
+
+            // Fullscreen -> Teatro
+            step(nextTheater = true, nextFull = false, timestampNs = 48_000_000L)
+            assertTrue(topBarVisible && watchInfoVisible && commentsVisible && sidePanelVisible)
+            assertEquals(1200, playerSize.width)
+
+            // Teatro -> Normal
+            step(nextTheater = false, nextFull = false, timestampNs = 64_000_000L)
+            assertTrue(topBarVisible && watchInfoVisible && commentsVisible && sidePanelVisible)
+            assertTrue(playerSize.width in 700 until 1000)
+
+            // Normal -> Fullscreen -> Normal
+            step(nextTheater = false, nextFull = true, timestampNs = 80_000_000L)
+            assertFalse(topBarVisible)
+            assertEquals(IntSize(1200, 800), playerSize)
+
+            step(nextTheater = false, nextFull = false, timestampNs = 96_000_000L)
+            assertTrue(topBarVisible && watchInfoVisible && commentsVisible && sidePanelVisible)
+            assertTrue(playerSize.width in 700 until 1000)
+        }
+        assertEquals(1, disposeCount)
+        assertEquals(1, detachCount)
+    }
+
+    @Test
+    fun tubeFullscreenControlsDesktopWindowPlacement() {
+        assertEquals(
+            WindowPlacement.Fullscreen,
+            resolveDesktopWindowPlacement(WindowPlacement.Floating, partyMode = false, tubeFullscreen = true)
+        )
+        assertEquals(
+            WindowPlacement.Fullscreen,
+            resolveDesktopWindowPlacement(WindowPlacement.Maximized, partyMode = false, tubeFullscreen = true)
+        )
+        assertEquals(
+            WindowPlacement.Floating,
+            resolveDesktopWindowPlacement(WindowPlacement.Fullscreen, partyMode = false, tubeFullscreen = false)
+        )
+        assertEquals(
+            WindowPlacement.Fullscreen,
+            resolveDesktopWindowPlacement(WindowPlacement.Fullscreen, partyMode = true, tubeFullscreen = false)
+        )
+        assertEquals(
+            WindowPlacement.Maximized,
+            resolveDesktopWindowPlacement(WindowPlacement.Maximized, partyMode = false, tubeFullscreen = false)
+        )
+    }
+
+    @Test
+    fun tubeVideoSwingHostUsesOpaqueBlackBackground() {
+        val canvas = createTubeVideoCanvas()
+        assertEquals(java.awt.Color.BLACK, canvas.background)
+        assertTrue(canvas.isOpaque)
+
+        val panel = createTubeVideoHostPanel(canvas)
+        assertEquals(java.awt.Color.BLACK, panel.background)
+        assertTrue(panel.isOpaque)
+
+        val interopParent = JPanel().apply {
+            background = java.awt.Color.WHITE
+            isOpaque = false
+            add(panel)
+        }
+        applyDarkSwingHost(panel)
+        assertEquals(java.awt.Color.BLACK, interopParent.background)
+        assertTrue(interopParent.isOpaque)
+    }
+}
+
+private class AttachTrackNode(
+    private val onAttach: () -> Unit,
+    private val onDetach: () -> Unit
+) : Modifier.Node() {
+    override fun onAttach() {
+        onAttach.invoke()
+    }
+
+    override fun onDetach() {
+        onDetach.invoke()
     }
 }

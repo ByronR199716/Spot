@@ -1,5 +1,8 @@
 package com.marco.nuvox.desktop
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -28,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
@@ -48,6 +52,15 @@ import java.awt.Rectangle
 import java.awt.Toolkit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+
+internal fun shouldShowDesktopMiniPlayer(
+    manual: Boolean,
+    minimized: Boolean,
+    enabled: Boolean,
+    dismissed: Boolean,
+    hasMusic: Boolean,
+    hasTubeVideo: Boolean
+): Boolean = manual || (minimized && enabled && !dismissed && (hasMusic || hasTubeVideo))
 
 private val floatingWindowSize = DpSize(352.dp, 104.dp)
 
@@ -132,12 +145,16 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
     progress: Float,
     isPlaying: Boolean,
     loading: Boolean,
-    onPrevious: () -> Unit,
+    onPrevious: (() -> Unit)?,
     onToggle: () -> Unit,
-    onNext: () -> Unit,
+    onNext: (() -> Unit)?,
     onRestore: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    animateProgress: Boolean = false
 ) {
+    val progressBar = if (animateProgress && !DesktopLayoutPreferences.reduceMotion) {
+        animateFloatAsState(progress, tween(durationMillis = 250, easing = LinearEasing))
+    } else rememberUpdatedState(progress)
     val skin = DesktopLayoutPreferences.miniSkin
     val accent = when (skin) {
         DesktopMiniSkin.CLASSIC -> Color(0xFF38D98B)
@@ -210,9 +227,10 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
                     Box(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp)
                             .background(Color.White.copy(alpha = 0.10f))
-                    ) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(accent))
-                    }
+                            .drawBehind {
+                                drawRect(accent, size = size.copy(width = size.width * progressBar.value))
+                            }
+                    )
                 }
             }
             Row(Modifier.align(Alignment.TopEnd).padding(top = 4.dp, end = 6.dp)) {
@@ -224,7 +242,7 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onPrevious, enabled = enabled, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = { onPrevious?.invoke() }, enabled = enabled && onPrevious != null, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Filled.SkipPrevious, "Anterior", Modifier.size(19.dp))
                 }
                 IconButton(
@@ -247,7 +265,7 @@ internal fun FrameWindowScope.DesktopMiniPlayerCard(
                         )
                     }
                 }
-                IconButton(onClick = onNext, enabled = enabled, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = { onNext?.invoke() }, enabled = enabled && onNext != null, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Filled.SkipNext, "Siguiente", Modifier.size(19.dp))
                 }
             }
