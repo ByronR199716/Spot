@@ -67,9 +67,11 @@ El proyecto cuenta con tres aplicaciones que comparten un núcleo común (`:core
 
 ## Capturas de pantalla
 
-| Nuvox Android | Nuvox Tube | Nuvox Desktop |
-| :---: | :---: | :---: |
-| ![Android](docs/screenshots/android-player.jpg) | ![Tube](docs/screenshots/tube-player.jpg) | ![Desktop](docs/screenshots/desktop-mix-queue.jpg) |
+### Nuvox Android & Nuvox Tube
+![Nuvox Android y Nuvox Tube](docs/screenshots/android-showcase.png)
+
+### Nuvox Desktop (Windows)
+![Nuvox Desktop](docs/screenshots/desktop-tube.png)
 
 ---
 
