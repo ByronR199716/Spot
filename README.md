@@ -21,7 +21,7 @@
     <a href="#compilar-desde-el-código-fuente">Compilar</a>
   </p>
 
-  <img src="docs/prensa/nuvox-facebook.png" alt="Nuvox en Android y Windows" width="850" />
+  <img src="docs/banner-hero.png" alt="Nuvox en Android y Windows" width="850" />
 </div>
 
 ---
