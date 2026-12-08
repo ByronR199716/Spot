@@ -82,6 +82,7 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
     /** Alterna el "Me gusta" y devuelve `true` si quedó marcado. */
     fun toggleLike(video: TubeVideo): Boolean {
         val current = likedVideos().toMutableList()
+        val limit = maxOf(MAX_LIBRARY_ITEMS, current.size)
         val index = current.indexOfFirst { it.id == video.id }
         val liked: Boolean
         if (index >= 0) {
@@ -91,7 +92,7 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
             current.add(0, video)
             liked = true
         }
-        writeList(KEY_LIKED, current.take(MAX_LIBRARY_ITEMS))
+        writeList(KEY_LIKED, current.take(limit))
         return liked
     }
 
@@ -104,7 +105,7 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
         } else {
             listOf(video) + saved
         }
-        writeList(KEY_WATCH_LATER, updated.take(MAX_LIBRARY_ITEMS))
+        writeList(KEY_WATCH_LATER, updated.take(maxOf(MAX_LIBRARY_ITEMS, saved.size)))
     }
 
     // --- Historial ---
@@ -114,9 +115,10 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
     /** Guarda el video como el más reciente del historial. */
     fun recordHistory(video: TubeVideo) {
         val current = history().toMutableList()
+        val limit = maxOf(MAX_HISTORY_ITEMS, current.size)
         current.removeAll { it.id == video.id }
         current.add(0, video)
-        writeList(KEY_HISTORY, current.take(MAX_HISTORY_ITEMS))
+        writeList(KEY_HISTORY, current.take(limit))
     }
 
     fun downloads(): List<TubeVideo> = decodeList("desktop_downloads", emptyList())
@@ -151,19 +153,19 @@ open class TubeLibrary(private val read: (String) -> String?, private val write:
 
     fun mergeLikedVideos(remote: List<TubeVideo>) {
         if (remote.isEmpty()) return
-        val merged = (remote + likedVideos()).distinctBy { it.id }.take(MAX_LIBRARY_ITEMS)
+        val merged = (likedVideos() + remote).distinctBy { it.id }
         writeList(KEY_LIKED, merged)
     }
 
     fun mergeWatchLater(remote: List<TubeVideo>) {
         if (remote.isEmpty()) return
-        val merged = (remote + watchLater()).distinctBy { it.id }.take(MAX_LIBRARY_ITEMS)
+        val merged = (watchLater() + remote).distinctBy { it.id }
         writeList(KEY_WATCH_LATER, merged)
     }
 
     fun mergeHistory(remote: List<TubeVideo>) {
         if (remote.isEmpty()) return
-        val merged = (history() + remote).distinctBy { it.id }.take(MAX_HISTORY_ITEMS)
+        val merged = (history() + remote).distinctBy { it.id }
         writeList(KEY_HISTORY, merged)
     }
 

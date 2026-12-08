@@ -257,6 +257,8 @@ object YTMusicApi {
     @Volatile
     private var catalogCountry = "AR"
 
+    fun currentCatalogCountry(): String = catalogCountry
+
     fun updateCatalogCountry(country: String) {
         val code = catalogCountryCode(country)
         if (catalogCountry == code) return

@@ -317,7 +317,10 @@ object YouTubeSearchApi {
     internal fun relativeSpanishDate(date: DateWrapper?): String? {
         val instant = runCatching { date?.instant }.getOrNull() ?: return null
         val elapsedMs = (System.currentTimeMillis() - instant.toEpochMilli()).coerceAtLeast(0L)
-        val minutes = elapsedMs / 60_000L
+        return formatPublishedAge(elapsedMs / 60_000L)
+    }
+
+    internal fun formatPublishedAge(minutes: Long): String {
         val hours = minutes / 60L
         val days = hours / 24L
         val weeks = days / 7L
@@ -337,11 +340,11 @@ object YouTubeSearchApi {
     private fun plural(value: Long, singular: String, plural: String): String =
         if (value == 1L) singular else plural
 
-    private fun formatViewCount(count: Long): String {
+    internal fun formatViewCount(count: Long): String {
         if (count <= 0L) return ""
         return when {
-            count >= 1_000_000_000L -> "${compact(count / 1_000_000_000.0)} mil M de vistas"
-            count >= 1_000_000L -> "${compact(count / 1_000_000.0)} M de vistas"
+            count >= 999_500_000L -> "${compact(count / 1_000_000_000.0)} mil M de vistas"
+            count >= 999_500L -> "${compact(count / 1_000_000.0)} M de vistas"
             count >= 1_000L -> "${compact(count / 1_000.0)} mil vistas"
             count == 1L -> "1 vista"
             else -> "$count vistas"
@@ -350,9 +353,9 @@ object YouTubeSearchApi {
 
     private fun compact(value: Double): String =
         if (value >= 10 || value % 1.0 == 0.0) {
-            "%.0f".format(value)
+            String.format(java.util.Locale.forLanguageTag("es-AR"), "%.0f", value)
         } else {
-            "%.1f".format(value)
+            String.format(java.util.Locale.forLanguageTag("es-AR"), "%.1f", value)
         }
 
     /** Normaliza títulos para detectar duplicados entre búsquedas distintas. */
