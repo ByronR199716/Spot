@@ -205,6 +205,7 @@ internal fun ShortsOptions(
     controller: TubePlayerController,
     onOpen: () -> Unit,
     onDownload: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -237,6 +238,12 @@ internal fun ShortsOptions(
                     else -> "Desactivados"
                 }
             ) { controller.toggleSubtitles() }
+            if (onRefresh != null) {
+                TubeRow("Actualizar Shorts", Icons.Rounded.Refresh, "Cargar un lote nuevo y variado") {
+                    onDismiss()
+                    onRefresh()
+                }
+            }
             TubeRow("Abrir en reproductor completo", Icons.Rounded.OpenInFull) {
                 onDismiss()
                 onOpen()
