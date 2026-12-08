@@ -74,6 +74,17 @@ fun SearchResult.toTubeVideo(): TubeVideo = TubeVideo(
     durationSeconds = duration
 )
 
+fun TubeVideo.toSearchResult(): SearchResult = SearchResult(
+    videoId = id,
+    title = title,
+    artist = channel.ifBlank { "YouTube" },
+    duration = durationSeconds,
+    thumbnail = thumbnail,
+    views = views,
+    durationText = durationText.ifBlank { formatDurationSeconds(durationSeconds) },
+    publishedTime = published
+)
+
 fun MixedSearchItem.toTubeVideo(): TubeVideo? {
     val searchResult = song ?: return null
     return searchResult.toTubeVideo().copy(

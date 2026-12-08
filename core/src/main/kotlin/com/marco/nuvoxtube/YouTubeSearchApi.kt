@@ -23,9 +23,22 @@ import org.schabi.newpipe.extractor.search.SearchExtractor
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrendingMusicLinkHandlerFactory
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
+import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
 import java.util.Locale
+
+data class TubeVideoDetails(
+    val description: String = "",
+    val views: String = "",
+    val published: String = "",
+    val channel: String = "",
+    val channelUrl: String = "",
+    val channelAvatar: String = "",
+    val subscriberCount: String = "",
+    val likeCount: String = "",
+    val related: List<TubeVideo> = emptyList()
+)
 
 /**
  * Búsqueda general de YouTube usando el mismo motor de extracción que `:core`
@@ -268,17 +281,50 @@ object YouTubeSearchApi {
         return videos.values.toList()
     }
 
-    fun relatedVideos(videoId: String, limit: Int = 20): List<TubeVideo> {
+    fun videoDetails(videoId: String, relatedLimit: Int = 20): TubeVideoDetails {
         val extractor = service.getStreamExtractor("https://www.youtube.com/watch?v=$videoId").inTubeLocale()
         extractor.fetchPage()
-        return extractor.relatedItems?.items.orEmpty().asSequence()
+        val rawDesc = runCatching { extractor.description }.getOrNull()
+        val description = rawDesc?.let { desc ->
+            val content = desc.content.orEmpty()
+            if (desc.type == Description.HTML) YouTubeCommentsApi.htmlToPlainText(content) else content.trim()
+        }.orEmpty()
+        val uploadDate = runCatching { extractor.uploadDate }.getOrNull()
+        val published = relativeSpanishDate(uploadDate)
+            ?: runCatching { extractor.textualUploadDate }.getOrNull()?.trim().orEmpty()
+        val views = runCatching { extractor.viewCount }.getOrDefault(-1L)
+            .let { if (it > 0L) formatViewCount(it) else "" }
+        val channel = runCatching { extractor.uploaderName }.getOrNull()
+            ?.removeSuffix(" - Topic")?.trim().orEmpty()
+        val channelUrl = runCatching { extractor.uploaderUrl }.getOrNull()?.trim().orEmpty()
+        val channelAvatar = runCatching { extractor.uploaderAvatars }.getOrNull()
+            ?.maxByOrNull { it.height }?.url.orEmpty()
+        val subscriberCount = runCatching { extractor.uploaderSubscriberCount }.getOrDefault(-1L)
+            .let(::formatSubscriberCount)
+        val likeCount = runCatching { extractor.likeCount }.getOrDefault(-1L)
+            .let(::formatCompactCount)
+        val related = runCatching { extractor.relatedItems?.items }.getOrNull().orEmpty().asSequence()
             .filterIsInstance<StreamInfoItem>()
             .mapNotNull { it.toTubeVideo() }
             .filter { it.id != videoId }
             .distinctBy { it.id }
-            .take(limit)
+            .take(relatedLimit)
             .toList()
+        return TubeVideoDetails(
+            description = description,
+            views = views,
+            published = published,
+            channel = channel,
+            channelUrl = channelUrl,
+            channelAvatar = channelAvatar,
+            subscriberCount = subscriberCount,
+            likeCount = likeCount,
+            related = related
+        )
     }
+
+    fun relatedVideos(videoId: String, limit: Int = 20): List<TubeVideo> =
+        videoDetails(videoId, limit).related
 
     /** Extrae el id de 11 caracteres de cualquier variante de URL de YouTube. */
     fun extractVideoId(url: String?): String? =
@@ -317,7 +363,10 @@ object YouTubeSearchApi {
     internal fun relativeSpanishDate(date: DateWrapper?): String? {
         val instant = runCatching { date?.instant }.getOrNull() ?: return null
         val elapsedMs = (System.currentTimeMillis() - instant.toEpochMilli()).coerceAtLeast(0L)
-        val minutes = elapsedMs / 60_000L
+        return formatPublishedAge(elapsedMs / 60_000L)
+    }
+
+    internal fun formatPublishedAge(minutes: Long): String {
         val hours = minutes / 60L
         val days = hours / 24L
         val weeks = days / 7L
@@ -337,22 +386,38 @@ object YouTubeSearchApi {
     private fun plural(value: Long, singular: String, plural: String): String =
         if (value == 1L) singular else plural
 
-    private fun formatViewCount(count: Long): String {
+    internal fun formatViewCount(count: Long): String {
         if (count <= 0L) return ""
         return when {
-            count >= 1_000_000_000L -> "${compact(count / 1_000_000_000.0)} mil M de vistas"
-            count >= 1_000_000L -> "${compact(count / 1_000_000.0)} M de vistas"
+            count >= 999_500_000L -> "${compact(count / 1_000_000_000.0)} mil M de vistas"
+            count >= 999_500L -> "${compact(count / 1_000_000.0)} M de vistas"
             count >= 1_000L -> "${compact(count / 1_000.0)} mil vistas"
             count == 1L -> "1 vista"
             else -> "$count vistas"
         }
     }
 
+    internal fun formatSubscriberCount(count: Long): String {
+        if (count <= 0L) return ""
+        val num = formatCompactCount(count)
+        return if (count == 1L) "1 suscriptor" else "$num suscriptores"
+    }
+
+    fun formatCompactCount(count: Long): String {
+        if (count <= 0L) return ""
+        return when {
+            count >= 999_500_000L -> "${compact(count / 1_000_000_000.0)} mil M"
+            count >= 999_500L -> "${compact(count / 1_000_000.0)} M"
+            count >= 1_000L -> "${compact(count / 1_000.0)} mil"
+            else -> count.toString()
+        }
+    }
+
     private fun compact(value: Double): String =
         if (value >= 10 || value % 1.0 == 0.0) {
-            "%.0f".format(value)
+            String.format(java.util.Locale.forLanguageTag("es-AR"), "%.0f", value)
         } else {
-            "%.1f".format(value)
+            String.format(java.util.Locale.forLanguageTag("es-AR"), "%.1f", value)
         }
 
     /** Normaliza títulos para detectar duplicados entre búsquedas distintas. */

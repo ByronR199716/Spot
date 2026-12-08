@@ -225,20 +225,27 @@ object YouTubeAccountApi {
         val durationSeconds = obj["lengthSeconds"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
             ?: parseDurationSeconds(durationText)
         val published = extractText(obj["publishedTimeText"])
-        val views = extractText(obj["viewCountText"]).ifBlank { extractText(obj["shortViewCountText"]) }
+        val viewText = extractText(obj["viewCountText"]).ifBlank { extractText(obj["shortViewCountText"]) }
+        val viewCount = fullViewCount.matchEntire(viewText.trim())?.groupValues?.get(1)
+            ?.filter(Char::isDigit)?.toLongOrNull()
+        val channelAvatar = findFirstObject(obj, "channelThumbnailWithLinkRenderer")
+            ?.get("thumbnail").let(::extractLastThumbnail)
 
         return TubeVideo(
             id = id,
             title = title,
             channel = channel,
             thumbnail = thumb,
-            views = views,
-            published = published,
+            views = viewCount?.let(YouTubeSearchApi::formatViewCount) ?: viewText,
+            published = relativeAgeMinutes(published)?.let(YouTubeSearchApi::formatPublishedAge) ?: published,
             durationText = durationText,
             durationSeconds = durationSeconds,
-            channelUrl = channelUrl
+            channelUrl = channelUrl,
+            channelAvatar = channelAvatar
         )
     }
+
+    private val fullViewCount = Regex("""([0-9]+(?:[.,\s][0-9]{3})*)\s+(?:vistas?|visualizaciones?|views?)""", RegexOption.IGNORE_CASE)
 
     private fun extractChannelUrl(byline: JsonElement?): String {
         val firstRun = byline?.jsonObject?.get("runs")?.jsonArray?.firstOrNull()?.jsonObject ?: return ""

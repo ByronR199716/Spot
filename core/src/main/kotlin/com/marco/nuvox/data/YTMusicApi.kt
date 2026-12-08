@@ -257,6 +257,8 @@ object YTMusicApi {
     @Volatile
     private var catalogCountry = "AR"
 
+    fun currentCatalogCountry(): String = catalogCountry
+
     fun updateCatalogCountry(country: String) {
         val code = catalogCountryCode(country)
         if (catalogCountry == code) return
@@ -608,16 +610,16 @@ object YTMusicApi {
         }
 
         connection.doOutput = true
-        OutputStreamWriter(connection.outputStream).use { it.write(jsonPayload) }
+        OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(jsonPayload) }
 
         return if (connection.responseCode == 200) {
-            connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } else if (verifyingAccount) {
             connection.errorStream?.close()
             null
         } else {
             val errorBody = try {
-                connection.errorStream?.bufferedReader()?.use { it.readText() }
+                connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             } catch (e: Exception) {
                 null
             }
@@ -630,79 +632,97 @@ object YTMusicApi {
     }
 
     // 1. EL BUSCADOR OFICIAL DE YOUTUBE MUSIC
+    // 1. EL BUSCADOR OFICIAL DE YOUTUBE MUSIC
     suspend fun searchSongs(query: String): List<SearchResult> = withContext(Dispatchers.IO) {
-        val results = mutableListOf<SearchResult>()
         try {
-            val safeQuery = query.replace("\"", "\\\"")
-            val jsonPayload = """
-                {
-                    "context": ${buildContext()},
-                    "query": "$safeQuery",
-                    "params": "EgWKAQIIAWoMEAMQBBAJEA4QChAF"
-                }
-            """.trimIndent()
-
-            val jsonResponse = postJson(SEARCH_URL, jsonPayload, tag = "NuvoxSearch")
-                ?: return@withContext emptyList()
-            val jsonObject = JSONObject(jsonResponse)
-            val contents = jsonObject.optJSONObject("contents")
-                ?.optJSONObject("tabbedSearchResultsRenderer")
-                ?.optJSONArray("tabs")
-                ?.optJSONObject(0)
-                ?.optJSONObject("tabRenderer")
-                ?.optJSONObject("content")
-                ?.optJSONObject("sectionListRenderer")
-                ?.optJSONArray("contents")
-                ?.optJSONObject(0)
-                ?.optJSONObject("musicShelfRenderer")
-                ?.optJSONArray("contents") ?: return@withContext emptyList()
-
-            for (i in 0 until contents.length()) {
-                val item = contents.optJSONObject(i)?.optJSONObject("musicResponsiveListItemRenderer")
-                    ?: continue
-                val videoId = item.optJSONObject("playlistItemData")?.optString("videoId") ?: continue
-
-                val flexColumns = item.optJSONArray("flexColumns")
-                val title = flexColumns?.optJSONObject(0)
-                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                    ?.optJSONObject("text")
-                    ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: "Desconocido"
-
-                val artist = extractArtistFromFlexColumns(flexColumns)
-                    ?: flexColumns?.optJSONObject(1)
-                        ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
-                        ?.optJSONObject("text")
-                        ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-                    ?: "Artista"
-
-                val thumbnails = item.optJSONObject("thumbnail")
-                    ?.optJSONObject("musicThumbnailRenderer")
-                    ?.optJSONObject("thumbnail")
-                    ?.optJSONArray("thumbnails")
-
-                val thumbnailUrl =
-                    thumbnails?.optJSONObject(thumbnails.length() - 1)?.optString("url") ?: ""
-
-                val isExplicit = isExplicitItem(item)
-
-                results.add(
-                    SearchResult(
-                        videoId = videoId,
-                        title = title,
-                        artist = artist,
-                        duration = durationTextToSeconds(extractDurationFromListItem(item)),
-                        thumbnail = thumbnailUrl.replace(Regex("w\\d+-h\\d+"), "w800-h800"),
-                        views = "",
-                        durationText = extractDurationFromListItem(item),
-                        publishedTime = "",
-                        isExplicit = isExplicit
-                    )
-                )
-            }
+            runSearchShelf(query, SEARCH_PARAMS_SONGS)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             PlatformLog.e("ERROR_NUVOX", "Fallo la conexión: ${e.message}")
+            emptyList()
         }
-        return@withContext results
+    }
+
+    /**
+     * Búsqueda con el filtro "Videos" de YouTube Music (los audiolibros completos casi siempre
+     * son videos largos y no "canciones"). A diferencia de [searchSongs], **lanza excepción**
+     * si falla la red / el servidor para que el llamador distinga error de "sin resultados".
+     */
+    suspend fun searchAudiobookVideos(query: String): List<SearchResult> = withContext(Dispatchers.IO) {
+        runSearchShelf(query, SEARCH_PARAMS_VIDEOS)
+    }
+
+    /** @throws java.io.IOException si el servidor no responde 200. */
+    private fun runSearchShelf(query: String, params: String): List<SearchResult> {
+        val results = mutableListOf<SearchResult>()
+        val safeQuery = query.replace("\"", "\\\"")
+        val jsonPayload = """
+            {
+                "context": ${buildContext()},
+                "query": "$safeQuery",
+                "params": "$params"
+            }
+        """.trimIndent()
+
+        val jsonResponse = postJson(SEARCH_URL, jsonPayload, tag = "NuvoxSearch")
+            ?: throw java.io.IOException("Búsqueda sin respuesta válida del servidor")
+        val jsonObject = JSONObject(jsonResponse)
+        val contents = jsonObject.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+            ?.optJSONObject(0)
+            ?.optJSONObject("musicShelfRenderer")
+            ?.optJSONArray("contents") ?: return emptyList()
+
+        for (i in 0 until contents.length()) {
+            val item = contents.optJSONObject(i)?.optJSONObject("musicResponsiveListItemRenderer")
+                ?: continue
+            val videoId = item.optJSONObject("playlistItemData")?.optString("videoId") ?: continue
+
+            val flexColumns = item.optJSONArray("flexColumns")
+            val title = flexColumns?.optJSONObject(0)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+                ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text") ?: "Desconocido"
+
+            val artist = extractArtistFromFlexColumns(flexColumns)
+                ?: flexColumns?.optJSONObject(1)
+                    ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                    ?.optJSONObject("text")
+                    ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
+                ?: "Artista"
+
+            val thumbnails = item.optJSONObject("thumbnail")
+                ?.optJSONObject("musicThumbnailRenderer")
+                ?.optJSONObject("thumbnail")
+                ?.optJSONArray("thumbnails")
+
+            val thumbnailUrl =
+                thumbnails?.optJSONObject(thumbnails.length() - 1)?.optString("url") ?: ""
+
+            val isExplicit = isExplicitItem(item)
+
+            results.add(
+                SearchResult(
+                    videoId = videoId,
+                    title = title,
+                    artist = artist,
+                    duration = durationTextToSeconds(extractDurationFromListItem(item)),
+                    thumbnail = thumbnailUrl.replace(Regex("w\\d+-h\\d+"), "w800-h800"),
+                    views = "",
+                    durationText = extractDurationFromListItem(item),
+                    publishedTime = "",
+                    isExplicit = isExplicit
+                )
+            )
+        }
+        return results
     }
 
     suspend fun searchPlaylists(query: String): List<MoodPlaylist> = withContext(Dispatchers.IO) {
@@ -771,6 +791,7 @@ object YTMusicApi {
         "https://music.youtube.com/youtubei/v1/music/get_search_suggestions?prettyPrint=false"
 
     private const val SEARCH_PARAMS_SONGS = "EgWKAQIIAWoMEAMQBBAJEA4QChAF"
+    private const val SEARCH_PARAMS_VIDEOS = "EgWKAQIQAWoMEAMQBBAJEA4QChAF"
     private const val SEARCH_PARAMS_ALBUMS = "EgWKAQIYAWoMEAMQBBAJEA4QChAF"
     private const val SEARCH_PARAMS_ARTISTS = "EgWKAQIgAWoMEAMQBBAJEA4QChAF"
     private const val SEARCH_PARAMS_PLAYLISTS_FEATURED = "EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ="

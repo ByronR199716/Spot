@@ -5,9 +5,9 @@
     "changelog": "Corrección del reproductor superpuesto, carga de portadas en música local y limpieza visual en Tu biblioteca."
   },
   "desktop": {
-    "latestVersion": "1.4.8",
-    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/latest",
-    "changelog": "Playlists locales y nuevo asistente para importar cookies.txt."
+    "latestVersion": "2.0.0",
+    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/tag/desktop-v2.0.0",
+    "changelog": "Rediseño de Tube en 2 columnas, Modo Teatro, pantalla completa real, mini-reproductor en Tube, visor vertical de Shorts, Mix Inteligente y mejoras de carga en Audiolibros."
   },
   "nuvoxtube": {
     "latestVersion": "1.0.3",

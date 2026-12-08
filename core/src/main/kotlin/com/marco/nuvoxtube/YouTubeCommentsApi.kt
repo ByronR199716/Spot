@@ -60,6 +60,16 @@ object YouTubeCommentsApi {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > 8
     }
 
+    /** Páginas de respuestas por comentario (`videoId:commentId`). */
+    private val replyPages = object : LinkedHashMap<String, Page>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Page>?) = size > 128
+    }
+
+    /** Caché en memoria de respuestas ya cargadas. */
+    private val repliesCache = object : LinkedHashMap<String, List<TubeComment>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TubeComment>>?) = size > 64
+    }
+
     fun fetchComments(videoId: String, limit: Int = 20): TubeCommentsPage {
         synchronized(cache) { cache[videoId] }?.let { return it }
 
@@ -88,7 +98,7 @@ object YouTubeCommentsApi {
 
         val fresh = more.items
             .asSequence()
-            .mapNotNull { it.toTubeComment() }
+            .mapNotNull { it.toTubeComment(videoId) }
             .take(limit)
             .toList()
 
@@ -129,7 +139,7 @@ object YouTubeCommentsApi {
 
         val comments = extractor.initialPage.items
             .asSequence()
-            .mapNotNull { it.toTubeComment() }
+            .mapNotNull { it.toTubeComment(videoId) }
             .take(limit)
             .toList()
 
@@ -151,7 +161,30 @@ object YouTubeCommentsApi {
         )
     }
 
-    private fun CommentsInfoItem.toTubeComment(): TubeComment? {
+    /**
+     * Carga las respuestas de un comentario cuando YouTube entregó una página de respuestas.
+     */
+    fun fetchReplies(videoId: String, commentId: String, limit: Int = 20): List<TubeComment> {
+        val key = "$videoId:$commentId"
+        synchronized(repliesCache) { repliesCache[key] }?.let { return it }
+        val page = synchronized(replyPages) { replyPages[key] } ?: return emptyList()
+
+        val more = runCatching {
+            CommentsInfo.getMoreItems(service, WATCH_BASE + videoId, page)
+        }.onFailure {
+            Log.w(TAG, "No se pudieron traer las respuestas de $commentId", it)
+        }.getOrNull() ?: return emptyList()
+
+        val loaded = more.items
+            .asSequence()
+            .mapNotNull { it.toTubeComment(videoId) }
+            .take(limit)
+            .toList()
+        synchronized(repliesCache) { repliesCache[key] = loaded }
+        return loaded
+    }
+
+    private fun CommentsInfoItem.toTubeComment(videoId: String): TubeComment? {
         val author = runCatching { uploaderName }.getOrNull()?.trim().orEmpty()
             .ifBlank { "Usuario de YouTube" }
 
@@ -175,9 +208,15 @@ object YouTubeCommentsApi {
                 if (count > 0) formatLikes(count) else ""
             }
 
+        val id = runCatching { commentId }.getOrNull().orEmpty()
+            .ifBlank { author + body.hashCode() }
+        val repliesPage = runCatching { replies }.getOrNull()
+        if (repliesPage != null) {
+            synchronized(replyPages) { replyPages["$videoId:$id"] = repliesPage }
+        }
+
         return TubeComment(
-            id = runCatching { commentId }.getOrNull().orEmpty()
-                .ifBlank { author + body.hashCode() },
+            id = id,
             author = author,
             avatar = avatar,
             text = body,
@@ -203,7 +242,7 @@ object YouTubeCommentsApi {
      * `<img alt="…">`). Compose dibuja texto plano, así que se convierte sin
      * perder los saltos de línea ni el texto de los enlaces.
      */
-    private fun htmlToPlainText(html: String): String {
+    internal fun htmlToPlainText(html: String): String {
         if (html.isBlank()) return ""
         var text = html
         text = text.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
