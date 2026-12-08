@@ -1576,7 +1576,7 @@ fun SearchScreen(
             } else null,
             onGoToAlbum = {
                 songForOptionsSheet = null
-                com.marco.nuvox.ui.SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist)
+                com.marco.nuvox.ui.SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist, true)
             }
         )
     }

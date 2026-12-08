@@ -1755,7 +1755,7 @@ fun LibraryScreen(
             } else null,
             onGoToAlbum = {
                 songForOptionsSheet = null
-                SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist)
+                SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist, true)
             }
         )
     }

@@ -21,8 +21,15 @@ import androidx.compose.ui.unit.sp
  * minirreproductor). MainScreen los conecta con su navController.
  */
 object SpotNav {
-    /** Abre el álbum de la canción y la resalta dentro de la lista. */
-    var openAlbumForSong: ((videoId: String, title: String, artist: String) -> Unit)? = null
+    /**
+     * Abre el álbum de la canción y la resalta dentro de la lista.
+     * [fallbackToArtist]: si la canción no tiene álbum, abre el artista (menús); si es false no hace nada
+     * (reproductor en grande: el usuario se queda donde está).
+     */
+    var openAlbumForSong: ((videoId: String, title: String, artist: String, fallbackToArtist: Boolean) -> Unit)? = null
+
+    /** true mientras se busca el álbum (el reproductor muestra un circulito junto al título). */
+    var albumLookupBusy by mutableStateOf(false)
 
     /** Abre la página de un artista por su nombre. */
     var openArtist: ((name: String) -> Unit)? = null

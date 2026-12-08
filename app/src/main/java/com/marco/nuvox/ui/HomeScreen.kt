@@ -1289,7 +1289,7 @@ fun HomeScreen(
                 } else null,
                 onGoToAlbum = {
                     menuTarget = null
-                    SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist)
+                    SpotNav.openAlbumForSong?.invoke(song.videoId, song.title, song.artist, true)
                 }
             )
         }

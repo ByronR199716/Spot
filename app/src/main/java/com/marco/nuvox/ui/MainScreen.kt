@@ -192,25 +192,39 @@ fun MainScreen(
     androidx.compose.runtime.DisposableEffect(navController) {
         SpotNav.openArtist = { name ->
             showFullScreenPlayer = false
-            onArtistClick(name)
+            val current = navController.currentBackStackEntry
+            val sameArtist = current?.destination?.route == "artist/{artistName}" &&
+                Uri.decode(current.arguments?.getString("artistName").orEmpty()).equals(name, ignoreCase = true)
+            if (!sameArtist) onArtistClick(name)
         }
-        SpotNav.openAlbumForSong = { videoId, songTitle, songArtist ->
-            coroutineScope.launch {
-                val album = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.marco.nuvox.data.YTMusicApi.getSongAlbum(videoId)
-                }
-                if (album == null) {
-                    // Videos (videoclips, en vivo) a veces no tienen álbum: se abre el artista.
-                    android.widget.Toast.makeText(
-                        context,
-                        "Esta canción no tiene álbum. Te llevo al artista.",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                    SpotNav.goToArtists(songArtist)
-                } else {
-                    SpotNav.pendingHighlightVideoId = videoId
-                    SpotNav.pendingHighlightTitle = songTitle
-                    onPlayerAlbumClick(album.browseId, album.title, album.artist, album.thumbnail)
+        SpotNav.openAlbumForSong = { videoId, songTitle, songArtist, fallbackToArtist ->
+            // Un solo toque cuenta: mientras se busca, los toques repetidos se ignoran.
+            if (!SpotNav.albumLookupBusy) {
+                SpotNav.albumLookupBusy = true
+                coroutineScope.launch {
+                    try {
+                        val album = withContext(Dispatchers.IO) {
+                            runCatching { com.marco.nuvox.data.YTMusicApi.getSongAlbum(videoId) }.getOrNull()
+                        }
+                        if (album == null) {
+                            // Sin álbum (videos, en vivo) o sin internet: desde los menús se abre el artista;
+                            // desde el reproductor en grande no se hace nada.
+                            if (fallbackToArtist) SpotNav.goToArtists(songArtist)
+                        } else {
+                            val current = navController.currentBackStackEntry
+                            val sameAlbum = current?.destination?.route?.startsWith("playlist/") == true &&
+                                Uri.decode(current.arguments?.getString("playlistId").orEmpty()) == album.browseId
+                            if (sameAlbum) {
+                                showFullScreenPlayer = false
+                            } else {
+                                SpotNav.pendingHighlightVideoId = videoId
+                                SpotNav.pendingHighlightTitle = songTitle
+                                onPlayerAlbumClick(album.browseId, album.title, album.artist, album.thumbnail)
+                            }
+                        }
+                    } finally {
+                        SpotNav.albumLookupBusy = false
+                    }
                 }
             }
         }

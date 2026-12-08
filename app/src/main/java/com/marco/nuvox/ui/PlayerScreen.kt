@@ -835,21 +835,33 @@ fun PlayerScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     // SpotMusic: título → álbum de la canción; artista → artista (lista si son varios).
-                    SpotLinkText(
-                        text = currentMediaItem?.mediaMetadata?.title?.toString() ?: "Sin título",
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        enabled = currentMediaItem?.mediaId != null,
-                        onClick = {
-                            val item = currentMediaItem ?: return@SpotLinkText
-                            SpotNav.openAlbumForSong?.invoke(
-                                item.mediaId,
-                                item.mediaMetadata.title?.toString().orEmpty(),
-                                currentArtistName.orEmpty()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SpotLinkText(
+                            text = currentMediaItem?.mediaMetadata?.title?.toString() ?: "Sin título",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            enabled = currentMediaItem?.mediaId != null && !SpotNav.albumLookupBusy,
+                            modifier = Modifier.weight(1f, fill = false),
+                            onClick = {
+                                val item = currentMediaItem ?: return@SpotLinkText
+                                SpotNav.openAlbumForSong?.invoke(
+                                    item.mediaId,
+                                    item.mediaMetadata.title?.toString().orEmpty(),
+                                    currentArtistName.orEmpty(),
+                                    false
+                                )
+                            }
+                        )
+                        if (SpotNav.albumLookupBusy) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
                             )
                         }
-                    )
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                     SpotLinkText(
                         text = currentArtistName ?: "Artista desconocido",

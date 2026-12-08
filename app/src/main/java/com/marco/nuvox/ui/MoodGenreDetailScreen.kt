@@ -465,7 +465,7 @@ fun MoodGenreDetailScreen(
             onGoToAlbum = song?.let { s ->
                 {
                     option = null
-                    SpotNav.openAlbumForSong?.invoke(s.videoId, s.title, s.artist)
+                    SpotNav.openAlbumForSong?.invoke(s.videoId, s.title, s.artist, true)
                 }
             }
         )
