@@ -15,6 +15,22 @@ import java.util.Locale
 
 /** Ordena el mismo conjunto de relacionados con señales locales y límites por artista. */
 object SimilarSongsEngine {
+    fun smartMixSeed(vararg sources: List<SearchResult>): SearchResult? =
+        sources.firstNotNullOfOrNull { songs -> songs.firstOrNull { it.videoId.isNotBlank() } }
+
+    fun smartMixQueue(
+        seed: SearchResult,
+        related: List<SearchResult>,
+        fallback: List<SearchResult> = emptyList()
+    ): List<SearchResult> {
+        if (seed.videoId.isBlank()) return emptyList()
+        return sequenceOf(listOf(seed), related, fallback).flatten()
+            .filter { it.videoId.isNotBlank() }
+            .distinctBy { it.videoId }
+            .distinctBy(::trackKey)
+            .take(23).toList().takeIf { it.size > 1 }.orEmpty()
+    }
+
     suspend fun generateMixRelatedSongs(
         context: Any,
         seed: SearchResult,

@@ -323,7 +323,7 @@ fun PlayerScreen(
             val generated = withContext(Dispatchers.IO) {
                 val related = SimilarSongsEngine.generate(context, seedResult, limit = 22,
                     useHistory = !AppSettings.incognitoMode)
-                if (related.isNotEmpty()) listOf(seedResult) + related else emptyList()
+                SimilarSongsEngine.smartMixQueue(seedResult, related)
             }
             if (generated.isEmpty()) {
                 Toast.makeText(context, "No se pudo armar el mix ahora", Toast.LENGTH_SHORT).show()

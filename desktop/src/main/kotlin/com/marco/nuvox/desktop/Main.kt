@@ -194,6 +194,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
@@ -2450,6 +2455,65 @@ internal class PlayerController(private val scope: CoroutineScope) {
         songActionNotice = null
     }
 
+    fun startSmartMix(
+        song: Song? = null,
+        recents: List<Song> = emptyList(),
+        favorites: List<Song> = emptyList(),
+        recommendations: List<Song> = emptyList()
+    ) {
+        if (generatingMix || song?.isPodcastEpisode == true) return
+        val oldTrackId = current?.videoId
+        val oldIndex = index
+        generatingMix = true
+        val pending = Notice("Armando Mix Inteligente…", false)
+        songActionNotice = pending
+        scope.launch {
+            try {
+                val recentSeeds = recents.filterNot { it.isPodcastEpisode }.map(Song::asSearchResult)
+                val favoriteSeeds = favorites.filterNot { it.isPodcastEpisode }.map(Song::asSearchResult)
+                val discovery = recommendations.map(Song::asSearchResult).ifEmpty {
+                    if (song == null && recentSeeds.isEmpty() && favoriteSeeds.isEmpty()) {
+                        YTMusicApi.searchSongs("música popular")
+                    } else emptyList()
+                }
+                val seed = song?.asSearchResult() ?: SimilarSongsEngine.smartMixSeed(recentSeeds, favoriteSeeds, discovery)
+                if (seed == null) {
+                    songActionNotice = Notice("Todavía no hay historial ni recomendaciones para armar un mix.", true)
+                    return@launch
+                }
+                val fallback = if (song == null) recentSeeds + favoriteSeeds + discovery else emptyList()
+                val related = try {
+                    SimilarSongsEngine.generate(dataDir, seed, limit = 22)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (fallback.isEmpty()) throw e
+                    emptyList()
+                }
+                val mix = SimilarSongsEngine.smartMixQueue(seed, related, fallback)
+                if (mix.isEmpty()) {
+                    songActionNotice = Notice("No se encontraron canciones suficientes para armar el Mix Inteligente.", true)
+                } else if (current?.videoId == oldTrackId && index == oldIndex) {
+                    val songs = mix.map { result ->
+                        if (song != null && result.videoId == song.videoId) song else
+                            Song(result.videoId, result.title, result.artist, result.thumbnail, result.duration,
+                                toFav = { result.toFavoriteSong() }, durationText = result.durationText,
+                                publishedText = result.publishedTime)
+                    }
+                    playQueue(songs, 0, PlaySource("Mix Inteligente", section = 0))
+                    songActionNotice = Notice("Mix Inteligente · ${songs.size} canciones", false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                songActionNotice = Notice("No se pudo armar el Mix Inteligente. Volvé a intentar.", true)
+            } finally {
+                generatingMix = false
+                if (songActionNotice === pending) songActionNotice = null
+            }
+        }
+    }
+
     fun generateMix(song: Song) {
         if (generatingMix || song.videoId.isBlank() || song.isPodcastEpisode) return
         generatingMix = true
@@ -3272,7 +3336,10 @@ internal fun SongOptionsMenu(
                 }
             }
             if (!isEpisode && hasVideo) {
-                SongMenuItem("Generar Mix", Icons.Rounded.AutoAwesome, dismiss, enabled = !player.generatingMix) {
+                SongMenuItem("Mix Inteligente", Icons.Rounded.AutoAwesome, dismiss, enabled = !player.generatingMix) {
+                    player.startSmartMix(song)
+                }
+                SongMenuItem("Crear playlist Mix", Icons.AutoMirrored.Filled.PlaylistAdd, dismiss, enabled = !player.generatingMix) {
                     player.generateMix(song)
                 }
             }
@@ -3382,13 +3449,14 @@ internal fun sliderValueFromOffset(
 ): Float {
     val span = valueRange.endInclusive - valueRange.start
     if (span <= 0f) return valueRange.start
-    val usable = (widthPx - 2f * padPx).coerceAtLeast(1f)
-    val fraction = ((x - padPx) / usable).coerceIn(0f, 1f)
+    if (widthPx <= 0f) return valueRange.start
+    val pad = padPx.coerceIn(0f, widthPx * 0.25f)
+    val fraction = ((x - pad) / (widthPx - 2f * pad)).coerceIn(0f, 1f)
     return valueRange.start + fraction * span
 }
 
 @Composable
-private fun SlimSlider(
+internal fun SlimSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
@@ -3416,14 +3484,17 @@ private fun SlimSlider(
         targetValue = targetThumbRadius,
         animationSpec = tween(if (reducedMotion) 0 else 150)
     )
-    val density = LocalDensity.current
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentRange by rememberUpdatedState(valueRange)
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentThumbRadius by rememberUpdatedState(thumbRadius)
     val fraction = sliderFraction(value, valueRange)
 
     Canvas(
         modifier
-            .heightIn(min = 20.dp)
+            // Canvas uses Spacer internally. Give the pointer node a fixed height, too.
+            .height(24.dp)
             .hoverable(interactionSource, enabled = enabled)
             .semantics(mergeDescendants = true) {
                 progressBarRangeInfo = ProgressBarRangeInfo(
@@ -3439,38 +3510,34 @@ private fun SlimSlider(
                     }
                 }
             }
-            .then(
-                if (enabled) {
-                    Modifier.pointerInput(valueRange, thumbRadius) {
-                        val padPx = with(density) { thumbRadius.toPx() }
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            down.consume()
-                            dragging = true
-                            currentOnValueChange(sliderValueFromOffset(down.position.x, size.width.toFloat(), padPx, valueRange))
-                            try {
-                                var pointerId = down.id
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == pointerId }
-                                        ?: event.changes.firstOrNull()
-                                        ?: break
-                                    pointerId = change.id
-                                    if (!change.pressed) {
-                                        change.consume()
-                                        break
-                                    }
-                                    change.consume()
-                                    currentOnValueChange(sliderValueFromOffset(change.position.x, size.width.toFloat(), padPx, valueRange))
-                                }
-                            } finally {
-                                dragging = false
+            .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+            .pointerInput(Unit) {
+                fun update(x: Float) {
+                    currentOnValueChange(sliderValueFromOffset(x, size.width.toFloat(), currentThumbRadius.toPx(), currentRange))
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val mouse = down.type == PointerType.Mouse
+                    if (!currentEnabled || (mouse && !currentEvent.buttons.isPrimaryPressed)) return@awaitEachGesture
+                    down.consume()
+                    dragging = true
+                    update(down.position.x)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (currentEnabled && change.position.x != change.previousPosition.x) update(change.position.x)
+                            if (!change.pressed || (mouse && !event.buttons.isPrimaryPressed)) {
                                 currentOnFinished?.invoke()
+                                break
                             }
                         }
+                    } finally {
+                        dragging = false
                     }
-                } else Modifier
-            )
+                }
+            }
     ) {
         val padPx = thumbRadius.toPx().coerceAtMost(size.width * 0.25f)
         val usableWidth = (size.width - 2f * padPx).coerceAtLeast(0f)
@@ -5722,6 +5789,25 @@ private fun HomeScreen(
         item { HomeChips(tab) { tab = it } }
         when (tab) {
             0 -> {
+                item(key = "smart-mix") {
+                    Button(
+                        onClick = {
+                            val episodes = podcasts?.progressMap.orEmpty()
+                            val recommendations = sections.flatMap { section -> section.cards.mapNotNull(::cardSongOrNull) }
+                            player.startSmartMix(
+                                recents = recentSongs.filterNot { episodes.containsKey(it.videoId) },
+                                favorites = favs.songs.filterNot { episodes.containsKey(it.videoId) },
+                                recommendations = recommendations
+                            )
+                        },
+                        enabled = !player.generatingMix
+                    ) {
+                        if (player.generatingMix) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (player.generatingMix) "Armando Mix Inteligente…" else "Mix Inteligente")
+                    }
+                }
                 item(key = "featured") {
                     when {
                         featured != null -> MadeForYou(featured, player, { openCard(it, player, open) },
@@ -7523,7 +7609,11 @@ private fun PlayerBar(
                     DropdownMenuItem({ Text("Avanzar 30 segundos") }, { menu = false; player.seekBy(30_000L) })
                     DropdownMenuItem({ Text("Velocidad ${formatSpeedPill(player.playbackSpeed)}") }, { menu = false; speedMenu = true })
                     DropdownMenuItem({ Text("Temporizador de sueño") }, { menu = false; sleepMenu = true })
-                    DropdownMenuItem({ Text(if (player.generatingMix) "Generando Mix…" else "Generar Mix") },
+                    if (!podcast && song.videoId.isNotBlank()) DropdownMenuItem(
+                        { Text(if (player.generatingMix) "Armando Mix Inteligente…" else "Mix Inteligente") },
+                        { menu = false; player.startSmartMix(song) }, enabled = !player.generatingMix,
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) })
+                    DropdownMenuItem({ Text("Crear playlist Mix") },
                         { menu = false; player.generateMix(song) }, enabled = !podcast && !player.generatingMix && song.videoId.isNotBlank())
                 }
                 DropdownMenu(speedMenu, { speedMenu = false }) {
@@ -7582,7 +7672,11 @@ private fun PlayerBar(
                     TextButton({ sleepMenu = true }) { Text("Temporizador") }
                     if (podcast) TextButton({ player.onWatchPodcast?.invoke(song) }) { Text("Ver video") }
                     if (!podcast && song.videoId.isNotBlank()) {
-                        TextButton({ player.generateMix(song) }, enabled = !player.generatingMix) { Text("Generar Mix") }
+                        TextButton({ player.startSmartMix(song) }, enabled = !player.generatingMix) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (player.generatingMix) "Armando mix…" else "Mix Inteligente")
+                        }
                     }
                 }
             }
@@ -7616,7 +7710,7 @@ private fun PlayerProgressLine(player: PlayerController) {
             thumbRadius = 5.dp,
             inactiveColor = CardBg,
             showThumbAlways = false,
-            modifier = Modifier.weight(1f).height(20.dp)
+            modifier = Modifier.weight(1f)
                 .semantics { contentDescription = "Posición de reproducción" }
         )
         Text(if (duration > 0) fmt(duration) else "–:––", fontSize = 10.sp, color = Muted)
