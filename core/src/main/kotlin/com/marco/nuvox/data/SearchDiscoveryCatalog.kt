@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -605,28 +606,106 @@ object SearchDiscoveryCatalog {
         combined.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
     }
 
+    /** Resultado tipado de cargar un estante de audiolibros: distingue éxito, vacío y error. */
+    sealed interface AudiobookLoadResult {
+        data class Success(val items: List<SearchResult>) : AudiobookLoadResult
+        data object Empty : AudiobookLoadResult
+        data class Error(val message: String) : AudiobookLoadResult
+    }
+
+    class AudiobookLoadException(message: String) : Exception(message)
+
+    const val AUDIOBOOK_MIN_DURATION_SEC = 20 * 60
+    const val AUDIOBOOK_SOURCE_TIMEOUT_MS = 12_000L
+    const val AUDIOBOOK_CACHE_TTL_MS = 15 * 60_000L
+    const val AUDIOBOOK_NETWORK_ERROR =
+        "No se pudieron cargar los audiolibros. Revisá tu conexión e intentá de nuevo."
+
+    private data class CachedShelf(val items: List<SearchResult>, val storedAtMs: Long)
+    private val audiobookShelfCache = ConcurrentHashMap<String, CachedShelf>()
+
+    fun clearAudiobookCache() = audiobookShelfCache.clear()
+
+    /**
+     * Prefiere audiolibros largos (>= 20 min). Si el filtro deja la lista vacía (duraciones sin
+     * parsear, capítulos cortos), devuelve la lista original sin descartar nada.
+     */
+    fun preferLongAudiobooks(items: List<SearchResult>): List<SearchResult> {
+        val clean = items.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
+        return clean.filter { it.duration >= AUDIOBOOK_MIN_DURATION_SEC }.ifEmpty { clean }
+    }
+
+    /**
+     * Carga un estante de audiolibros. Fuente primaria: [primary] (videos). Si falla o viene vacía
+     * se usa [fallback] (canciones). Cachea resultados exitosos; nunca cuelga (timeout por fuente).
+     */
+    suspend fun loadAudiobookShelf(
+        query: String,
+        forceRefresh: Boolean = false,
+        nowMs: () -> Long = System::currentTimeMillis,
+        primary: suspend (String) -> List<SearchResult> = { YTMusicApi.searchAudiobookVideos(it) },
+        fallback: suspend (String) -> List<SearchResult> = { YTMusicApi.searchSongs(it) }
+    ): AudiobookLoadResult {
+        val key = query.trim().lowercase()
+        if (key.isBlank()) return AudiobookLoadResult.Empty
+        if (!forceRefresh) {
+            audiobookShelfCache[key]?.let {
+                if (nowMs() - it.storedAtMs < AUDIOBOOK_CACHE_TTL_MS) return AudiobookLoadResult.Success(it.items)
+            }
+        }
+
+        var failed = false
+        suspend fun attempt(source: suspend (String) -> List<SearchResult>): List<SearchResult> {
+            return try {
+                val r = withTimeoutOrNull(AUDIOBOOK_SOURCE_TIMEOUT_MS) { source(query.trim()) }
+                if (r == null) { failed = true; emptyList() } else preferLongAudiobooks(r)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+                emptyList()
+            }
+        }
+
+        val items = attempt(primary).ifEmpty { attempt(fallback) }
+        return when {
+            items.isNotEmpty() -> {
+                audiobookShelfCache[key] = CachedShelf(items, nowMs())
+                AudiobookLoadResult.Success(items)
+            }
+            failed -> AudiobookLoadResult.Error(AUDIOBOOK_NETWORK_ERROR)
+            else -> AudiobookLoadResult.Empty
+        }
+    }
+
     suspend fun searchAudiobooksInCategory(
         category: AudiobookCategorySpec,
         query: String
-    ): List<SearchResult> = withContext(Dispatchers.IO) {
+    ): List<SearchResult> {
         val trimmed = query.trim()
-        if (trimmed.isBlank()) return@withContext emptyList()
-        val primary = YTMusicApi.searchSongs("audiolibro $trimmed ${category.title} español")
-        val results = primary.ifEmpty { YTMusicApi.searchSongs("audiolibro $trimmed español") }
-        results.filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
+        if (trimmed.isBlank()) return emptyList()
+        val first = loadAudiobookShelf("audiolibro $trimmed ${category.title} español")
+        val result = if (first is AudiobookLoadResult.Success) first
+        else loadAudiobookShelf("audiolibro $trimmed español")
+        return (result as? AudiobookLoadResult.Success)?.items.orEmpty()
     }
 
+    /** @throws AudiobookLoadException si las tres consultas fallan por red (no por estar vacías). */
     suspend fun loadAudiobookCategoryCatalog(
-        category: AudiobookCategorySpec
+        category: AudiobookCategorySpec,
+        forceRefresh: Boolean = false
     ): AudiobookCategoryCatalog = coroutineScope {
-        val q1 = async(Dispatchers.IO) { runCatching { YTMusicApi.searchSongs(category.query) }.getOrDefault(emptyList()) }
-        val q2 = async(Dispatchers.IO) { runCatching { YTMusicApi.searchSongs(category.secondaryQuery) }.getOrDefault(emptyList()) }
-        val q3 = async(Dispatchers.IO) {
-            runCatching { YTMusicApi.searchSongs("audiolibros ${category.title} español completo") }.getOrDefault(emptyList())
+        val q1 = async { loadAudiobookShelf(category.query, forceRefresh) }
+        val q2 = async { loadAudiobookShelf(category.secondaryQuery, forceRefresh) }
+        val q3 = async { loadAudiobookShelf("audiolibros ${category.title} español completo", forceRefresh) }
+        val results = listOf(q1.await(), q2.await(), q3.await())
+        if (results.all { it is AudiobookLoadResult.Error }) {
+            throw AudiobookLoadException(AUDIOBOOK_NETWORK_ERROR)
         }
-        val r1 = q1.await()
-        val r2 = q2.await()
-        val r3 = q3.await()
+        fun AudiobookLoadResult.list() = (this as? AudiobookLoadResult.Success)?.items.orEmpty()
+        val r1 = results[0].list()
+        val r2 = results[1].list()
+        val r3 = results[2].list()
         val combined = (r1 + r2 + r3).filter { it.videoId.isNotBlank() }.distinctBy { it.videoId }
         val featured = r1.ifEmpty { combined.take(10) }
         val featuredIds = featured.map { it.videoId }.toHashSet()

@@ -2086,24 +2086,34 @@ internal fun DesktopAudiobooksExploreScreen(
     var bioBooks by remember { mutableStateOf<List<Song>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var showAllGenres by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var reloadKey by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
         loading = true
+        loadError = null
         try {
             coroutineScope {
-                val popDef = async {
-                    runCatching { YTMusicApi.searchSongs(SearchDiscoveryCatalog.AUDIOBOOK_TRENDING_QUERY) }.getOrDefault(emptyList())
+                val force = reloadKey > 0
+                val popDef = async { SearchDiscoveryCatalog.loadAudiobookShelf(SearchDiscoveryCatalog.AUDIOBOOK_TRENDING_QUERY, force) }
+                val scrDef = async { SearchDiscoveryCatalog.loadAudiobookShelf(SearchDiscoveryCatalog.AUDIOBOOK_SCREEN_QUERY, force) }
+                val bioDef = async { SearchDiscoveryCatalog.loadAudiobookShelf(SearchDiscoveryCatalog.AUDIOBOOK_BIO_QUERY, force) }
+                val pop = popDef.await()
+                val scr = scrDef.await()
+                val bio = bioDef.await()
+                fun SearchDiscoveryCatalog.AudiobookLoadResult.songs() =
+                    (this as? SearchDiscoveryCatalog.AudiobookLoadResult.Success)?.items.orEmpty().map { it.toDesktopSong() }
+                popularBooks = pop.songs()
+                screenBooks = scr.songs()
+                bioBooks = bio.songs()
+                if (popularBooks.isEmpty() && pop is SearchDiscoveryCatalog.AudiobookLoadResult.Error) {
+                    loadError = pop.message
                 }
-                val scrDef = async {
-                    runCatching { YTMusicApi.searchSongs(SearchDiscoveryCatalog.AUDIOBOOK_SCREEN_QUERY) }.getOrDefault(emptyList())
-                }
-                val bioDef = async {
-                    runCatching { YTMusicApi.searchSongs(SearchDiscoveryCatalog.AUDIOBOOK_BIO_QUERY) }.getOrDefault(emptyList())
-                }
-                popularBooks = popDef.await().map { it.toDesktopSong() }
-                screenBooks = scrDef.await().map { it.toDesktopSong() }
-                bioBooks = bioDef.await().map { it.toDesktopSong() }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            loadError = SearchDiscoveryCatalog.AUDIOBOOK_NETWORK_ERROR
         } finally {
             loading = false
         }
@@ -2137,7 +2147,10 @@ internal fun DesktopAudiobooksExploreScreen(
                         if (loading && popularBooks.isEmpty()) {
                             CircularProgressIndicator(color = Green)
                         } else if (popularBooks.isEmpty()) {
-                            Text("No se pudieron cargar los audiolibros en este momento.", color = Muted)
+                            AudiobookRetryMessage(
+                                message = loadError ?: "No se encontraron audiolibros en este momento.",
+                                onRetry = { reloadKey++ }
+                            )
                         } else {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                 itemsIndexed(popularBooks.take(12), key = { idx, b -> "ab_pop_${idx}_${b.videoId}" }) { idx, book ->
@@ -2326,6 +2339,14 @@ private fun AudiobookPreviewDesktopCard(
 }
 
 @Composable
+private fun AudiobookRetryMessage(message: String, onRetry: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(message, color = Muted)
+        OutlinedButton(onClick = onRetry) { Text("Reintentar", color = Green) }
+    }
+}
+
+@Composable
 internal fun DesktopAudiobookCategoryScreen(
     r: Route.AudiobookCategory,
     player: PlayerController,
@@ -2340,23 +2361,27 @@ internal fun DesktopAudiobookCategoryScreen(
     var filterQuery by remember(category.title) { mutableStateOf("") }
     var customResults by remember { mutableStateOf<List<Song>>(emptyList()) }
     var searchingCustom by remember { mutableStateOf(false) }
+    var loadError by remember(category.title) { mutableStateOf<String?>(null) }
+    var reloadKey by remember(category.title) { mutableStateOf(0) }
 
-    LaunchedEffect(category.title) {
-        if (catalog != null) {
+    LaunchedEffect(category.title, reloadKey) {
+        if (catalog != null && catalog?.all?.isNotEmpty() == true && reloadKey == 0) {
             loading = false
             return@LaunchedEffect
         }
         loading = true
+        loadError = null
         try {
-            val loaded = SearchDiscoveryCatalog.loadAudiobookCategoryCatalog(category)
+            val loaded = SearchDiscoveryCatalog.loadAudiobookCategoryCatalog(category, forceRefresh = reloadKey > 0)
             if (loaded.all.isNotEmpty()) {
                 DesktopDiscoveryCache.audiobookCategories[category.title] = loaded
             }
             catalog = loaded
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             catalog = AudiobookCategoryCatalog(emptyList(), emptyList(), emptyList())
+            loadError = SearchDiscoveryCatalog.AUDIOBOOK_NETWORK_ERROR
         } finally {
             loading = false
         }
@@ -2443,6 +2468,13 @@ internal fun DesktopAudiobookCategoryScreen(
                 }
             } else if (loading) {
                 item { CircularProgressIndicator(color = Green) }
+            } else if (allSongs.isEmpty()) {
+                item(key = "cat_error") {
+                    AudiobookRetryMessage(
+                        message = loadError ?: "No se encontraron audiolibros en esta categoría.",
+                        onRetry = { reloadKey++ }
+                    )
+                }
             } else {
                 if (featuredSongs.isNotEmpty()) {
                     item {
