@@ -518,12 +518,20 @@ fun MainScreen(
                                 },
                                 selected = selected,
                                 onClick = {
-                                    navController.navigate(screen.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
+                                    // SpotMusic: si la pestaña ya está abierta (siempre pasa con Inicio), se vuelve
+                                    // a su pantalla principal. Antes "Inicio" restauraba el artista/álbum abierto
+                                    // encima y parecía no hacer nada.
+                                    val alreadyOpen = runCatching { navController.getBackStackEntry(screen.route) }.isSuccess
+                                    if (alreadyOpen) {
+                                        navController.popBackStack(screen.route, inclusive = false)
+                                    } else {
+                                        navController.navigate(screen.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
                                         }
-                                        launchSingleTop = true
-                                        restoreState = true
                                     }
                                 },
                                 colors = NavigationBarItemDefaults.colors(
