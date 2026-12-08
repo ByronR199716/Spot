@@ -1,5 +1,8 @@
 package com.marco.nuvox.data
 
+import com.marco.nuvox.util.PlatformLog
+import com.marco.nuvoxtube.YouTubeSearchApi
+import com.marco.nuvoxtube.toSearchResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -636,18 +639,42 @@ object SearchDiscoveryCatalog {
     }
 
     /**
-     * Carga un estante de audiolibros. Fuente primaria: [primary] (videos). Si falla o viene vacía
-     * se usa [fallback] (canciones). Cachea resultados exitosos; nunca cuelga (timeout por fuente).
+     * Hook opcional para registrar en el diagnóstico de la plataforma (p. ej. Desktop) cuando
+     * [loadAudiobookShelf] devuelve vacío o error.
+     */
+    @Volatile
+    var audiobookDiagnosticLogger: ((String) -> Unit)? = null
+
+    private fun sanitizeDiagnosticText(text: String, maxLen: Int = 200): String =
+        text.replace(Regex("[\\r\\n\\t]+"), " ").trim().take(maxLen)
+
+    /**
+     * Carga un estante de audiolibros. Fuente primaria: [primary] (videos de YouTube Music).
+     * Si falla o viene vacía intenta [fallback] (canciones de YouTube Music) y luego
+     * [youtubeFallback] (búsqueda general de YouTube vía [YouTubeSearchApi]).
+     * Cachea resultados exitosos; nunca cuelga (timeout por fuente) y registra una línea
+     * diagnóstica si todas las fuentes devuelven vacío o error.
      */
     suspend fun loadAudiobookShelf(
         query: String,
         forceRefresh: Boolean = false,
         nowMs: () -> Long = System::currentTimeMillis,
         primary: suspend (String) -> List<SearchResult> = { YTMusicApi.searchAudiobookVideos(it) },
-        fallback: suspend (String) -> List<SearchResult> = { YTMusicApi.searchSongs(it) }
+        fallback: suspend (String) -> List<SearchResult> = { YTMusicApi.searchSongs(it) },
+        youtubeFallback: suspend (String) -> List<SearchResult> = { q ->
+            OkHttpDownloaderImpl.cancellableExtraction {
+                YouTubeSearchApi.searchVideos(q, limit = 20).map { it.toSearchResult() }
+            }
+        }
     ): AudiobookLoadResult {
-        val key = query.trim().lowercase()
-        if (key.isBlank()) return AudiobookLoadResult.Empty
+        val cleanQuery = query.trim()
+        val key = cleanQuery.lowercase()
+        if (key.isBlank()) {
+            val line = "Audiolibros Empty | query=\"\" | fuentes=none (raw=0)"
+            PlatformLog.w("NuvoxAudiobooks", line)
+            runCatching { audiobookDiagnosticLogger?.invoke(line) }
+            return AudiobookLoadResult.Empty
+        }
         if (!forceRefresh) {
             audiobookShelfCache[key]?.let {
                 if (nowMs() - it.storedAtMs < AUDIOBOOK_CACHE_TTL_MS) return AudiobookLoadResult.Success(it.items)
@@ -655,26 +682,51 @@ object SearchDiscoveryCatalog {
         }
 
         var failed = false
-        suspend fun attempt(source: suspend (String) -> List<SearchResult>): List<SearchResult> {
+        val attempts = mutableListOf<String>()
+        suspend fun attempt(
+            sourceName: String,
+            source: suspend (String) -> List<SearchResult>
+        ): List<SearchResult> {
             return try {
-                val r = withTimeoutOrNull(AUDIOBOOK_SOURCE_TIMEOUT_MS) { source(query.trim()) }
-                if (r == null) { failed = true; emptyList() } else preferLongAudiobooks(r)
+                val r = withTimeoutOrNull(AUDIOBOOK_SOURCE_TIMEOUT_MS) { source(cleanQuery) }
+                if (r == null) {
+                    failed = true
+                    attempts += "$sourceName (error=timeout ${AUDIOBOOK_SOURCE_TIMEOUT_MS}ms)"
+                    emptyList()
+                } else {
+                    val filtered = preferLongAudiobooks(r)
+                    if (filtered.isEmpty()) {
+                        attempts += "$sourceName (raw=${r.size})"
+                    }
+                    filtered
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 failed = true
+                val errMsg = e.message?.takeIf { it.isNotBlank() }
+                    ?.let { "${e.javaClass.simpleName}: $it" }
+                    ?: e.javaClass.simpleName
+                attempts += "$sourceName (error=${sanitizeDiagnosticText(errMsg)})"
                 emptyList()
             }
         }
 
-        val items = attempt(primary).ifEmpty { attempt(fallback) }
+        val items = attempt("YTMusicApi.searchAudiobookVideos", primary)
+            .ifEmpty { attempt("YTMusicApi.searchSongs", fallback) }
+            .ifEmpty { attempt("YouTubeSearchApi.searchVideos", youtubeFallback) }
         return when {
             items.isNotEmpty() -> {
                 audiobookShelfCache[key] = CachedShelf(items, nowMs())
                 AudiobookLoadResult.Success(items)
             }
-            failed -> AudiobookLoadResult.Error(AUDIOBOOK_NETWORK_ERROR)
-            else -> AudiobookLoadResult.Empty
+            else -> {
+                val status = if (failed) "Error" else "Empty"
+                val line = "Audiolibros $status | query=\"${sanitizeDiagnosticText(cleanQuery, 120)}\" | fuentes=${attempts.joinToString("; ")}"
+                PlatformLog.w("NuvoxAudiobooks", line)
+                runCatching { audiobookDiagnosticLogger?.invoke(line) }
+                if (failed) AudiobookLoadResult.Error(AUDIOBOOK_NETWORK_ERROR) else AudiobookLoadResult.Empty
+            }
         }
     }
 

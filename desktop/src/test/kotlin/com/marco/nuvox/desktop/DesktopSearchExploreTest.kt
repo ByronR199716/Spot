@@ -13,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.awt.event.KeyEvent.VK_SPACE
+import java.io.IOException
 import java.nio.file.Files
 
 class DesktopSearchExploreTest {
@@ -21,6 +22,8 @@ class DesktopSearchExploreTest {
     @After
     fun cleanCache() {
         DesktopDiscoveryCache.clear()
+        SearchDiscoveryCatalog.clearAudiobookCache()
+        SearchDiscoveryCatalog.audiobookDiagnosticLogger = null
     }
 
     @Test
@@ -102,5 +105,28 @@ class DesktopSearchExploreTest {
         val reset = resetDesktopData(profile, cache, includeDownloads = false)
         assertEquals(DesktopResetResult(0, true), reset)
         assertTrue(Files.notExists(layoutStore))
+    }
+
+    @Test
+    fun audiobookShelfEmptyOrErrorWritesSingleUtf8LineToDesktopDiagnosticLog() = runBlocking {
+        val logFile = temp.newFolder("logs").toPath().resolve("desktop.log").toFile()
+        SearchDiscoveryCatalog.audiobookDiagnosticLogger = { message ->
+            recordDesktopDiagnostic(message, file = logFile)
+        }
+
+        val result = SearchDiscoveryCatalog.loadAudiobookShelf(
+            query = "audiolibro completo español voz humana",
+            forceRefresh = true,
+            primary = { throw IOException("falló conexión") },
+            fallback = { emptyList() },
+            youtubeFallback = { emptyList() }
+        )
+
+        assertTrue(result is SearchDiscoveryCatalog.AudiobookLoadResult.Error)
+        val lines = logFile.readLines(Charsets.UTF_8)
+        assertEquals(1, lines.size)
+        assertTrue(lines.single().contains("audiolibro completo español voz humana"))
+        assertTrue(lines.single().contains("YTMusicApi.searchAudiobookVideos"))
+        assertTrue(lines.single().contains("falló conexión"))
     }
 }

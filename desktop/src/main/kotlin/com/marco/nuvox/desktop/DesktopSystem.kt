@@ -14,13 +14,17 @@ internal val desktopLogFile: File get() = File(dataDir.parentFile, "logs/desktop
 
 // Keep source URLs, account details and exception messages out of this file.
 @Synchronized
-internal fun recordDesktopDiagnostic(event: String, cause: Throwable? = null) {
+internal fun recordDesktopDiagnostic(
+    event: String,
+    cause: Throwable? = null,
+    file: File = desktopLogFile
+) {
     runCatching {
-        val file = desktopLogFile
         file.parentFile.mkdirs()
-        if (file.length() >= maxDiagnosticBytes) file.writeText("")
+        if (file.length() >= maxDiagnosticBytes) file.writeText("", Charsets.UTF_8)
         val detail = cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()
-        file.appendText("${Instant.now()} $event$detail\n")
+        val singleLineEvent = event.replace(Regex("[\\r\\n]+"), " ").trim()
+        file.appendText("${Instant.now()} $singleLineEvent$detail\n", Charsets.UTF_8)
     }
 }
 

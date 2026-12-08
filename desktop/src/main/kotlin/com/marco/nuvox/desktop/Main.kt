@@ -918,6 +918,9 @@ private fun saveSongsAsNewPlaylist(name: String, songs: List<Song>) {
 fun main() {
     val resetResult = completePendingDesktopReset(dataDir.parentFile.toPath(), desktopLyricsCacheDirectory().toPath())
     recordDesktopDiagnostic("Inicio de Nuvox Desktop")
+    SearchDiscoveryCatalog.audiobookDiagnosticLogger = { message ->
+        recordDesktopDiagnostic(message)
+    }
     PlayStatsStore.init(File(dataDir.parentFile, "play_stats.json"))
     // Sin esto, YTMusicApi no sabe dónde guardar la sesión en PC y el login falla.
     YTMusicApi.sessionStorageFactory = { sessionStore }

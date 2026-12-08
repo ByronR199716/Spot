@@ -610,16 +610,16 @@ object YTMusicApi {
         }
 
         connection.doOutput = true
-        OutputStreamWriter(connection.outputStream).use { it.write(jsonPayload) }
+        OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(jsonPayload) }
 
         return if (connection.responseCode == 200) {
-            connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } else if (verifyingAccount) {
             connection.errorStream?.close()
             null
         } else {
             val errorBody = try {
-                connection.errorStream?.bufferedReader()?.use { it.readText() }
+                connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             } catch (e: Exception) {
                 null
             }

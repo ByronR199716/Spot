@@ -53,6 +53,7 @@ compose.desktop {
         providers.gradleProperty("desktopJavaHome").orNull?.let { javaHome = it }
         jvmArgs += listOfNotNull(System.getProperty("nuvox.mpv.userAgent")?.let { "-Dnuvox.mpv.userAgent=$it" })
         jvmArgs += "-Dnuvox.desktop.version=$desktopPackageVersion"
+        jvmArgs += "-Dfile.encoding=UTF-8"
         mainClass = "com.marco.nuvox.desktop.MainKt"
 
         nativeDistributions {
