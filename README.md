@@ -10,6 +10,8 @@
 [![Licencia GPL-3.0](https://img.shields.io/github/license/nuvox-project/Nuvox?style=for-the-badge&color=2ecc71)](LICENSE)
 [![Último Release](https://img.shields.io/github/v/release/nuvox-project/Nuvox?style=for-the-badge&color=1db954&label=Release)](https://github.com/nuvox-project/Nuvox/releases/latest)
 [![Descargas](https://img.shields.io/github/downloads/nuvox-project/Nuvox/total?style=for-the-badge&color=3498db&label=Descargas)](https://github.com/nuvox-project/Nuvox/releases)
+[![Cafecito](https://img.shields.io/badge/Apoyar-Cafecito-00A8E8?style=for-the-badge)](https://cafecito.app/nuvoxproject)
+[![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/nuvoxproject)
 
 <br />
 
@@ -23,17 +25,22 @@
 
 Nuvox reúne **tres aplicaciones** que comparten un núcleo común en Kotlin (`:core`), diseñadas para ofrecer reproducción fluida, sin publicidad y con control total sobre tu experiencia:
 
-| Aplicación | Módulo | Versión actual | Plataforma | Enfoque |
-| :--- | :---: | :---: | :---: | :--- |
-| **Nuvox Android** | `:app` | `v3.0.8` | Android | Música, podcasts, audiolibros, letras sincronizadas y modo karaoke |
-| **Nuvox Tube** | `:app-tube` | `v1.1.0` | Android | Cliente de video con Media3, SponsorBlock, Shorts y multi-cuenta |
-| **Nuvox Desktop** | `:desktop` | `v2.0.0` | Windows x64 | Cliente de escritorio nativo (Compose Multiplatform + libmpv) |
+| Aplicación | Módulo | Versión actual | Plataforma | Enfoque | Descarga |
+| :--- | :---: | :---: | :---: | :--- | :---: |
+| **Nuvox Android** | `:app` | `v3.0.8` | Android | Música, podcasts, audiolibros, letras sincronizadas y modo karaoke | [APK](https://github.com/nuvox-project/Nuvox/releases/latest) |
+| **Nuvox Tube** | `:app-tube` | `v1.1.0` | Android | Cliente de video con Media3, SponsorBlock, Shorts y multi-cuenta | [APK](https://github.com/nuvox-project/Nuvox/releases/tag/tube-v1.1.0) |
+| **Nuvox Desktop** | `:desktop` | `v2.1.0` | Windows x64 | Cliente de escritorio nativo (Compose Multiplatform + libmpv) | [MSI](https://github.com/nuvox-project/Nuvox/releases/download/desktop-v2.1.0/Nuvox-2.1.0.msi) |
 
 ---
 
 ## Novedades y por qué actualizar
 
 Mantener Nuvox actualizado garantiza compatibilidad con los cambios de YouTube, mejor rendimiento y las últimas funciones:
+
+### Nuvox Desktop `v2.1.0`
+- **Barra superior oscura personalizada:** ventana nativa integrada con estética oscura uniforme.
+- **Transmisiones en vivo (HLS/DASH) y pantalla completa:** corrección en vivos con reconexión automática y pantalla completa sin bordes.
+- **Inicio y Shorts:** feed de Inicio actualizado y botón de recarga MD3 en Shorts.
 
 ### Nuvox Tube `v1.1.0`
 - **Soporte multi-cuenta:** agregá, alterná y eliminá múltiples cuentas de YouTube con sesiones cifradas en tu dispositivo.
@@ -83,8 +90,8 @@ Mantener Nuvox actualizado garantiza compatibilidad con los cambios de YouTube, 
 Todas las versiones oficiales se publican en [**GitHub Releases**](https://github.com/nuvox-project/Nuvox/releases) y en nuestra [**página oficial**](https://nuvox-project.github.io/Nuvox/):
 
 - **Nuvox Android (`.apk`):** disponible en [**Última versión**](https://github.com/nuvox-project/Nuvox/releases/latest) dentro de **Assets**.
-- **Nuvox Tube (`.apk`):** disponible en los releases con etiqueta `tube-v*`.
-- **Nuvox Desktop (`.msi`):** instalador para Windows x64 disponible en los releases `desktop-v*`.
+- **Nuvox Tube (`.apk`):** disponible en los releases con etiqueta `tube-v*` ([`tube-v1.1.0`](https://github.com/nuvox-project/Nuvox/releases/tag/tube-v1.1.0)).
+- **Nuvox Desktop (`.msi`):** instalador para Windows x64 disponible en los releases `desktop-v*` ([`Nuvox-2.1.0.msi`](https://github.com/nuvox-project/Nuvox/releases/download/desktop-v2.1.0/Nuvox-2.1.0.msi)).
 
 > En Android, habilitá *"Instalar aplicaciones desconocidas"* si tu navegador o gestor de archivos lo solicita.
 
@@ -112,6 +119,20 @@ Todas las versiones oficiales se publican en [**GitHub Releases**](https://githu
     .\gradlew :desktop:packageMsi --no-configuration-cache
 
 Para reglas de arquitectura y flujo de trabajo, consultá [`AGENTS.md`](AGENTS.md). Si encontrás un error o querés proponer una mejora, abrí un [**Issue en GitHub**](https://github.com/nuvox-project/Nuvox/issues).
+
+---
+
+## Apoyar el proyecto
+
+Nuvox es 100% gratuito y sin funciones pagas. Si te sirve y querés dar una mano voluntaria para mantener el desarrollo:
+
+[![Apoyar en Cafecito](https://img.shields.io/badge/Apoyar-Cafecito-00A8E8?style=for-the-badge)](https://cafecito.app/nuvoxproject)
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/nuvoxproject)
+
+- **Argentina:** [Cafecito](https://cafecito.app/nuvoxproject)
+- **Internacional:** [Ko-fi](https://ko-fi.com/nuvoxproject)
+
+Dejar una ⭐ en el [repositorio](https://github.com/nuvox-project/Nuvox) también ayuda muchísimo a que más gente encuentre el proyecto.
 
 ---
 
