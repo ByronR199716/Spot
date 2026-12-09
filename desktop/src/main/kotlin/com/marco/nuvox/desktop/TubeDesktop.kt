@@ -1,4 +1,6 @@
 package com.marco.nuvox.desktop
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material.icons.rounded.Refresh
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -170,7 +172,6 @@ internal fun TubeDesktop(
     var playback by remember { mutableStateOf(TubePlayback()) }
     var podcastRequest by remember { mutableStateOf<TubeVideoRequest?>(null) }
     var podcastPlayback by remember { mutableStateOf(false) }
-    var separate by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var visibleCount by remember { mutableIntStateOf(TUBE_PAGE_SIZE) }
@@ -218,7 +219,6 @@ internal fun TubeDesktop(
         pendingPlay?.cancel()
         if (isFullScreen) fullScreenChanged(false)
         playing = null
-        separate = false
         podcastRequest = null
         channel = video
         tab = "Canal"
@@ -228,32 +228,39 @@ internal fun TubeDesktop(
     }
     fun play(video: TubeVideo, request: TubeVideoRequest? = null) {
         pendingPlay?.cancel()
-        val isPodcast = request != null || (tab == "Inicio" && category == "Podcasts")
-        val shortForm = tab == "Shorts" || video.isShortForm
+        val isPodcast = !video.isLiveStream && (request != null || (tab == "Inicio" && category == "Podcasts"))
+        val shortForm = !video.isLiveStream && (tab == "Shorts" || video.isShortForm)
         pendingPlay = playScope.launch {
-            val position = resumePosition(video.id)
             val downloaded = withContext(Dispatchers.IO) {
                 library.downloads().firstOrNull { it.id == video.id && it.isDownloaded }
             }
             val resolved = downloaded ?: video.takeIf { it.isDownloaded } ?: video.copy(localPath = null)
+            val isLive = !resolved.isDownloaded && resolved.isLiveStream
+            val position = if (isLive) 0L else resumePosition(resolved.id)
             onVideo()
             podcastRequest = request
-            podcastPlayback = isPodcast
-            playback = TubePlayback().apply { this.position = position.coerceAtLeast(0) }
+            podcastPlayback = isPodcast && !isLive
+            playback = TubePlayback().apply {
+                this.isLive = isLive
+                this.position = if (isLive) 0L else position.coerceAtLeast(0)
+            }
             state.queue.removeAll { it.id == video.id }
             playing = if (shortForm && !resolved.isShortForm) resolved.copy(isShortForm = true) else resolved
         }
     }
     fun listen(video: TubeVideo, isPodcast: Boolean) {
         pendingPlay?.cancel()
-        pendingPlay = playScope.launch { onAudio(video, resumePosition(video.id), isPodcast) }
+        pendingPlay = playScope.launch {
+            val live = !video.isDownloaded && video.isLiveStream
+            val startPos = if (live) 0L else resumePosition(video.id)
+            onAudio(video, startPos, isPodcast && !live)
+        }
     }
 
     fun leaveVideo() {
         pendingPlay?.cancel()
         if (isFullScreen) fullScreenChanged(false)
         playing = null
-        separate = false
         val request = podcastRequest
         podcastRequest = null
         request?.onBack?.invoke()
@@ -374,18 +381,16 @@ internal fun TubeDesktop(
             val onStarted: () -> Unit = {
                 if (!video.id.startsWith("local:")) state.editHistory { library.recordHistory(video) }
             }
+            val isLiveVideo = !video.isDownloaded && (video.isLiveStream || details?.isLive == true || playback.isLive)
             val switchToAudio: () -> Unit = {
-                val position = playback.position
+                val position = if (isLiveVideo) 0L else playback.position
                 val request = podcastRequest
                 leaveVideo()
-                if (request != null) request.onAudio(position) else onAudio(video, position, podcastPlayback)
+                if (request != null) request.onAudio(position) else onAudio(video, position, podcastPlayback && !isLiveVideo)
             }
             val isLocal = video.id.startsWith("local:")
             val audioAction: @Composable RowScope.() -> Unit = {
                 if (!isLocal) WatchAction(Icons.Filled.Headphones, "Solo audio", action = switchToAudio)
-            }
-            if (separate) {
-                TubePlayerWindow(video, previous, next, autoNextEnabled, { separate = false }, onStarted, playback, isShort, audioAction)
             }
             val resolvedChannel = details?.channel?.takeIf { it.isNotBlank() } ?: video.channel
             val resolvedChannelUrl = details?.channelUrl?.takeIf { it.isNotBlank() } ?: video.channelUrl
@@ -448,10 +453,6 @@ internal fun TubeDesktop(
                     downloaded = video.isDownloaded,
                     onDownload = { state.download(video) },
                     onCopyLink = { copy(video) },
-                    onSeparate = {
-                        if (isFullScreen) fullScreenChanged(false)
-                        separate = true
-                    },
                     views = resolvedViews,
                     published = resolvedPublished,
                     description = resolvedDescription
@@ -478,8 +479,11 @@ internal fun TubeDesktop(
                 )
             }
 
-            if (separate) {
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TubeWatchLayout(
+                fullScreen = isFullScreen,
+                theaterMode = theaterMode,
+                isShort = isShort,
+                topBar = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(::leaveVideo) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
@@ -489,66 +493,45 @@ internal fun TubeDesktop(
                         Spacer(Modifier.weight(1f))
                         TubeNotice(state)
                     }
-                    TextButton({ separate = false }) { Text("Volver a reproducir en la pestaña") }
-                }
-            } else {
-                TubeWatchLayout(
-                    fullScreen = isFullScreen,
-                    theaterMode = theaterMode,
-                    isShort = isShort,
-                    topBar = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(::leaveVideo) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Volver")
-                            }
-                            Spacer(Modifier.weight(1f))
-                            TubeNotice(state)
-                        }
-                    },
-                    player = { playerModifier, stageHeight ->
-                        TubePlaybackView(
-                            video = video,
-                            playback = playback,
-                            previous = previous,
-                            next = next,
-                            autoNext = autoNextEnabled,
-                            onStarted = onStarted,
-                            owner = owner,
-                            modifier = playerModifier,
-                            segments = segments,
-                            onSeparate = {
-                                if (isFullScreen) fullScreenChanged(false)
-                                separate = true
-                            },
-                            isFullScreen = isFullScreen,
-                            onFullScreen = fullScreenChanged,
-                            isShort = isShort,
-                            theaterMode = theaterMode,
-                            onToggleTheater = if (isShort) null else toggleTheater,
-                            onAutoNextChange = { autoNextEnabled = it },
-                            showMetadata = isShort,
-                            stageHeight = stageHeight
-                        ) {
-                            if (isShort) {
-                                audioAction()
-                                if (!isLocal) {
-                                    val icon = if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder
-                                    WatchAction(icon, if (liked) "Quitar Me gusta" else "Me gusta", selected = liked) { like(video) }
-                                    WatchAction(Icons.Filled.Download, "Descargar", canDownloadVideo) { state.download(video) }
-                                    WatchAction(Icons.Filled.Share, "Copiar enlace") { copy(video) }
-                                }
+                },
+                player = { playerModifier, stageHeight ->
+                    TubePlaybackView(
+                        video = video,
+                        playback = playback,
+                        previous = previous,
+                        next = next,
+                        autoNext = autoNextEnabled,
+                        onStarted = onStarted,
+                        owner = owner,
+                        modifier = playerModifier,
+                        segments = segments,
+                        isFullScreen = isFullScreen,
+                        onFullScreen = fullScreenChanged,
+                        isShort = isShort,
+                        isLiveVideo = isLiveVideo,
+                        theaterMode = theaterMode,
+                        onToggleTheater = if (isShort) null else toggleTheater,
+                        onAutoNextChange = { autoNextEnabled = it },
+                        showMetadata = isShort,
+                        stageHeight = stageHeight
+                    ) {
+                        if (isShort) {
+                            audioAction()
+                            if (!isLocal) {
+                                val icon = if (liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder
+                                WatchAction(icon, if (liked) "Quitar Me gusta" else "Me gusta", selected = liked) { like(video) }
+                                WatchAction(Icons.Filled.Download, "Descargar", canDownloadVideo) { state.download(video) }
+                                WatchAction(Icons.Filled.Share, "Copiar enlace") { copy(video) }
                             }
                         }
-                    },
-                    watchInfo = watchInfoContent,
-                    comments = {
-                        if (!isLocal) TubeCommentsSection(commentsState, scrollable = false)
-                    },
-                    sidePanel = sidePanelContent
-                )
-            }
+                    }
+                },
+                watchInfo = watchInfoContent,
+                comments = {
+                    if (!isLocal) TubeCommentsSection(commentsState, scrollable = false)
+                },
+                sidePanel = sidePanelContent
+            )
         }
         return
     }
@@ -574,7 +557,14 @@ val onChannel: (TubeSubscription) -> Unit = { sub ->
                     navigate(it)
                 }
             } else {
-                TubeHeading(if (tab == "Canal") channel?.channel.orEmpty() else tab)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TubeHeading(if (tab == "Canal") channel?.channel.orEmpty() else tab)
+                    if (tab == "Shorts") {
+                        FilledTonalIconButton(onClick = { reload++ }, enabled = !loading) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Recargar Shorts")
+                        }
+                    }
+                }
             }
             if (tab == "Inicio") {
                 TubeChips(
@@ -958,10 +948,12 @@ private fun TubeCard(
                 if (video.isShortForm) {
                     ShortsBadge(Modifier.align(Alignment.BottomStart).padding(6.dp))
                 }
-                val badge = video.durationText.ifBlank { formatDurationSeconds(video.durationSeconds) }
+                val badge = if (video.isLiveStream) "EN VIVO" else video.durationText.ifBlank { formatDurationSeconds(video.durationSeconds) }
+                val badgeBg = if (video.isLiveStream) Color(0xFFD32F2F) else Color.Black.copy(alpha = .72f)
                 if (badge.isNotBlank()) Text(badge, Modifier.align(Alignment.BottomEnd).padding(6.dp)
-                    .clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = .72f)).padding(horizontal = 5.dp, vertical = 2.dp),
-                    color = Color.White, style = MaterialTheme.typography.labelSmall)
+                    .clip(RoundedCornerShape(4.dp)).background(badgeBg).padding(horizontal = 5.dp, vertical = 2.dp),
+                    color = Color.White, style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (video.isLiveStream) FontWeight.Bold else FontWeight.Normal)
             }
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Top) {
                 if (video.channelAvatar.isNotBlank()) {
@@ -1248,7 +1240,6 @@ private fun TubeWatchInfoSection(
     downloaded: Boolean,
     onDownload: () -> Unit,
     onCopyLink: () -> Unit,
-    onSeparate: () -> Unit,
     views: String,
     published: String,
     description: String
@@ -1330,11 +1321,11 @@ private fun TubeWatchInfoSection(
                     }
                 }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (!isLocal) {
+            if (!isLocal) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     val likeLabel = buildString {
                         append(if (liked) "Te gusta" else "Me gusta")
                         if (likeCount.isNotBlank()) append(" · $likeCount")
@@ -1360,7 +1351,6 @@ private fun TubeWatchInfoSection(
                     )
                     TubePillAction(Icons.Filled.Share, "Copiar enlace", onClick = onCopyLink)
                 }
-                TubePillAction(Icons.Filled.PictureInPictureAlt, "Mini / Ventana aparte", onClick = onSeparate)
             }
         }
         TubeDescriptionCard(views = views, published = published, description = description)

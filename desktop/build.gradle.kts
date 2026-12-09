@@ -3,7 +3,7 @@
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
 //   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
 // Generar .msi:  .\gradlew.bat :desktop:packageMsi   (requiere WiX Toolset 3.x)
-//   -> desktop\build\compose\binaries\main\msi\Nuvox-2.0.0.msi
+//   -> desktop\build\compose\binaries\main\msi\Nuvox-2.1.0.msi
 // Preparar los recursos nativos con desktop\prepare-windows-runtime.ps1 antes de empaquetar.
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -15,7 +15,8 @@ plugins {
 }
 
 val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
-val desktopPackageVersion = "2.0.0"
+val desktopPackageVersion = "2.1.0"
+version = desktopPackageVersion
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11

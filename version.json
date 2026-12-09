@@ -5,9 +5,9 @@
     "changelog": "Corrección del reproductor superpuesto, carga de portadas en música local y limpieza visual en Tu biblioteca."
   },
   "desktop": {
-    "latestVersion": "2.0.0",
-    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/tag/desktop-v2.0.0",
-    "changelog": "Rediseño de Tube en 2 columnas, Modo Teatro, pantalla completa real, mini-reproductor en Tube, visor vertical de Shorts, Mix Inteligente y mejoras de carga en Audiolibros."
+    "latestVersion": "2.1.0",
+    "releaseUrl": "https://github.com/nuvox-project/Nuvox/releases/download/desktop-v2.1.0/Nuvox-2.1.0.msi",
+    "changelog": "Barra superior personalizada oscura, corrección en transmisiones en vivo (HLS/DASH y reconexión), pantalla completa sin bordes, feed de Inicio actualizado y botón de recarga MD3 en Shorts."
   },
   "nuvoxtube": {
     "latestVersion": "1.1.0",

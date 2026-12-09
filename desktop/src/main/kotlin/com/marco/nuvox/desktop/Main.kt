@@ -412,19 +412,30 @@ internal data class Song(
     val podcastBrowseId: String? = null,
     val description: String? = null,
     val publishedText: String? = null,
-    val durationText: String? = null
-)
+    val durationText: String? = null,
+    val isLive: Boolean = false
+) {
+    val isLiveStream: Boolean
+        get() = isLive || durationText.orEmpty().trim().let { text ->
+            text.equals("EN VIVO", ignoreCase = true) ||
+                text.equals("EN DIRECTO", ignoreCase = true) ||
+                text.equals("LIVE", ignoreCase = true)
+        }
+}
 
 private fun com.marco.nuvoxtube.TubeVideo.asDesktopSong(podcast: Boolean = false) = Song(
-    id, title, channel, thumbnail, durationSeconds,
+    id, title, channel, if (thumbnail.isNotBlank()) thumbnail else "", durationSeconds,
     toFav = { FavoriteSong(id, title, channel, thumbnail, System.currentTimeMillis()) },
-    isPodcastEpisode = podcast
+    isPodcastEpisode = podcast && !isLiveStream,
+    durationText = durationText.ifBlank { null },
+    isLive = isLiveStream
 )
 
 private fun Song.asTubeVideo() = com.marco.nuvoxtube.TubeVideo(
     id = videoId, title = title, channel = artist, thumbnail = thumbnail,
     durationSeconds = durationSec, durationText = durationText.orEmpty(),
-    published = publishedText.orEmpty(), description = description.orEmpty()
+    published = publishedText.orEmpty(), description = description.orEmpty(),
+    isLive = isLiveStream
 )
 
 internal fun Song.asSearchResult() = SearchResult(
@@ -916,6 +927,9 @@ private fun saveSongsAsNewPlaylist(name: String, songs: List<Song>) {
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun main() {
+    if (System.getProperty("sun.java2d.d3d") == null) {
+        System.setProperty("sun.java2d.d3d", "false")
+    }
     val resetResult = completePendingDesktopReset(dataDir.parentFile.toPath(), desktopLyricsCacheDirectory().toPath())
     recordDesktopDiagnostic("Inicio de Nuvox Desktop")
     SearchDiscoveryCatalog.audiobookDiagnosticLogger = { message ->
@@ -973,39 +987,86 @@ fun main() {
             size = savedBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: DpSize(1360.dp, 860.dp),
             position = savedBounds?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition.PlatformDefault
         )
+        var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
+        var preFullscreenSnapshot by remember { mutableStateOf<DesktopWindowGeometrySnapshot?>(null) }
+        var lastNormalFloatingBounds by remember {
+            mutableStateOf(savedBounds?.let { java.awt.Rectangle(it.x, it.y, it.width, it.height) })
+        }
         fun setTubeFullscreen(enabled: Boolean) {
-            tubeFullscreen = enabled
-            if (mainWindowState.isMinimized) return
-            mainWindowState.placement = resolveDesktopWindowPlacement(
-                current = mainWindowState.placement,
-                partyMode = partyMode,
-                tubeFullscreen = enabled
-            )
+            if (tubeFullscreen == enabled) return
+            if (enabled) {
+                val win = mainWindow
+                val currentPlacement = mainWindowState.placement
+                val liveBounds = win?.bounds?.takeIf { it.width > 0 && it.height > 0 }?.let { java.awt.Rectangle(it) }
+                if (currentPlacement == WindowPlacement.Floating && liveBounds != null) {
+                    lastNormalFloatingBounds = liveBounds
+                }
+                val savedPos = if (currentPlacement == WindowPlacement.Floating && liveBounds != null) {
+                    WindowPosition.Absolute(liveBounds.x.dp, liveBounds.y.dp)
+                } else {
+                    mainWindowState.position
+                }
+                val savedSize = if (currentPlacement == WindowPlacement.Floating && liveBounds != null) {
+                    DpSize(liveBounds.width.dp, liveBounds.height.dp)
+                } else {
+                    mainWindowState.size
+                }
+                preFullscreenSnapshot = DesktopWindowGeometrySnapshot(
+                    placement = resolveDesktopWindowPlacement(
+                        current = currentPlacement,
+                        partyMode = false,
+                        tubeFullscreen = false,
+                        restoredPlacement = if (currentPlacement == WindowPlacement.Maximized) {
+                            WindowPlacement.Maximized
+                        } else {
+                            WindowPlacement.Floating
+                        }
+                    ),
+                    position = savedPos,
+                    size = savedSize,
+                    awtBounds = if (currentPlacement == WindowPlacement.Floating) liveBounds else lastNormalFloatingBounds,
+                    floatingFallbackBounds = lastNormalFloatingBounds
+                )
+                tubeFullscreen = true
+                if (!mainWindowState.isMinimized) {
+                    enterBorderlessFullscreen(win, mainWindowState)
+                }
+            } else {
+                val snapshot = preFullscreenSnapshot
+                preFullscreenSnapshot = null
+                tubeFullscreen = false
+                if (!mainWindowState.isMinimized) {
+                    exitBorderlessFullscreen(mainWindow, mainWindowState, snapshot)
+                }
+            }
         }
         LaunchedEffect(partyMode, tubeFullscreen, mainWindowState.isMinimized) {
             if (mainWindowState.isMinimized) return@LaunchedEffect
-            val target = resolveDesktopWindowPlacement(
-                current = mainWindowState.placement,
-                partyMode = partyMode,
-                tubeFullscreen = tubeFullscreen
-            )
-            if (mainWindowState.placement != target) {
-                mainWindowState.placement = target
+            if (tubeFullscreen) {
+                enterBorderlessFullscreen(mainWindow, mainWindowState)
+            } else if (!partyMode && mainWindowState.placement == WindowPlacement.Fullscreen) {
+                mainWindowState.placement = WindowPlacement.Floating
+                revalidateDesktopWindow(mainWindow)
             }
         }
         LaunchedEffect(mainWindowState, DesktopLayoutPreferences.rememberWindow) {
-            if (DesktopLayoutPreferences.rememberWindow) {
-                snapshotFlow { Triple(mainWindowState.position, mainWindowState.size, mainWindowState.placement) }
-                    .collectLatest { (position, size, placement) ->
-                        delay(350)
-                        if (placement == WindowPlacement.Floating && position is WindowPosition.Absolute) {
-                            DesktopLayoutPreferences.windowBounds = listOf(position.x.value.toInt(), position.y.value.toInt(),
-                                size.width.value.toInt(), size.height.value.toInt()).joinToString(",")
+            snapshotFlow { Triple(mainWindowState.position, mainWindowState.size, mainWindowState.placement) }
+                .collectLatest { (position, size, placement) ->
+                    delay(350)
+                    if (!tubeFullscreen && !partyMode && placement == WindowPlacement.Floating && position is WindowPosition.Absolute) {
+                        val x = position.x.value.toInt()
+                        val y = position.y.value.toInt()
+                        val w = size.width.value.toInt()
+                        val h = size.height.value.toInt()
+                        if (w > 0 && h > 0) {
+                            lastNormalFloatingBounds = java.awt.Rectangle(x, y, w, h)
+                            if (DesktopLayoutPreferences.rememberWindow) {
+                                DesktopLayoutPreferences.windowBounds = listOf(x, y, w, h).joinToString(",")
+                            }
                         }
                     }
-            }
+                }
         }
-        var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
         var miniManual by remember { mutableStateOf(false) }
         var miniDismissed by remember(mainWindowState.isMinimized) { mutableStateOf(false) }
         val tubeMini = account.tubeState.miniPlayback
@@ -1040,6 +1101,7 @@ fun main() {
                 DesktopShortcut.MUTE -> player.toggleMute()
                 DesktopShortcut.MINI -> if (miniVisible) dismissMini() else miniManual = true
                 else -> {
+                    if (tubeFullscreen) setTubeFullscreen(false)
                     partyMode = false
                     mainWindowState.isMinimized = false
                     mainWindow?.toFront()
@@ -1073,7 +1135,8 @@ fun main() {
 
         Window(
             onCloseRequest = closeApp,
-            undecorated = false,
+            undecorated = true,
+            resizable = !tubeFullscreen,
             title = "Nuvox",
             icon = icon,
             state = mainWindowState,
@@ -1104,60 +1167,65 @@ fun main() {
         ) {
             DisposableEffect(window) {
                 window.minimumSize = java.awt.Dimension(560, 420)
-                window.background = java.awt.Color.BLACK
-                window.contentPane.background = java.awt.Color.BLACK
+                configureUndecoratedDesktopWindow(window)
                 mainWindow = window
                 onDispose { mainWindow = null }
             }
             NuvoxTheme(palette) {
-                val density = LocalDensity.current
-                CompositionLocalProvider(
-                    LocalDensity provides Density(density.density * (DesktopLayoutPreferences.uiScale / 100f), density.fontScale),
-                    LocalDownloads provides downloads,
-                    LocalPodcasts provides podcasts
+                DesktopWindowFrame(
+                    windowState = mainWindowState,
+                    showTitleBar = !partyMode && !tubeFullscreen,
+                    onClose = closeApp
                 ) {
-                    InterceptPlatformTextInput(textInput) { App(
-                        owner = window,
-                        player = player,
-                        favs = favs,
-                        account = account,
-                        selectedPalette = palette,
-                        paletteError = paletteError,
-                        selectedLogo = logo,
-                        logoError = logoError,
-                        onPalette = { selected ->
-                            paletteError = !saveDesktopPalette(paletteFile, selected)
-                            if (!paletteError) palette = selected
-                        },
-                        onLogo = { selected ->
-                            logoError = !saveDesktopLogo(logoFile, selected)
-                            if (!logoError) logo = selected
-                        },
-                        partyMode = partyMode,
-                        onPartyMode = { enabled ->
-                            if (enabled) tubeFullscreen = false
-                            partyMode = enabled
-                        },
-                        isFullscreen = mainWindowState.placement == WindowPlacement.Fullscreen,
-                        onToggleFullscreen = {
-                            mainWindowState.placement = togglePartyWindowPlacement(mainWindowState.placement)
-                        },
-                        tubeFullscreen = tubeFullscreen,
-                        onTubeFullscreen = ::setTubeFullscreen,
-                        focusSearchTick = focusSearchTick,
-                        navigationShortcut = navigationShortcut,
-                        onShortcutHandled = { navigationShortcut = null },
-                        resetResult = resetResult,
-                        onFactoryReset = { includeDownloads, files ->
-                            try {
-                                reopenForDesktopReset(dataDir.parentFile.toPath(), includeDownloads, files)
-                                closeApp()
-                                null
-                            } catch (_: java.io.IOException) {
-                                "No se pudo volver a abrir Nuvox. Tus datos siguen en su lugar."
-                            }
-                        },
-                    ) }
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(density.density * (DesktopLayoutPreferences.uiScale / 100f), density.fontScale),
+                        LocalDownloads provides downloads,
+                        LocalPodcasts provides podcasts
+                    ) {
+                        InterceptPlatformTextInput(textInput) { App(
+                            owner = window,
+                            player = player,
+                            favs = favs,
+                            account = account,
+                            selectedPalette = palette,
+                            paletteError = paletteError,
+                            selectedLogo = logo,
+                            logoError = logoError,
+                            onPalette = { selected ->
+                                paletteError = !saveDesktopPalette(paletteFile, selected)
+                                if (!paletteError) palette = selected
+                            },
+                            onLogo = { selected ->
+                                logoError = !saveDesktopLogo(logoFile, selected)
+                                if (!logoError) logo = selected
+                            },
+                            partyMode = partyMode,
+                            onPartyMode = { enabled ->
+                                if (enabled && tubeFullscreen) setTubeFullscreen(false)
+                                partyMode = enabled
+                            },
+                            isFullscreen = tubeFullscreen || mainWindowState.placement == WindowPlacement.Fullscreen,
+                            onToggleFullscreen = {
+                                mainWindowState.placement = togglePartyWindowPlacement(mainWindowState.placement)
+                            },
+                            tubeFullscreen = tubeFullscreen,
+                            onTubeFullscreen = ::setTubeFullscreen,
+                            focusSearchTick = focusSearchTick,
+                            navigationShortcut = navigationShortcut,
+                            onShortcutHandled = { navigationShortcut = null },
+                            resetResult = resetResult,
+                            onFactoryReset = { includeDownloads, files ->
+                                try {
+                                    reopenForDesktopReset(dataDir.parentFile.toPath(), includeDownloads, files)
+                                    closeApp()
+                                    null
+                                } catch (_: java.io.IOException) {
+                                    "No se pudo volver a abrir Nuvox. Tus datos siguen en su lugar."
+                                }
+                            },
+                        ) }
+                    }
                 }
             }
         }
@@ -1173,7 +1241,7 @@ fun main() {
                             title = tubeMini.video.title,
                             artist = tubeMini.video.channel.orEmpty(),
                             artwork = tubeMini.video.thumbnail,
-                            progress = if (playback.duration > 0) {
+                            progress = if (!playback.isLive && !tubeMini.video.isLiveStream && playback.duration > 0) {
                                 (playback.position.toFloat() / playback.duration).coerceIn(0f, 1f)
                             } else 0f,
                             isPlaying = playback.playing,
@@ -1189,7 +1257,9 @@ fun main() {
                         title = song?.title,
                         artist = song?.artist.orEmpty(),
                         artwork = song?.thumbnail.orEmpty(),
-                        progress = if (length > 0) (player.positionMs.toFloat() / length).coerceIn(0f, 1f) else 0f,
+                        progress = if (!player.isCurrentLive && song?.isLiveStream != true && length > 0) {
+                            (player.positionMs.toFloat() / length).coerceIn(0f, 1f)
+                        } else 0f,
                         isPlaying = player.isPlaying,
                         loading = player.loading,
                         onPrevious = player::previous,
@@ -2186,6 +2256,8 @@ internal class PlayerController(private val scope: CoroutineScope) {
     private var pendingStartSeekMs: Long = 0L
     private var restoredQueuePaused = false
     private var lastProgressSaveAtMs: Long = 0L
+    var isCurrentLive by mutableStateOf(false)
+        private set
 
     // NUEVO (descargas): dice dónde está el archivo local de una canción descargada (o null).
     var localPathOf: ((String) -> String?)? = null
@@ -2266,9 +2338,17 @@ internal class PlayerController(private val scope: CoroutineScope) {
                 val wasPlaying = isPlaying
                 isPlaying = !status.paused && !status.buffering
                 if (isPlaying != wasPlaying) trackListening(isPlaying)
-                positionMs = status.positionMs
-                if (status.durationMs > 0) lengthMs = status.durationMs
-                saveCurrentEpisodeProgress(force = wasPlaying && !isPlaying)
+                if (!usingLocal && (status.isLive || status.partiallySeekable)) {
+                    isCurrentLive = true
+                }
+                if (isCurrentLive || current?.isLiveStream == true) {
+                    positionMs = 0L
+                    lengthMs = 0L
+                } else {
+                    positionMs = status.positionMs
+                    if (status.durationMs > 0) lengthMs = status.durationMs
+                    saveCurrentEpisodeProgress(force = wasPlaying && !isPlaying)
+                }
             }
             delay(if (syncedLyricsVisible) 100L else MPV_POLL_INTERVAL_MS)
         }
@@ -2276,6 +2356,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
 
     private fun saveCurrentEpisodeProgress(force: Boolean) {
         val song = current ?: return
+        if (isCurrentLive || song.isLiveStream) return
         val now = System.currentTimeMillis()
         if (!force && now - lastProgressSaveAtMs < 4_500L) return
         val pos = positionMs
@@ -2430,8 +2511,10 @@ internal class PlayerController(private val scope: CoroutineScope) {
         }
         loading = player != null
         message = engine.exceptionOrNull()?.message
+        isCurrentLive = song.isLiveStream
+        if (song.isLiveStream) pendingStartSeekMs = 0L
         positionMs = pendingStartSeekMs
-        lengthMs = song.durationSec * 1000L
+        lengthMs = if (song.isLiveStream) 0L else song.durationSec * 1000L
         job?.cancel()
         if (player == null) return
         job = scope.launch {
@@ -2456,13 +2539,20 @@ internal class PlayerController(private val scope: CoroutineScope) {
                 return@launch
             }
             usingLocal = local != null
+            val liveStream = !usingLocal && (song.isLiveStream || YTMusicApi.isLiveStreamUrl(input))
+            if (liveStream) {
+                isCurrentLive = true
+                pendingStartSeekMs = 0L
+                positionMs = 0L
+                lengthMs = 0L
+            }
             playbackJob = scope.launch {
                 try {
-                    val start = pendingStartSeekMs
+                    val start = if (liveStream) 0L else pendingStartSeekMs
                     val level = volume
                     withContext(audioDispatcher) {
                         p.setVolume(level)
-                        p.load(input, startMs = start)
+                        p.load(input, startMs = start, live = liveStream)
                     }
                     monitorPlayback(p)
                 } catch (e: CancellationException) {
@@ -2605,20 +2695,23 @@ internal class PlayerController(private val scope: CoroutineScope) {
     }
 
     suspend fun videoResumePosition(videoId: String): Long {
-        if (current?.videoId == videoId) return positionMs
+        if (current?.videoId == videoId) {
+            return if (isCurrentLive || current?.isLiveStream == true) 0L else positionMs
+        }
         return withContext(Dispatchers.IO) {
             EpisodeProgressStore.get(dataDir, videoId)?.takeUnless { it.isFinished }?.positionMs ?: 0L
         }
     }
 
     fun resumeFromVideo(song: Song, position: Long, from: PlaySource) {
+        val safePosition = if (song.isLiveStream) 0L else position
         val currentSong = current
         if (currentSong?.videoId != song.videoId) {
-            if (song.isPodcastEpisode) playQueue(listOf(song), 0, from, position)
-            else playWithRelated(song, startPositionMs = position)
+            if (song.isPodcastEpisode && !song.isLiveStream) playQueue(listOf(song), 0, from, safePosition)
+            else playWithRelated(song, startPositionMs = safePosition)
             return
         }
-        if (song.isPodcastEpisode && !currentSong.isPodcastEpisode) {
+        if (song.isPodcastEpisode && !currentSong.isPodcastEpisode && !song.isLiveStream) {
             current = song
             queue = queue.map { if (it.videoId == song.videoId) song else it }
         }
@@ -2626,16 +2719,22 @@ internal class PlayerController(private val scope: CoroutineScope) {
         val activePlayback = playbackJob
         fun restartAtPosition() {
             attempts = 0
-            pendingStartSeekMs = position
+            pendingStartSeekMs = safePosition
             startCurrent()
         }
-        if (engine == null || activePlayback?.isActive != true) {
+        if (engine == null || activePlayback?.isActive != true || song.isLiveStream || isCurrentLive) {
+            if (song.isLiveStream || isCurrentLive) {
+                if (engine != null && activePlayback?.isActive == true) {
+                    audioCommand { setPaused(false) }
+                    return
+                }
+            }
             restartAtPosition()
             return
         }
         scope.launch {
             val resumed = withContext(audioDispatcher) {
-                if (!activePlayback.isActive || !engine.seek(position)) false
+                if (!activePlayback.isActive || !engine.seek(safePosition)) false
                 else {
                     engine.setPaused(false)
                     true
@@ -2643,7 +2742,7 @@ internal class PlayerController(private val scope: CoroutineScope) {
             }
             if (playbackJob !== activePlayback || current?.videoId != song.videoId) return@launch
             if (resumed) {
-                positionMs = position
+                positionMs = safePosition
                 saveCurrentEpisodeProgress(force = true)
             } else restartAtPosition()
         }
@@ -2848,15 +2947,17 @@ internal class PlayerController(private val scope: CoroutineScope) {
                     podcastBrowseId = entry.optString("podcastChannel").takeIf(String::isNotBlank),
                     description = entry.optString("description").takeIf(String::isNotBlank),
                     publishedText = entry.optString("published").takeIf(String::isNotBlank),
-                    durationText = entry.optString("durationText").takeIf(String::isNotBlank))
+                    durationText = entry.optString("durationText").takeIf(String::isNotBlank),
+                    isLive = entry.optBoolean("live"))
             }
             val selected = data.optInt("index", -1)
             val song = restored.getOrNull(selected) ?: return
             queue = restored
             index = selected
             current = song
-            positionMs = data.optLong("position").coerceAtLeast(0)
-            lengthMs = maxOf(song.durationSec * 1000L, data.optLong("duration"), positionMs)
+            isCurrentLive = song.isLiveStream
+            positionMs = if (song.isLiveStream) 0L else data.optLong("position").coerceAtLeast(0)
+            lengthMs = if (song.isLiveStream) 0L else maxOf(song.durationSec * 1000L, data.optLong("duration"), positionMs)
             shuffle = data.optBoolean("shuffle")
             loop = Loop.entries.firstOrNull { it.name == data.optString("loop") } ?: Loop.OFF
             source = data.optString("source").takeIf(String::isNotBlank)?.let {
@@ -2878,10 +2979,12 @@ internal class PlayerController(private val scope: CoroutineScope) {
                             .put("artist", song.artist).put("thumb", song.thumbnail).put("duration", song.durationSec)
                             .put("podcast", song.isPodcastEpisode).put("podcastChannel", song.podcastBrowseId)
                             .put("description", song.description).put("published", song.publishedText)
-                            .put("durationText", song.durationText))
+                            .put("durationText", song.durationText).put("live", song.isLiveStream))
                     }
+                    val liveQueue = isCurrentLive || current?.isLiveStream == true
                     putString("queueSnapshot", JSONObject().put("songs", songs).put("index", index)
-                        .put("position", positionMs).put("duration", lengthMs)
+                        .put("position", if (liveQueue) 0L else positionMs)
+                        .put("duration", if (liveQueue) 0L else lengthMs)
                         .put("shuffle", shuffle).put("loop", loop.name)
                         .put("source", source?.label).put("sourceSection", source?.section).toString())
                 }
@@ -3127,9 +3230,11 @@ private fun NuvoxTheme(palette: DesktopPalette, content: @Composable () -> Unit)
             surfaceVariant = card,
             onSurfaceVariant = muted,
             surfaceTint = accent,
+            surfaceContainerLowest = if (light) Color(0xFFE8EEEA) else lerp(rail, Color.Black, 0.22f),
             surfaceContainerLow = rail,
             surfaceContainer = card,
             surfaceContainerHigh = lerp(card, muted, 0.10f),
+            surfaceContainerHighest = lerp(card, muted, 0.18f),
             outline = lerp(card, muted, 0.58f),
             outlineVariant = lerp(card, muted, 0.24f),
             error = if (light) Color(0xFFAB2424) else ErrorRed
@@ -3512,10 +3617,12 @@ internal fun togglePartyWindowPlacement(current: WindowPlacement): WindowPlaceme
 internal fun resolveDesktopWindowPlacement(
     current: WindowPlacement,
     partyMode: Boolean,
-    tubeFullscreen: Boolean
+    tubeFullscreen: Boolean,
+    restoredPlacement: WindowPlacement = WindowPlacement.Floating
 ): WindowPlacement = when {
     tubeFullscreen -> WindowPlacement.Fullscreen
-    !partyMode && current == WindowPlacement.Fullscreen -> WindowPlacement.Floating
+    !partyMode && current == WindowPlacement.Fullscreen ->
+        if (restoredPlacement == WindowPlacement.Fullscreen) WindowPlacement.Floating else restoredPlacement
     else -> current
 }
 
@@ -4103,6 +4210,9 @@ private fun App(
     val tubeVisible = section == 4 && stack.isEmpty()
     val tubeWatchVisible = tubeWatching && tubeVisible
     val tubeFullVisible = tubeFullscreen && tubeWatchVisible
+    LaunchedEffect(tubeFullscreen, tubeVisible) {
+        if (tubeFullscreen && !tubeVisible) onTubeFullscreen(false)
+    }
     LaunchedEffect(focusSearchTick) {
         if (focusSearchTick != handledSearchFocus) {
             if (tubeWatching && section == 4) navigate(1)

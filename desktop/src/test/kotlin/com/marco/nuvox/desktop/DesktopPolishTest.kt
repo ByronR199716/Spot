@@ -493,6 +493,47 @@ class DesktopPolishTest {
         assertEquals(java.awt.Color.BLACK, interopParent.background)
         assertTrue(interopParent.isOpaque)
     }
+
+    @Test
+    fun liveStreamsDisableSeekingAndHideFakeEndProgress() {
+        val markedLive = TubeVideo("live1", "Stream 24/7", "Canal", "", isLive = true)
+        val badgeLive = TubeVideo("live2", "Noticias", "Canal", "", durationText = "EN VIVO")
+        val vod = TubeVideo("vod1", "Episodio", "Canal", "", durationSeconds = 600, durationText = "10:00")
+
+        assertTrue(markedLive.isLiveStream)
+        assertTrue(badgeLive.isLiveStream)
+        assertFalse(vod.isLiveStream)
+
+        assertTrue(com.marco.nuvox.data.YTMusicApi.isLiveStreamUrl("https://manifest.googlevideo.com/api/manifest/hls_variant/id/index.m3u8"))
+        assertTrue(com.marco.nuvox.data.YTMusicApi.isLiveStreamUrl("https://manifest.googlevideo.com/api/manifest/dash/id/file.mpd"))
+        assertFalse(com.marco.nuvox.data.YTMusicApi.isLiveStreamUrl("https://rr1---sn.googlevideo.com/videoplayback?itag=18"))
+
+        assertTrue(isTubeLivePlayback(markedLive))
+        assertTrue(isTubeLivePlayback(vod, streamLive = true))
+        assertFalse(isTubeLivePlayback(vod))
+
+        assertFalse(shouldSeekTubePlayback(ready = true, isLive = true, durationMs = 25_000L))
+        assertEquals(0f, tubeDisplayedProgress(canSeek = false, scrubbing = null, positionMs = 24_900L, durationMs = 25_000L), 0.0001f)
+
+        assertTrue(shouldSeekTubePlayback(ready = true, isLive = false, durationMs = 60_000L))
+        assertEquals(0.5f, tubeDisplayedProgress(canSeek = true, scrubbing = null, positionMs = 30_000L, durationMs = 60_000L), 0.001f)
+
+        var badgeWidth = 0
+        ImageComposeScene(width = 320, height = 80, density = Density(1f)) {
+            TubeLiveBadge(active = true, modifier = Modifier.onSizeChanged { badgeWidth = it.width })
+        }.use { it.render(0L) }
+        assertTrue(badgeWidth > 40)
+    }
+
+    @Test
+    fun mpvPlayerInitializesWithLiveFriendlyOptionsWhenDllPresent() {
+        val dll = java.io.File("native/win-x64/libmpv-2.dll").takeIf { it.isFile }
+            ?: java.io.File("desktop/native/win-x64/libmpv-2.dll").takeIf { it.isFile }
+        org.junit.Assume.assumeTrue(dll != null)
+        MpvPlayer(windowId = null).use { mpv ->
+            assertFalse(mpv.isPaused())
+        }
+    }
 }
 
 private class AttachTrackNode(

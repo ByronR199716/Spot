@@ -34,8 +34,17 @@ data class TubeVideo(
     val localPath: String? = null,
     val downloadedAudioOnly: Boolean? = null,
     val publishedAtMs: Long? = null,
-    val isShortForm: Boolean = false
+    val isShortForm: Boolean = false,
+    val isLive: Boolean = false
 ) {
+    /** Indica si el video corresponde a una transmisión en vivo activa. */
+    val isLiveStream: Boolean
+        get() = isLive || durationText.trim().let { text ->
+            text.equals("EN VIVO", ignoreCase = true) ||
+                text.equals("EN DIRECTO", ignoreCase = true) ||
+                text.equals("LIVE", ignoreCase = true)
+        }
+
     /** Indica si el video ya está disponible sin conexión. */
     val isDownloaded: Boolean
         get() = !localPath.isNullOrBlank() && java.io.File(localPath).exists()

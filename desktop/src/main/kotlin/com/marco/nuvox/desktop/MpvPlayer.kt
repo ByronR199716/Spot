@@ -1,6 +1,7 @@
 package com.marco.nuvox.desktop
 
 import com.marco.nuvox.data.SponsorSegment
+import com.marco.nuvox.data.YTMusicApi
 import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
@@ -45,16 +46,27 @@ internal class MpvPlayer(
 ) : AutoCloseable {
     enum class Event { READY, FINISHED }
 
-    data class Status(val positionMs: Long, val durationMs: Long, val paused: Boolean, val buffering: Boolean, val height: Int?)
+    data class Status(
+        val positionMs: Long,
+        val durationMs: Long,
+        val paused: Boolean,
+        val buffering: Boolean,
+        val height: Int?,
+        val seekable: Boolean = true,
+        val partiallySeekable: Boolean = false,
+        val isLive: Boolean = false
+    )
     data class PlaybackPoll(val event: Event?, val status: Status? = null)
 
     private val api = library
     private val handle = api.mpv_create() ?: error("No se pudo crear el reproductor libmpv.")
+    private val defaultCachePauseWaitSec = if (windowId == null) 2.0 else 1.0
     private var closed = false
     private var audioUrl: String? = null
     private var audioReply = 0L
     private var seekToStart = 0L
     private var startPaused = false
+    private var liveEntry = false
     private var sequence = 0L
     private var loadingEntry = false
     private var lastSponsorTargetMs: Long? = null
@@ -75,6 +87,14 @@ internal class MpvPlayer(
             option("cache-pause", "yes")
             option("cache-pause-initial", if (windowId == null) "yes" else "no")
             option("cache-pause-wait", if (windowId == null) "2" else "1")
+            // Opciones amigables para streams en vivo (HLS/DASH) y reconexión ante microcortes de red.
+            tryOption("network-timeout", "20")
+            tryOption("hls-bitrate", "max")
+            tryOption(
+                "stream-lavf-o",
+                "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5"
+            )
+            tryOption("demuxer-lavf-o", "http_persistent=1,live_start_index=-3")
             option("hwdec", if (hardwareDecoding) "auto-safe" else "no")
             option("video-sync", "audio")
             if (windowId == null) {
@@ -95,16 +115,25 @@ internal class MpvPlayer(
     }
 
     @Synchronized
-    fun load(url: String, audio: String? = null, startMs: Long = 0, paused: Boolean = false) {
+    fun load(
+        url: String,
+        audio: String? = null,
+        startMs: Long = 0,
+        paused: Boolean = false,
+        live: Boolean = false
+    ) {
         check(!closed) { "El reproductor libmpv se cerró." }
         stop()
         while (MpvNativeEvent(api.mpv_wait_event(handle, 0.0)).apply { read() }.id != 0) {
             // Descartar eventos de la reproducción anterior.
         }
         lastSponsorTargetMs = null
+        val isLive = live || YTMusicApi.isLiveStreamUrl(url)
+        liveEntry = isLive
         audioUrl = audio
-        seekToStart = startMs
+        seekToStart = if (isLive) 0L else startMs.coerceAtLeast(0L)
         startPaused = paused
+        setDouble("cache-pause-wait", if (isLive) 2.5 else defaultCachePauseWaitSec)
         setPaused(audio != null || paused)
         checkResult(command("loadfile", url, "replace"))
     }
@@ -123,16 +152,32 @@ internal class MpvPlayer(
                 return@synchronized PlaybackPoll(event)
             }
             val position = positionMs()
+            val duration = durationMs()
             val paused = isPaused()
             val buffering = isBuffering()
-            if (sponsorBlockEnabled && !paused && !buffering && segments.isNotEmpty() && !getFlag("seeking")) {
+            val seekable = getFlag("seekable")
+            val partiallySeekable = getFlag("partially-seekable")
+            val isLive = liveEntry || partiallySeekable
+            if (!isLive && sponsorBlockEnabled && !paused && !buffering && segments.isNotEmpty() && !getFlag("seeking")) {
                 val target = segments.asSequence().filter { it.contains(position) }.maxOfOrNull { it.endMs }
                 if (target != lastSponsorTargetMs) {
                     lastSponsorTargetMs = target
                     if (target != null) seek(target)
                 }
             }
-            PlaybackPoll(event, Status(position, durationMs(), paused, buffering, if (measureHeight) videoHeight() else null))
+            PlaybackPoll(
+                event,
+                Status(
+                    positionMs = position,
+                    durationMs = duration,
+                    paused = paused,
+                    buffering = buffering,
+                    height = if (measureHeight) videoHeight() else null,
+                    seekable = seekable,
+                    partiallySeekable = partiallySeekable,
+                    isLive = isLive
+                )
+            )
         }
     }
 
@@ -171,7 +216,7 @@ internal class MpvPlayer(
     }
 
     private fun completeLoad() {
-        if (seekToStart > 0) seek(seekToStart)
+        if (!liveEntry && seekToStart > 0) seek(seekToStart)
         if (audioUrl != null) setPaused(startPaused)
     }
 
@@ -224,6 +269,9 @@ internal class MpvPlayer(
     }
 
     private fun option(name: String, value: String) = checkResult(api.mpv_set_option_string(handle, name, value))
+
+    private fun tryOption(name: String, value: String): Boolean =
+        !closed && api.mpv_set_option_string(handle, name, value) >= 0
 
     private fun command(vararg args: String): Int =
         if (closed) -1 else api.mpv_command(handle, StringArray(args, "UTF-8"))

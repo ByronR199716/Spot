@@ -19,13 +19,23 @@ class TubePlaybackSmokeTest {
         assumeTrue(path.isNotBlank() && File(path).isFile)
         var played = false
         application(exitProcessOnExit = false) {
-            var open by remember { mutableStateOf(true) }
-            if (open) {
-                TubePlayerWindow(TubeVideo("local:test", "Prueba multimedia", "", "", localPath = path),
-                    previous = null, next = null, autoNext = false,
-                    onClose = { open = false }, onStarted = { played = true; open = false })
-                LaunchedEffect(Unit) { delay(15_000); open = false }
-            } else LaunchedEffect(Unit) { exitApplication() }
+            Window(onCloseRequest = ::exitApplication) {
+                val playback = remember { TubePlayback() }
+                TubePlaybackView(
+                    video = TubeVideo("local:test", "Prueba multimedia", "", "", localPath = path),
+                    playback = playback,
+                    previous = null,
+                    next = null,
+                    autoNext = false,
+                    onStarted = {
+                        played = true
+                        exitApplication()
+                    },
+                    owner = window,
+                    modifier = Modifier.fillMaxSize()
+                )
+                LaunchedEffect(Unit) { delay(15_000); exitApplication() }
+            }
         }
         assertTrue("libmpv debe iniciar el video desde la ventana de Nuvox Tube", played)
     }
@@ -48,8 +58,7 @@ class TubePlaybackSmokeTest {
                         exitApplication()
                     },
                     owner = window,
-                    modifier = Modifier.fillMaxSize(),
-                    onSeparate = {}
+                    modifier = Modifier.fillMaxSize()
                 )
                 LaunchedEffect(Unit) { delay(15_000); exitApplication() }
             }

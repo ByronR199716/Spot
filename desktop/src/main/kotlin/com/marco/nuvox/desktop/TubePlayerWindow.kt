@@ -18,13 +18,16 @@ import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogWindow
-import androidx.compose.ui.window.rememberDialogState
 import com.marco.nuvox.data.SponsorSegment
 import com.marco.nuvox.data.SubtitlePlaybackTrack
 import com.marco.nuvox.data.VideoPlaybackCandidate
@@ -38,16 +41,24 @@ import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.io.File
 import java.awt.Window
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyBoundsAdapter
 import java.awt.event.KeyEvent
+import javax.swing.JComponent
 import javax.swing.JPanel
 import java.awt.EventQueue
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 import com.sun.jna.Native
+import kotlin.math.roundToInt
+
+private const val MAX_LIVE_RECONNECT_ATTEMPTS = 3
 
 private data class PreparedTubeMedia(
     val candidates: List<VideoPlaybackCandidate>,
-    val subtitles: List<SubtitlePlaybackTrack>
+    val subtitles: List<SubtitlePlaybackTrack>,
+    val isLive: Boolean = false
 )
 
 internal enum class TubeLoadPhase { LOADING, READY, ENDED, FAILED }
@@ -62,6 +73,7 @@ internal class TubePlayback {
     var mute by mutableStateOf(false)
     var recorded = false
     var duration by mutableLongStateOf(0L)
+    var isLive by mutableStateOf(false)
     var phase by mutableStateOf(TubeLoadPhase.LOADING)
     var buffering by mutableStateOf(false)
     var hasStarted by mutableStateOf(false)
@@ -71,6 +83,27 @@ internal class TubePlayback {
     val playing: Boolean get() = phase == TubeLoadPhase.READY && !paused && !loading
     var toggle: (() -> Unit)? = null
 }
+
+internal fun isTubeLivePlayback(
+    video: TubeVideo,
+    explicitLive: Boolean = false,
+    streamLive: Boolean = false
+): Boolean = explicitLive || streamLive || video.isLiveStream
+
+internal fun shouldSeekTubePlayback(
+    ready: Boolean,
+    isLive: Boolean,
+    durationMs: Long
+): Boolean = ready && !isLive && durationMs > 0L
+
+internal fun tubeDisplayedProgress(
+    canSeek: Boolean,
+    scrubbing: Float?,
+    positionMs: Long,
+    durationMs: Long
+): Float = if (canSeek && durationMs > 0L) {
+    (scrubbing ?: (positionMs.toFloat() / durationMs)).coerceIn(0f, 1f)
+} else 0f
 
 internal data class ShortStageBounds(val stageWidth: Dp, val stageHeight: Dp, val showSideNav: Boolean)
 
@@ -122,56 +155,71 @@ internal fun createTubeVideoHostPanel(canvas: AwtCanvas): JPanel = object : JPan
     override fun addNotify() {
         super.addNotify()
         applyDarkSwingHost(this)
+        syncCanvasBounds()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun reshape(x: Int, y: Int, w: Int, h: Int) {
+        super.reshape(x, y, w, h)
+        syncCanvasBounds()
+    }
+
+    override fun doLayout() {
+        super.doLayout()
+        syncCanvasBounds()
+    }
+
+    private fun syncCanvasBounds() {
+        val w = width.coerceAtLeast(0)
+        val h = height.coerceAtLeast(0)
+        if (canvas.x != 0 || canvas.y != 0 || canvas.width != w || canvas.height != h) {
+            canvas.setBounds(0, 0, w, h)
+        }
     }
 }
 
-@Composable
-internal fun TubePlayerWindow(
-    video: TubeVideo, previous: (() -> Unit)?, next: (() -> Unit)?, autoNext: Boolean,
-    onClose: () -> Unit, onStarted: () -> Unit,
-    playback: TubePlayback = remember(video.id) { TubePlayback() },
-    isShort: Boolean = video.isShortForm,
-    actions: @Composable RowScope.() -> Unit = {}
+internal fun syncTubeVideoSurface(
+    owner: Window?,
+    panel: JPanel,
+    canvas: AwtCanvas,
+    onWindowId: ((Long) -> Unit)? = null
 ) {
-    DialogWindow(onCloseRequest = onClose, title = video.title, alwaysOnTop = true,
-        state = rememberDialogState(width = 860.dp, height = 640.dp)) {
-        var dialogFull by remember { mutableStateOf(false) }
-        DisposableEffect(window) {
-            window.background = Color.BLACK
-            window.contentPane.background = Color.BLACK
-            onDispose {}
+    val task = Runnable {
+        applyDarkSwingHost(panel)
+        canvas.background = Color.BLACK
+        val w = panel.width.coerceAtLeast(0)
+        val h = panel.height.coerceAtLeast(0)
+        if (canvas.x != 0 || canvas.y != 0 || canvas.width != w || canvas.height != h) {
+            canvas.setBounds(0, 0, w, h)
         }
-        LaunchedEffect(dialogFull, window) {
-            if (dialogFull) {
-                val device = window.graphicsConfiguration.device
-                val previousWindow = device.fullScreenWindow
-                device.fullScreenWindow = window
-                try { awaitCancellation() }
-                finally { if (device.fullScreenWindow === window) device.fullScreenWindow = previousWindow }
+        panel.parent?.let { interopGroup ->
+            (interopGroup as? JComponent)?.revalidate() ?: interopGroup.invalidate()
+            interopGroup.validate()
+            interopGroup.repaint()
+            interopGroup.parent?.let { composeHost ->
+                (composeHost as? JComponent)?.revalidate() ?: composeHost.invalidate()
+                composeHost.validate()
+                for (sibling in composeHost.components) {
+                    sibling.repaint()
+                }
+                composeHost.repaint()
             }
         }
-        Surface(
-            Modifier.fillMaxSize(),
-            color = if (dialogFull) androidx.compose.ui.graphics.Color.Black else MaterialTheme.colorScheme.surface
-        ) {
-            TubePlaybackView(
-                video,
-                playback,
-                previous,
-                next,
-                autoNext,
-                onStarted,
-                window,
-                modifier = Modifier.fillMaxSize().padding(if (dialogFull) 0.dp else 12.dp),
-                onSeparate = onClose,
-                separateLabel = "Volver a la pestaña",
-                isFullScreen = dialogFull,
-                onFullScreen = { dialogFull = it },
-                isShort = isShort,
-                actions = actions
-            )
+        panel.revalidate()
+        panel.doLayout()
+        panel.repaint()
+        canvas.revalidate()
+        canvas.repaint()
+        if (canvas.isDisplayable) {
+            val id = runCatching { Native.getComponentID(canvas) }.getOrNull()
+            if (id != null && id != 0L) {
+                onWindowId?.invoke(id)
+                invalidateNativeVideoHwnd(id)
+            }
         }
+        owner?.repaint()
     }
+    if (EventQueue.isDispatchThread()) task.run() else EventQueue.invokeLater(task)
 }
 
 @Composable
@@ -185,11 +233,10 @@ internal fun TubePlaybackView(
     owner: Window,
     modifier: Modifier = Modifier,
     segments: List<SponsorSegment>? = null,
-    onSeparate: () -> Unit,
-    separateLabel: String = "Mini / Ventana aparte",
     isFullScreen: Boolean = false,
     onFullScreen: (Boolean) -> Unit = {},
     isShort: Boolean = video.isShortForm,
+    isLiveVideo: Boolean = video.isLiveStream,
     theaterMode: Boolean = false,
     onToggleTheater: (() -> Unit)? = null,
     onAutoNextChange: ((Boolean) -> Unit)? = null,
@@ -215,16 +262,26 @@ internal fun TubePlaybackView(
     var attachedWindowId by remember { mutableStateOf<Long?>(null) }
     var windowId by remember { mutableStateOf<Long?>(null) }
     val duration = playback.duration
+    val isLive = isTubeLivePlayback(video, explicitLive = isLiveVideo, streamLive = playback.isLive)
     var message by remember { mutableStateOf("Cargando video…") }
     var selector by remember { mutableStateOf<String?>(null) }
     var tooltip by remember { mutableStateOf("") }
     val showTooltip: (String) -> Unit = { tooltip = it }
     var subtitles by remember { mutableStateOf(emptyList<SubtitlePlaybackTrack>()) }
     var loadedSegments by remember(video.id) { mutableStateOf(emptyList<SponsorSegment>()) }
-    LaunchedEffect(video.id, segments == null) {
-        if (segments == null) loadedSegments = DesktopSponsorBlock.segments(video.id)
+    LaunchedEffect(video.id, isLiveVideo) {
+        if (video.isLiveStream || isLiveVideo) {
+            playback.isLive = true
+            playback.position = 0L
+            playback.duration = 0L
+        }
     }
-    val activeSegments by rememberUpdatedState(DesktopSponsorBlock.selectedSegments(segments ?: loadedSegments))
+    LaunchedEffect(video.id, segments == null, isLive) {
+        if (segments == null && !isLive) loadedSegments = DesktopSponsorBlock.segments(video.id)
+    }
+    val activeSegments by rememberUpdatedState(
+        if (isLive) emptyList() else DesktopSponsorBlock.selectedSegments(segments ?: loadedSegments)
+    )
 
     fun controlPlayer(action: MpvPlayer.() -> Unit) {
         val engine = player ?: return
@@ -232,7 +289,7 @@ internal fun TubePlaybackView(
     }
 
     fun seek(position: Long) {
-        if (!ready) return
+        if (!shouldSeekTubePlayback(ready = ready, isLive = isLive, durationMs = duration)) return
         val engine = player ?: return
         val target = position.coerceIn(0L, duration.coerceAtLeast(0L))
         scope.launch {
@@ -242,7 +299,7 @@ internal fun TubePlaybackView(
 
     fun togglePlay() {
         if (failed || ended) {
-            if (ended) playback.position = 0L
+            if (ended || isLive) playback.position = 0L
             playback.paused = false
             retry++
         } else if (ready) {
@@ -265,8 +322,8 @@ internal fun TubePlaybackView(
     val keyboardAction by rememberUpdatedState<(KeyEvent) -> Boolean>({ event ->
         when (event.keyCode) {
             KeyEvent.VK_SPACE -> { togglePlay(); true }
-            KeyEvent.VK_LEFT -> { seek(playback.position - 5_000); true }
-            KeyEvent.VK_RIGHT -> { seek(playback.position + 5_000); true }
+            KeyEvent.VK_LEFT -> if (!isLive) { seek(playback.position - 5_000); true } else false
+            KeyEvent.VK_RIGHT -> if (!isLive) { seek(playback.position + 5_000); true } else false
             KeyEvent.VK_UP -> if (isShort) { previous?.invoke(); true } else false
             KeyEvent.VK_DOWN -> if (isShort) { next?.invoke(); true } else false
             KeyEvent.VK_M -> { toggleMute(); true }
@@ -296,26 +353,60 @@ internal fun TubePlaybackView(
         playback.toggle = toggle
         onDispose { if (playback.toggle === toggle) playback.toggle = null }
     }
-    DisposableEffect(canvas) {
-        // Read the peer after AWT finishes the current attach or fullscreen transition.
-        var disposed = false
-        fun readPeer() {
-            EventQueue.invokeLater {
-                if (!disposed && canvas.isDisplayable) {
-                    val id = runCatching { Native.getComponentID(canvas) }.getOrNull()
-                    if (id != null && id != 0L) windowId = id
+    var surfaceDisposed by remember { mutableStateOf(false) }
+    var surfaceSyncQueued by remember { mutableStateOf(false) }
+    val requestVideoSurfaceSync = remember(owner, panel, canvas) {
+        {
+            if (!surfaceDisposed && !surfaceSyncQueued) {
+                surfaceSyncQueued = true
+                EventQueue.invokeLater {
+                    surfaceSyncQueued = false
+                    if (!surfaceDisposed) {
+                        syncTubeVideoSurface(owner, panel, canvas) { id ->
+                            if (windowId != id) windowId = id
+                        }
+                    }
                 }
             }
         }
-        val listener = HierarchyListener { event ->
-            if ((event.changeFlags and HierarchyEvent.DISPLAYABILITY_CHANGED.toLong()) != 0L) readPeer()
+    }
+
+    DisposableEffect(canvas, owner) {
+        surfaceDisposed = false
+        val hierarchyListener = HierarchyListener { event ->
+            val mask = (HierarchyEvent.DISPLAYABILITY_CHANGED or HierarchyEvent.SHOWING_CHANGED).toLong()
+            if ((event.changeFlags and mask) != 0L) {
+                requestVideoSurfaceSync()
+            }
         }
-        canvas.addHierarchyListener(listener)
-        readPeer()
+        val hierarchyBoundsListener = object : HierarchyBoundsAdapter() {
+            override fun ancestorMoved(e: HierarchyEvent?) = requestVideoSurfaceSync()
+            override fun ancestorResized(e: HierarchyEvent?) = requestVideoSurfaceSync()
+        }
+        val ownerComponentListener = object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent?) = requestVideoSurfaceSync()
+            override fun componentMoved(e: ComponentEvent?) = requestVideoSurfaceSync()
+            override fun componentShown(e: ComponentEvent?) = requestVideoSurfaceSync()
+        }
+        canvas.addHierarchyListener(hierarchyListener)
+        canvas.addHierarchyBoundsListener(hierarchyBoundsListener)
+        owner.addComponentListener(ownerComponentListener)
+        requestVideoSurfaceSync()
         onDispose {
-            disposed = true
-            canvas.removeHierarchyListener(listener)
+            surfaceDisposed = true
+            canvas.removeHierarchyListener(hierarchyListener)
+            canvas.removeHierarchyBoundsListener(hierarchyBoundsListener)
+            owner.removeComponentListener(ownerComponentListener)
         }
+    }
+    LaunchedEffect(isFullScreen, theaterMode) {
+        requestVideoSurfaceSync()
+        withFrameNanos { }
+        requestVideoSurfaceSync()
+        delay(50)
+        requestVideoSurfaceSync()
+        delay(120)
+        requestVideoSurfaceSync()
     }
     DisposableEffect(panel) {
         onDispose {
@@ -338,10 +429,15 @@ internal fun TubePlaybackView(
             val previousEngine = player
             if (previousEngine != null && attachedWindowId != targetWindowId) {
                 val wasReady = ready
-                val position = withContext(mpvDispatcher) {
-                    previousEngine.positionMs().takeIf { wasReady && it > 0 }
+                if (!playback.isLive && !video.isLiveStream && !isLiveVideo) {
+                    val position = withContext(mpvDispatcher) {
+                        previousEngine.positionMs().takeIf { wasReady && it > 0 }
+                    }
+                    if (position != null) playback.position = position
+                } else {
+                    playback.position = 0L
+                    playback.duration = 0L
                 }
-                if (position != null) playback.position = position
                 player = null
                 withContext(NonCancellable + mpvDispatcher) { previousEngine.close() }
                 if (ended) return@LaunchedEffect
@@ -371,6 +467,7 @@ internal fun TubePlaybackView(
                 }
             }
             withContext(mpvDispatcher) { engine.stop() }
+            val isLocalMedia = video.id.startsWith("local:") || video.isDownloaded
             val media = preparedMedia ?: withContext(Dispatchers.IO) {
                 val local = video.localPath?.takeUnless { video.downloadedAudioOnly == true }
                     ?.let(::File)?.takeIf { it.isFile }
@@ -378,13 +475,24 @@ internal fun TubePlaybackView(
                 val sources = if (local == null) YTMusicApi.getVideoSources(video.id, maxHeight) else null
                 val candidates = if (local != null) listOf(VideoPlaybackCandidate(local.absolutePath, 0))
                     else preferredVideoCandidates(sources?.candidates.orEmpty(), maxHeight)
-                PreparedTubeMedia(candidates, sources?.subtitles.orEmpty())
+                val detectedLive = local == null && (
+                    video.isLiveStream ||
+                        isLiveVideo ||
+                        sources?.isLive == true ||
+                        candidates.any { it.isLive || YTMusicApi.isLiveStreamUrl(it.url) }
+                )
+                PreparedTubeMedia(candidates, sources?.subtitles.orEmpty(), isLive = detectedLive)
             }.also { preparedMedia = it }
+            if (media.isLive || video.isLiveStream || isLiveVideo) {
+                playback.isLive = true
+                playback.position = 0L
+                playback.duration = 0L
+            }
             subtitles = media.subtitles
             val candidates = media.candidates
             if (candidates.isEmpty()) error("Este episodio o video no tiene una pista de video reproducible.")
             val volume = playback.volume
-            val speed = playback.speed
+            val speed = if (playback.isLive) 1f else playback.speed
             val muted = playback.mute
             withContext(mpvDispatcher) {
                 engine.setVolume(volume)
@@ -393,32 +501,87 @@ internal fun TubePlaybackView(
             }
             for ((index, candidate) in candidates.withIndex()) {
                 try {
-                    val startMs = playback.position
-                    val paused = playback.paused
-                    withContext(mpvDispatcher) {
-                        engine.load(candidate.url, candidate.audioUrl, startMs = startMs, paused = paused)
+                    val candidateLive = media.isLive || playback.isLive || video.isLiveStream ||
+                        isLiveVideo || candidate.isLive || (!isLocalMedia && YTMusicApi.isLiveStreamUrl(candidate.url))
+                    if (candidateLive) {
+                        playback.isLive = true
+                        playback.position = 0L
+                        playback.duration = 0L
                     }
-                    val loaded = withTimeoutOrNull(12_000) {
-                        while (isActive) {
-                            when (engine.pollPlayback().event) {
-                                MpvPlayer.Event.READY -> return@withTimeoutOrNull true
-                                MpvPlayer.Event.FINISHED -> return@withTimeoutOrNull false
-                                null -> delay(MPV_POLL_INTERVAL_MS)
-                            }
+                    var currentCandidate = candidate
+                    var liveReconnects = 0
+                    var healthyLivePolls = 0
+
+                    suspend fun loadCurrentCandidate(): Boolean {
+                        val liveNow = candidateLive || playback.isLive
+                        val startMs = if (liveNow) 0L else playback.position
+                        val paused = playback.paused
+                        withContext(mpvDispatcher) {
+                            if (liveNow) engine.setSpeed(1f)
+                            engine.load(
+                                currentCandidate.url,
+                                currentCandidate.audioUrl,
+                                startMs = startMs,
+                                paused = paused,
+                                live = liveNow
+                            )
                         }
-                        false
+                        return withTimeoutOrNull(if (liveNow) 18_000L else 12_000L) {
+                            while (isActive) {
+                                when (engine.pollPlayback().event) {
+                                    MpvPlayer.Event.READY -> return@withTimeoutOrNull true
+                                    MpvPlayer.Event.FINISHED -> return@withTimeoutOrNull false
+                                    null -> delay(MPV_POLL_INTERVAL_MS)
+                                }
+                            }
+                            false
+                        } == true
                     }
-                    check(loaded == true) { "La pista de video no pudo iniciarse." }
-                    playback.appliedHeight = candidate.height.coerceAtLeast(0)
+
+                    check(loadCurrentCandidate()) { "La pista de video no pudo iniciarse." }
+                    playback.appliedHeight = currentCandidate.height.coerceAtLeast(0)
                     var measuredHeight = false
                     while (isActive) {
+                        val streamIsLive = candidateLive || playback.isLive
                         val poll = engine.pollPlayback(
                             ready = true,
-                            segments = activeSegments,
-                            sponsorBlockEnabled = DesktopSponsorBlock.enabled,
+                            segments = if (streamIsLive) emptyList() else activeSegments,
+                            sponsorBlockEnabled = !streamIsLive && DesktopSponsorBlock.enabled,
                             measureHeight = !measuredHeight
                         )
                         if (poll.event == MpvPlayer.Event.FINISHED) {
+                            if (streamIsLive) {
+                                if (liveReconnects < MAX_LIVE_RECONNECT_ATTEMPTS) {
+                                    liveReconnects++
+                                    healthyLivePolls = 0
+                                    playback.buffering = true
+                                    playback.position = 0L
+                                    playback.duration = 0L
+                                    message = "Reconectando transmisión en vivo…"
+                                    delay(liveReconnects * 1_200L)
+                                    if (liveReconnects >= 2 && !isLocalMedia) {
+                                        val refreshed = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                val maxHeight = quality.takeIf { it != 0 } ?: 1080
+                                                val freshSources = YTMusicApi.getVideoSources(video.id, maxHeight)
+                                                preferredVideoCandidates(freshSources?.candidates.orEmpty(), maxHeight)
+                                                    .firstOrNull()
+                                            }
+                                        }.getOrNull()
+                                        if (refreshed != null) currentCandidate = refreshed
+                                    }
+                                    if (runCatching { loadCurrentCandidate() }.getOrDefault(false)) {
+                                        measuredHeight = false
+                                        message = ""
+                                        continue
+                                    }
+                                }
+                                preparedMedia = null
+                                playback.buffering = false
+                                playback.phase = TubeLoadPhase.ENDED
+                                message = "Transmisión en vivo interrumpida. Pulsá Reproducir para reconectar."
+                                return@LaunchedEffect
+                            }
                             playback.phase = TubeLoadPhase.ENDED
                             message = "Reproducción finalizada"
                             if (currentAutoNext) currentNext?.invoke()
@@ -429,14 +592,33 @@ internal fun TubePlaybackView(
                             playback.appliedHeight = it
                             measuredHeight = true
                         }
+                        val runtimeLive = streamIsLive || (!isLocalMedia && (
+                            status.isLive ||
+                                status.partiallySeekable ||
+                                (!status.seekable && status.durationMs <= 0L)
+                            ))
+                        if (runtimeLive && !playback.isLive) {
+                            playback.isLive = true
+                        }
                         playback.buffering = status.buffering && !status.paused
-                        if (!status.paused && !status.buffering) playback.hasStarted = true
+                        if (!status.paused && !status.buffering) {
+                            playback.hasStarted = true
+                            if (runtimeLive) {
+                                healthyLivePolls++
+                                if (healthyLivePolls >= 10) liveReconnects = 0
+                            }
+                        }
                         playback.phase = TubeLoadPhase.READY
                         message = ""
-                        val time = status.positionMs
-                        playback.position = time
-                        playback.duration = status.durationMs
-                        if (!status.paused && !status.buffering && time > 0 && !playback.recorded) {
+                        if (runtimeLive) {
+                            playback.position = 0L
+                            playback.duration = 0L
+                        } else {
+                            val time = status.positionMs
+                            playback.position = time
+                            playback.duration = status.durationMs
+                        }
+                        if (!status.paused && !status.buffering && (runtimeLive || status.positionMs > 0) && !playback.recorded) {
                             playback.recorded = true
                             currentStart()
                         }
@@ -463,12 +645,36 @@ internal fun TubePlaybackView(
         }
     }
 
+    val swingDensity = LocalDesktopWindowDensity.current ?: LocalDensity.current
+    var lastStageRootBounds by remember { mutableStateOf<IntRect?>(null) }
+    val trackStageBoundsModifier = Modifier.onGloballyPositioned { coords ->
+        if (!coords.isAttached) return@onGloballyPositioned
+        val rect = coords.boundsInRoot()
+        val intRect = IntRect(
+            left = rect.left.roundToInt(),
+            top = rect.top.roundToInt(),
+            right = rect.right.roundToInt(),
+            bottom = rect.bottom.roundToInt()
+        )
+        if (lastStageRootBounds != intRect) {
+            lastStageRootBounds = intRect
+            requestVideoSurfaceSync()
+        }
+    }
+
     TubeVideoLayout(modifier, isFullScreen, stageHeight.takeUnless { isShort }, stage = { stageContainerModifier ->
         if (isShort) {
             val hasNav = previous != null || next != null
             BoxWithConstraints(
                 stageContainerModifier
-                    .clip(RoundedCornerShape(if (isFullScreen) 0.dp else 14.dp))
+                    .then(
+                        if (isFullScreen) Modifier
+                        else Modifier.border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            RoundedCornerShape(14.dp)
+                        )
+                    )
                     .background(androidx.compose.ui.graphics.Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -480,18 +686,22 @@ internal fun TubePlaybackView(
                 ) {
                     if (bounds.showSideNav) Spacer(Modifier.width(64.dp))
                     Box(
-                        Modifier.size(bounds.stageWidth, bounds.stageHeight)
-                            .background(androidx.compose.ui.graphics.Color.Black)
+                        Modifier
+                            .size(bounds.stageWidth, bounds.stageHeight)
+                            .then(trackStageBoundsModifier)
                     ) {
-                        SwingPanel(
-                            factory = { panel },
-                            modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black),
-                            background = androidx.compose.ui.graphics.Color.Black,
-                            update = { host ->
-                                applyDarkSwingHost(host)
-                                canvas.background = Color.BLACK
-                            }
-                        )
+                        CompositionLocalProvider(LocalDensity provides swingDensity) {
+                            SwingPanel(
+                                factory = { panel },
+                                modifier = Modifier.fillMaxSize(),
+                                background = androidx.compose.ui.graphics.Color.Black,
+                                update = { host ->
+                                    applyDarkSwingHost(host)
+                                    canvas.background = Color.BLACK
+                                    requestVideoSurfaceSync()
+                                }
+                            )
+                        }
                     }
                     if (bounds.showSideNav) {
                         Spacer(Modifier.width(16.dp))
@@ -519,11 +729,9 @@ internal fun TubePlaybackView(
                 }
             }
         } else {
-            val stageShape = RoundedCornerShape(if (isFullScreen) 0.dp else 14.dp)
+            val stageShape = RoundedCornerShape(14.dp)
             Box(
                 stageContainerModifier
-                    .clip(stageShape)
-                    .background(androidx.compose.ui.graphics.Color.Black)
                     .then(
                         if (isFullScreen) Modifier
                         else Modifier.border(
@@ -532,16 +740,20 @@ internal fun TubePlaybackView(
                             stageShape
                         )
                     )
+                    .then(trackStageBoundsModifier)
             ) {
-                SwingPanel(
-                    factory = { panel },
-                    modifier = Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black),
-                    background = androidx.compose.ui.graphics.Color.Black,
-                    update = { host ->
-                        applyDarkSwingHost(host)
-                        canvas.background = Color.BLACK
-                    }
-                )
+                CompositionLocalProvider(LocalDensity provides swingDensity) {
+                    SwingPanel(
+                        factory = { panel },
+                        modifier = Modifier.fillMaxSize(),
+                        background = androidx.compose.ui.graphics.Color.Black,
+                        update = { host ->
+                            applyDarkSwingHost(host)
+                            canvas.background = Color.BLACK
+                            requestVideoSurfaceSync()
+                        }
+                    )
+                }
             }
         }
     }) {
@@ -551,40 +763,44 @@ internal fun TubePlaybackView(
         ) {
             if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodyMedium)
             val markerColor = if (DesktopSponsorBlock.enabled) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
-            val canSeek = ready && duration > 0
+            val showLiveIndicator = isLive ||
+                (ready && duration <= 0L && !video.isDownloaded && !video.id.startsWith("local:"))
+            val canSeek = shouldSeekTubePlayback(ready = ready, isLive = showLiveIndicator, durationMs = duration)
             var scrubbing by remember(video.id) { mutableStateOf<Float?>(null) }
-            val progress = if (canSeek) scrubbing ?: (playback.position.toFloat() / duration).coerceIn(0f, 1f) else 0f
-            val displayedPositionMs = if (canSeek) scrubbing?.let { (it * duration).toLong() } ?: playback.position else playback.position
-            SlimSlider(
-                value = progress,
-                onValueChange = { scrubbing = it },
-                onValueChangeFinished = {
-                    if (canSeek) scrubbing?.let { seek((it * duration).toLong()) }
-                    scrubbing = null
-                },
-                enabled = canSeek,
-                trackHeight = 4.dp,
-                thumbRadius = 6.dp,
-                inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f),
-                showThumbAlways = false,
-                trackOverlay = { startX, endX, centerY, trackStroke ->
-                    val usable = (endX - startX).coerceAtLeast(0f)
-                    if (duration > 0 && usable > 0f && activeSegments.isNotEmpty()) {
-                        activeSegments.forEach { segment ->
-                            val s = startX + (segment.startMs.toFloat() / duration).coerceIn(0f, 1f) * usable
-                            val e = startX + (segment.endMs.toFloat() / duration).coerceIn(0f, 1f) * usable
-                            if (e > s) {
-                                drawRect(
-                                    color = markerColor,
-                                    topLeft = Offset(s, centerY - trackStroke / 2f),
-                                    size = Size((e - s).coerceAtLeast(1.dp.toPx()), trackStroke)
-                                )
+            val progress = tubeDisplayedProgress(canSeek, scrubbing, playback.position, duration)
+            val displayedPositionMs = if (canSeek) scrubbing?.let { (it * duration).toLong() } ?: playback.position else 0L
+            if (!showLiveIndicator) {
+                SlimSlider(
+                    value = progress,
+                    onValueChange = { scrubbing = it },
+                    onValueChangeFinished = {
+                        if (canSeek) scrubbing?.let { seek((it * duration).toLong()) }
+                        scrubbing = null
+                    },
+                    enabled = canSeek,
+                    trackHeight = 4.dp,
+                    thumbRadius = 6.dp,
+                    inactiveColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f),
+                    showThumbAlways = false,
+                    trackOverlay = { startX, endX, centerY, trackStroke ->
+                        val usable = (endX - startX).coerceAtLeast(0f)
+                        if (duration > 0 && usable > 0f && activeSegments.isNotEmpty()) {
+                            activeSegments.forEach { segment ->
+                                val s = startX + (segment.startMs.toFloat() / duration).coerceIn(0f, 1f) * usable
+                                val e = startX + (segment.endMs.toFloat() / duration).coerceIn(0f, 1f) * usable
+                                if (e > s) {
+                                    drawRect(
+                                        color = markerColor,
+                                        topLeft = Offset(s, centerY - trackStroke / 2f),
+                                        size = Size((e - s).coerceAtLeast(1.dp.toPx()), trackStroke)
+                                    )
+                                }
                             }
                         }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Posición de reproducción" }
-            )
+                    },
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Posición de reproducción" }
+                )
+            }
             val leftControls: @Composable () -> Unit = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (previous != null) TubeIcon(Icons.Filled.SkipPrevious, "Anterior", showTooltip, onClick = previous)
@@ -613,7 +829,11 @@ internal fun TubePlaybackView(
                         modifier = Modifier.width(88.dp).semantics { contentDescription = "Volumen" }
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("${tubeTime(displayedPositionMs)} / ${tubeTime(duration)}", style = MaterialTheme.typography.labelMedium)
+                    if (showLiveIndicator) {
+                        TubeLiveBadge(active = ready && !playback.paused && !failed && !ended)
+                    } else {
+                        Text("${tubeTime(displayedPositionMs)} / ${tubeTime(duration)}", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
             val rightControls: @Composable () -> Unit = {
@@ -627,10 +847,12 @@ internal fun TubePlaybackView(
                             Text(applied ?: requested)
                         }
                     }
-                    TubeIcon(
-                        Icons.Filled.Speed, "Velocidad · ${playback.speed}×", showTooltip,
-                        onClick = { selector = if (selector == "speed") null else "speed" }
-                    )
+                    if (!showLiveIndicator) {
+                        TubeIcon(
+                            Icons.Filled.Speed, "Velocidad · ${playback.speed}×", showTooltip,
+                            onClick = { selector = if (selector == "speed") null else "speed" }
+                        )
+                    }
                     if (subtitles.isNotEmpty()) TubeIcon(
                         Icons.Filled.ClosedCaption, "Subtítulos", showTooltip, ready,
                         onClick = { selector = if (selector == "subtitles") null else "subtitles" }
@@ -644,7 +866,7 @@ internal fun TubePlaybackView(
                             onClick = { onAutoNextChange(!autoNext) }
                         )
                     }
-                    if (!video.id.startsWith("local:")) {
+                    if (!video.id.startsWith("local:") && !showLiveIndicator) {
                         TubeIcon(
                             Icons.Filled.Shield,
                             if (DesktopSponsorBlock.enabled) "Desactivar SponsorBlock" else "Activar SponsorBlock",
@@ -671,7 +893,6 @@ internal fun TubePlaybackView(
                         if (isFullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                         if (isFullScreen) "Salir de pantalla completa (F)" else "Pantalla completa (F)", showTooltip, onClick = ::toggleFull
                     )
-                    if (!isFullScreen) TubeIcon(Icons.Filled.PictureInPictureAlt, separateLabel, showTooltip, onClick = onSeparate)
                 }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -805,6 +1026,38 @@ private fun TubeIcon(
 private fun <T> TubeChoices(options: List<T>, selected: T, label: (T) -> String, select: (T) -> Unit) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { value -> FilterChip(value == selected, { select(value) }, label = { Text(label(value)) }) }
+    }
+}
+
+@Composable
+internal fun TubeLiveBadge(active: Boolean, modifier: Modifier = Modifier) {
+    val liveRed = androidx.compose.ui.graphics.Color(0xFFFF4E45)
+    val dotColor = if (active) liveRed else MaterialTheme.colorScheme.onSurfaceVariant
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                if (active) liveRed.copy(alpha = 0.16f)
+                else MaterialTheme.colorScheme.surfaceContainerHigh
+            )
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+            .semantics { contentDescription = "EN VIVO" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = "EN VIVO",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (active) androidx.compose.ui.graphics.Color(0xFFFF6B63)
+                else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
