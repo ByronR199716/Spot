@@ -4374,7 +4374,7 @@ object YTMusicApi {
 
         val title = extractSectionHeaderTitle(basicHeader)
             ?: carousel.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-            ?: "Para vos"
+            ?: "Para ti"
 
         val contents = carousel.optJSONArray("contents") ?: return null
         if (contents.length() == 0) return null
@@ -4434,7 +4434,7 @@ object YTMusicApi {
             ?.optJSONObject("musicCardShelfHeaderBasicRenderer")
             ?.optJSONObject("title")
             ?.optJSONArray("runs")?.optJSONObject(0)?.optString("text")
-            ?: "Destacado para vos"
+            ?: "Destacado para ti"
 
         val items = mutableListOf<HomeItem>()
 
@@ -4696,7 +4696,7 @@ object YTMusicApi {
                         type = HomeItemType.PLAYLIST,
                         id = mixPlaylistId,
                         title = title,
-                        subtitle = subtitle.ifBlank { "Mix para vos" },
+                        subtitle = subtitle.ifBlank { "Mix para ti" },
                         thumbnail = thumbnail,
                         isWideThumbnail = wide
                     )

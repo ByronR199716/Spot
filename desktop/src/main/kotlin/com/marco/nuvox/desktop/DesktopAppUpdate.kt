@@ -194,7 +194,7 @@ private suspend fun downloadMsi(url: String, onProgress: (Float) -> Unit): File 
                             if (step != lastStep) {
                                 lastStep = step
                                 val fraction = done.toFloat() / total
-                                withContext(Dispatchers.Main) { onProgress(fraction) }
+                                onProgress(fraction)
                             }
                         }
                     }

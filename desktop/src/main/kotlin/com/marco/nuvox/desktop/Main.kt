@@ -5436,7 +5436,7 @@ private fun DesktopTopBar(
     val tabs: @Composable (Modifier) -> Unit = { modifier ->
         Row(modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             if (DesktopLayoutPreferences.showBrand) {
-                Text("SpotMusic", Modifier.padding(end = 14.dp), color = Green, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+                Text("SpotMusic", Modifier.padding(end = 14.dp), color = Green, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
             }
             destinations.forEach { (id, label) ->
                 val active = id == selected
@@ -5872,7 +5872,7 @@ private fun HomeScreen(
                         featured != null -> MadeForYou(featured, player, { openCard(it, player, open) },
                             { open(Route.Section(featured.title, featured.cards)) }, { surprise(sections, player, open) })
                         feed == null -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Hecho para vos", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            Text("Hecho para ti", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                         }
                         else -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -6796,7 +6796,7 @@ private fun MadeForYou(
     }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Hecho para vos", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+            Text("Hecho para ti", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
             TextButton(onClick = onShowAll) { Text("Mostrar todo", color = Muted) }
             IconButton(onClick = { move(-800f) }) {
                 DesktopIcon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
