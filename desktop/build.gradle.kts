@@ -93,7 +93,7 @@ tasks.matching { it.name == "packageMsi" }.configureEach {
         // La traducción de letras (Apertium) es opcional; el reproductor (libmpv) no.
         check(resources.file("libmpv-2.dll").asFile.isFile &&
                 resources.file("native-sources.txt").asFile.isFile
-        ) { "Prepara los recursos x64 con desktop\prepare-windows-runtime.ps1 antes de generar el MSI." }
+        ) { "Prepara los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
     }
 }
 
