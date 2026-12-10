@@ -1,9 +1,9 @@
 // Módulo :desktop — SpotMusic para PC (Compose Desktop + libmpv).
 // Probar:        .\gradlew.bat :desktop:run
 // Generar .exe:  .\gradlew.bat :desktop:createDistributable
-//   -> desktop\build\compose\binaries\main\app\Nuvox\Nuvox.exe (incluye su propio Java)
+//   -> desktop\build\compose\binaries\main\app\SpotMusic\SpotMusic.exe (incluye su propio Java)
 // Generar .msi:  .\gradlew.bat :desktop:packageMsi   (requiere WiX Toolset 3.x)
-//   -> desktop\build\compose\binaries\main\msi\Nuvox-1.4.5.msi
+//   -> desktop\build\compose\binaries\main\msi\SpotMusic-1.0.N.msi
 // Preparar los recursos nativos con desktop\prepare-windows-runtime.ps1 antes de empaquetar.
 
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
@@ -17,6 +17,7 @@ plugins {
 val windowsResources = layout.buildDirectory.dir("nuvox-native-resources")
 // SpotMusic: el workflow pasa -PspotDesktopVersion=1.0.N (pc-build-N).
 val desktopPackageVersion = providers.gradleProperty("spotDesktopVersion").orNull ?: "1.0.0"
+version = desktopPackageVersion
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -54,6 +55,7 @@ compose.desktop {
         providers.gradleProperty("desktopJavaHome").orNull?.let { javaHome = it }
         jvmArgs += listOfNotNull(System.getProperty("nuvox.mpv.userAgent")?.let { "-Dnuvox.mpv.userAgent=$it" })
         jvmArgs += "-Dnuvox.desktop.version=$desktopPackageVersion"
+        jvmArgs += "-Dfile.encoding=UTF-8"
         mainClass = "com.marco.nuvox.desktop.MainKt"
 
         nativeDistributions {
@@ -85,15 +87,17 @@ compose.desktop {
 }
 
 tasks.matching { it.name == "packageMsi" }.configureEach {
+    notCompatibleWithConfigurationCache("jpackage no es compatible con configuration cache")
     doFirst {
         val resources = windowsResources.get().dir("windows-x64")
         // La traducción de letras (Apertium) es opcional; el reproductor (libmpv) no.
         check(resources.file("libmpv-2.dll").asFile.isFile &&
                 resources.file("native-sources.txt").asFile.isFile
-        ) { "Prepara los recursos x64 con desktop\\prepare-windows-runtime.ps1 antes de generar el MSI." }
+        ) { "Prepara los recursos x64 con desktop\prepare-windows-runtime.ps1 antes de generar el MSI." }
     }
 }
 
 tasks.withType<Test>().configureEach {
     System.getProperty("nuvox.test.clip")?.let { systemProperty("nuvox.test.clip", it) }
+    System.getProperty("nuvox.test.bundledApertium")?.let { systemProperty("nuvox.test.bundledApertium", it) }
 }

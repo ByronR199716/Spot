@@ -8,9 +8,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -50,8 +50,12 @@ internal fun TubeSettingsScreen(
     onDownloadsClick: () -> Unit,
     onClearHistory: () -> Unit,
     accountState: TubeAccountUiState = TubeAccountUiState(),
+    accounts: List<SavedTubeAccount> = accountState.accounts,
+    activeAccountId: String? = accountState.activeAccountId,
     onLoginClick: () -> Unit = {},
+    onSwitchAccount: (String) -> Unit = {},
     onSyncAccount: () -> Unit = {},
+    onRemoveAccount: (String) -> Unit = {},
     onLogout: () -> Unit = {},
     onClose: () -> Unit
 ) {
@@ -63,7 +67,6 @@ internal fun TubeSettingsScreen(
     var sponsorBlockEnabled by remember { mutableStateOf(settings.sponsorBlockEnabled) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var showDefaultLinks by remember { mutableStateOf(false) }
-    var confirmLogout by remember { mutableStateOf(false) }
 
     var selector by remember { mutableStateOf<String?>(null) }
     val dismiss = { selector = null }
@@ -77,24 +80,18 @@ internal fun TubeSettingsScreen(
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Section("Cuenta")
-                if (!accountState.isLoggedIn) {
-                    TubeRow(
-                        "Iniciar sesión en YouTube",
-                        Icons.Rounded.AccountCircle,
-                        "Sincronizar suscripciones, Me gusta e historial",
-                        action = onLoginClick
-                    )
-                } else {
-                    val accountTitle = accountState.profile?.name?.ifBlank { "Cuenta de YouTube" } ?: "Cuenta de YouTube"
-                    val accountSubtitle = when {
-                        accountState.isSyncing -> "Sincronizando..."
-                        !accountState.lastSyncSummary.isNullOrBlank() -> accountState.lastSyncSummary
-                        !accountState.profile?.handle.isNullOrBlank() -> accountState.profile?.handle.orEmpty()
-                        else -> "Sesión activa · Toca para sincronizar"
-                    }
-                    TubeRow(accountTitle, Icons.Rounded.AccountCircle, accountSubtitle, action = onSyncAccount)
-                    TubeRow("Cerrar sesión", Icons.Rounded.Refresh, "Desconectar cuenta de YouTube") { confirmLogout = true }
-                }
+                TubeAccountCard(
+                    state = accountState,
+                    accounts = accounts,
+                    activeAccountId = activeAccountId,
+                    onLogin = onLoginClick,
+                    onAddAccount = onLoginClick,
+                    onSwitchAccount = onSwitchAccount,
+                    onSync = onSyncAccount,
+                    onRemoveAccount = onRemoveAccount,
+                    onLogout = onLogout,
+                    scrollableList = false
+                )
                 Section("General")
                 TubeRow("Enlaces compatibles", Icons.Rounded.Link, "Abrir enlaces de YouTube en SpotTube") { showDefaultLinks = true }
                 TubeRow("Permisos y almacenamiento", Icons.Rounded.Security, "Ajustes de Android") {
@@ -156,9 +153,6 @@ internal fun TubeSettingsScreen(
     }
     if (showDefaultLinks) {
         TubeDefaultLinksScreen(onClose = { showDefaultLinks = false })
-    }
-    if (confirmLogout) {
-        ConfirmTubeLogoutDialog(onConfirm = { confirmLogout = false; onLogout() }, onDismiss = { confirmLogout = false })
     }
 }
 

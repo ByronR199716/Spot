@@ -2,7 +2,6 @@ package com.marco.nuvox.desktop
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
@@ -39,19 +38,32 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.window.DialogWindow
+import androidx.compose.ui.window.rememberDialogState
 import com.marco.nuvox.NuvoxProjectLinks
+import com.marco.nuvox.data.UpdatePlatform
+import com.marco.nuvox.ui.CheckForUpdates
 import com.marco.nuvox.data.LibraryBackup
 import com.marco.nuvox.data.LibraryImportResult
 import com.marco.nuvox.player.AudioQuality
+import com.marco.nuvox.player.lyricsLanguageName
 import kotlinx.coroutines.*
 import java.awt.FileDialog
+import java.awt.Desktop
 import java.awt.Frame
 import java.io.File
 import java.io.IOException
@@ -59,6 +71,23 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import javax.swing.JFileChooser
+import java.text.Normalizer
+import kotlin.math.roundToInt
+
+private enum class SettingsCategory(val label: String, val keywords: String) {
+    ACCOUNT("Cuenta", "YouTube cookies.txt perfil sesión sincronizar cerrar sesión versión actualización repositorio"),
+    APPEARANCE("Apariencia", "tema oscuro claro sistema color tamaño escala app size barra superior navegación panel lateral logo icono inicio animaciones modo ligero biblioteca guardados"),
+    PLAYBACK("Reproducción", "mpv motor ecualizador bandas presets preamp normalizar volumen restaurar pestaña sponsorblock hardware video"),
+    LIBRARY("Biblioteca", "carpeta playlist caché borrar tamaño límite descargas streaming calidad resolución audio letras traducción tamaño fuente fondo visual compensación datos backup"),
+    WINDOW("Ventana", "minimizar bandeja tray mini reproductor controles hover posición reset skins clásico cassette vinilo y2k recordar tamaño borde barra compacta extra"),
+    MAINTENANCE("Mantenimiento", "sistema windows inicio iniciar carpeta registro diagnóstico logs datos borrar restablecer fábrica reset"),
+    SHORTCUTS("Atajos", "shortcuts teclado buscar espacio atrás adelante ctrl navegación pestañas pausa pista siguiente anterior volumen silenciar mini panel zoom reasignar limpiar restaurar")
+}
+
+private fun normalizeSettingsQuery(value: String): String =
+    Normalizer.normalize(value.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "")
+
+private val settingsStopWords = setOf("a", "al", "de", "del", "el", "en", "la", "las", "los", "y")
 
 internal fun readDesktopPalette(file: File): DesktopPalette {
     val id = runCatching { file.readText().trim() }.getOrNull()
@@ -85,6 +114,8 @@ internal fun DesktopSettings(
     dir: File,
     presets: List<String>,
     preset: String?,
+    equalizerBands: List<Float>,
+    onBandChange: (Int, Float) -> Unit,
     selectedPalette: DesktopPalette,
     paletteError: Boolean,
     onPalette: (DesktopPalette) -> Unit,
@@ -92,7 +123,13 @@ internal fun DesktopSettings(
     logoError: Boolean,
     onLogo: (DesktopLogo) -> Unit,
     onPreset: (String?) -> Unit,
-    onImportSpotify: () -> Unit
+    onImportSpotify: () -> Unit,
+    downloadPaths: List<String>,
+    canDeleteDownloads: Boolean,
+    onDeleteDownloads: () -> Unit,
+    factoryResetReady: Boolean,
+    onFactoryReset: (includeDownloads: Boolean) -> String?,
+    accountContent: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
@@ -100,6 +137,37 @@ internal fun DesktopSettings(
     var message by remember { mutableStateOf("") }
     var playbackError by remember { mutableStateOf("") }
     var overwrite by remember { mutableStateOf<File?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var confirmFactoryReset by remember { mutableStateOf(false) }
+    var category by remember { mutableStateOf(SettingsCategory.ACCOUNT) }
+    var search by remember { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    val terms = remember(search) {
+        normalizeSettingsQuery(search.trim()).split(Regex("\\s+")).filter { it.isNotBlank() && it !in settingsStopWords }
+    }
+    val matches = remember(terms, category) {
+        if (terms.isEmpty()) listOf(category) else SettingsCategory.entries.filter { candidate ->
+            val index = normalizeSettingsQuery(candidate.label + " " + candidate.keywords)
+            terms.all { it in index }
+        }
+    }
+    fun libraryGroup(keywords: String): Boolean =
+        SettingsCategory.LIBRARY in matches && (terms.isEmpty() || "biblioteca" in terms ||
+            terms.any { it in normalizeSettingsQuery(keywords) })
+    LaunchedEffect(category, search) { scroll.scrollTo(0) }
+    val downloadBytes by produceState(0L, downloadPaths) {
+        value = withContext(Dispatchers.IO) { downloadPaths.distinct().sumOf { File(it).length() } }
+    }
+    var imageBytes by remember { mutableLongStateOf(desktopImageCacheBytes()) }
+    LaunchedEffect(matches, DesktopLayoutPreferences.imageCacheMiB) {
+        if (SettingsCategory.LIBRARY in matches) {
+            while (true) {
+                imageBytes = desktopImageCacheBytes()
+                delay(1500)
+            }
+        }
+    }
     fun transfer(file: File, export: Boolean) {
         busy = true
         val audioDownloads = DesktopPreferences.audioDownloads
@@ -155,248 +223,484 @@ internal fun DesktopSettings(
             message = "No se pudo acceder a la carpeta de descargas."
         }
     }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
         Column(
-            Modifier.widthIn(max = 880.dp).fillMaxWidth().padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            Modifier.width(146.dp).fillMaxHeight().clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow).verticalScroll(rememberScrollState())
+                .padding(6.dp).selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SettingsCategory.entries.forEach { entry ->
+                val selected = search.isBlank() && category == entry
+                Text(
+                    entry.label,
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .selectable(selected, role = Role.Tab) { category = entry; search = "" }
+                        .padding(horizontal = 10.dp, vertical = 11.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+        Column(
+            Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Ajustes", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
-            SettingsSection("Apariencia") {
-                SettingsRow(Icons.Filled.Palette, "Tema", "Elige el estilo y la disposición de SpotMusic.")
-                BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-                    if (maxWidth >= 490.dp) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            desktopPalettes.forEach { palette ->
-                                PaletteOption(palette, palette == selectedPalette, Modifier.weight(1f)) { onPalette(palette) }
+            OutlinedTextField(search, { search = it }, Modifier.widthIn(max = 540.dp).fillMaxWidth(), singleLine = true,
+                label = { Text("Buscar en ajustes") }, leadingIcon = { Icon(Icons.Filled.Search, null) },
+                shape = RoundedCornerShape(28.dp))
+            if (DesktopLayoutPreferences.error) Text("No se pudo guardar el ajuste.", color = MaterialTheme.colorScheme.error)
+            Column(
+                Modifier.widthIn(max = 880.dp).fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                if (matches.isEmpty()) Text("No se encontraron ajustes para «${search.trim()}».")
+                if (SettingsCategory.ACCOUNT in matches) SettingsSection("Mi acceso") { DesktopAccessStatus() }
+                if (SettingsCategory.ACCOUNT in matches) SettingsSection("Cuenta de YouTube") { accountContent() }
+
+                if (SettingsCategory.APPEARANCE in matches) SettingsSection("Apariencia") {
+                    SettingsRow(Icons.Filled.Palette, "Tema", "El tema del sistema sigue la configuración de la computadora.")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DesktopColorMode.entries.forEach { mode ->
+                            val swatch = if (mode == DesktopColorMode.LIGHT) Color(0xFFF1F5F1) else Color(0xFF18211C)
+                            FilterChip(mode == DesktopLayoutPreferences.colorMode, { DesktopLayoutPreferences.colorMode = mode },
+                                label = { Text(mode.label) },
+                                leadingIcon = { Box(Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)).background(swatch)
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(4.dp))) })
+                        }
+                    }
+                    SettingsRow(Icons.Filled.Palette, "Paleta de SpotMusic", "Elige el acento y las formas.")
+                    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+                        if (maxWidth >= 490.dp) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                desktopPalettes.forEach { palette ->
+                                    PaletteOption(palette, palette == selectedPalette, Modifier.weight(1f)) { onPalette(palette) }
+                                }
                             }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                desktopPalettes.forEach { palette ->
+                                    PaletteOption(palette, palette == selectedPalette, Modifier.fillMaxWidth()) { onPalette(palette) }
+                                }
+                            }
+                        }
+                    }
+                    if (paletteError) {
+                        Text("No se pudo guardar el estilo en esta PC.", color = MaterialTheme.colorScheme.error)
+                    }
+                    // Selector de ícono oculto: SpotMusic tiene un solo ícono.
+                    if (DesktopLogo.entries.size > 1) {
+                    SettingsDivider()
+                    SettingsRow(Icons.Filled.Wallpaper, "Ícono de la ventana")
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DesktopLogo.entries.forEach { logo ->
+                            val selected = logo == selectedLogo
+                            val shape = RoundedCornerShape(12.dp)
+                            val colors = MaterialTheme.colorScheme
+                            Column(
+                                Modifier.clip(shape).background(colors.surfaceContainerLow)
+                                    .border(1.dp, if (selected) colors.primary else colors.outlineVariant.copy(alpha = 0.55f), shape)
+                                    .selectable(selected = selected, role = Role.RadioButton) { onLogo(logo) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Image(BitmapPainter(useResource(logo.resource, ::loadImageBitmap)), null, Modifier.size(44.dp))
+                                Text(logo.label, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    if (logoError) Text("No se pudo guardar el ícono en esta PC.", color = MaterialTheme.colorScheme.error)
+                    }
+                    SettingsDivider()
+                    SettingsSlider("Escala de interfaz", "Atajos Ctrl+Más, Ctrl+Menos y Ctrl+0.",
+                        DesktopLayoutPreferences.uiScale, 75..150, 5, "%") { DesktopLayoutPreferences.uiScale = it }
+                    TextButton({ DesktopLayoutPreferences.uiScale = 100 }) { Text("Restablecer escala al 100%") }
+                    SettingsChoice(Icons.Filled.LibraryMusic, "Panel lateral", "Se aplica a Música y Tube.",
+                        DesktopLayoutPreferences.sidebarMode, DesktopSidebarMode.entries, { it.label }) { DesktopLayoutPreferences.sidebarMode = it }
+                    SettingsToggle("Mostrar marca SpotMusic", "Identidad en la barra superior.", DesktopLayoutPreferences.showBrand) { DesktopLayoutPreferences.showBrand = it }
+                    SettingsToggle("Mostrar accesos rápidos", "Biblioteca y Descargas quedan en un menú al ocultar los iconos.",
+                        DesktopLayoutPreferences.showQuickActions) { DesktopLayoutPreferences.showQuickActions = it }
+                    SettingsToggle("Accesos de Inicio", "Muestra Biblioteca, Explorar, Historial y Descargas.",
+                        DesktopLayoutPreferences.showHomeShortcuts) { DesktopLayoutPreferences.showHomeShortcuts = it }
+                    SettingsToggle("Reproducido recientemente en Inicio", "El historial completo sigue disponible en Biblioteca.",
+                        DesktopLayoutPreferences.showHomeRecents) { DesktopLayoutPreferences.showHomeRecents = it }
+                    SettingsToggle("Reducir animaciones", "Reduce transiciones de color, carruseles y desplazamiento de letras.",
+                        DesktopLayoutPreferences.reduceMotion) { DesktopLayoutPreferences.reduceMotion = it }
+                }
+
+                if (SettingsCategory.PLAYBACK in matches) SettingsSection("Reproducción") {
+                    SettingsRow(Icons.Filled.MusicNote, "Motor de audio", if (presets.isEmpty()) "Salida del sistema" else "libmpv · salida predeterminada del sistema")
+                    if (presets.isNotEmpty()) {
+                        val mode = preset ?: if (equalizerBands.any { it != 0f }) "Personalizado" else "Plano"
+                        val choices = listOf("Plano") + listOf(mode).filter { it == "Personalizado" } + presets
+                        SettingsChoice(
+                            Icons.Filled.GraphicEq, "Ecualizador de música", "Elige un perfil y ajusta sus bandas.",
+                            mode, choices, { it }, { if (it != "Personalizado") onPreset(it.takeUnless { it == "Plano" }) }
+                        )
+                        EqualizerBandControl(equalizerBands, onBandChange)
+                        SettingsSlider("Preamp", "Ganancia general después del ecualizador.", DesktopLayoutPreferences.preamp,
+                            -12..12, 1, " dB") { DesktopLayoutPreferences.preamp = it }
+                        TextButton({ onPreset(null); DesktopLayoutPreferences.preamp = 0 }) { Text("Restablecer ecualizador") }
+                        SettingsToggle("Normalizar volumen", "Ajusta las diferencias de volumen durante la reproducción.",
+                            DesktopLayoutPreferences.normalizeVolume) { DesktopLayoutPreferences.normalizeVolume = it }
+                    }
+                    SettingsToggle("Restaurar pestaña y cola", "Recupera la última sección, la cola y la posición sin reproducir al iniciar.",
+                        DesktopLayoutPreferences.restoreSession) { DesktopLayoutPreferences.restoreSession = it }
+                    SettingsRow(Icons.Filled.Memory, "Decodificación por hardware", "Se aplica al abrir un video en Tube.") {
+                        Switch(DesktopPreferences.hardwareDecoding, onCheckedChange = {
+                            savePlayback { DesktopPreferences.updateHardwareDecoding(it) }
+                        })
+                    }
+                    SettingsRow(Icons.Filled.Shield, "SponsorBlock", "Omite automáticamente los tipos de segmento que elijas.") {
+                        Switch(DesktopSponsorBlock.enabled, onCheckedChange = {
+                            savePlayback { DesktopSponsorBlock.updateEnabled(it) }
+                        })
+                    }
+                    if (DesktopSponsorBlock.enabled) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            sponsorCategoryLabels.forEach { (id, label) ->
+                                val selected = id in DesktopSponsorBlock.categories
+                                FilterChip(selected, { savePlayback { DesktopSponsorBlock.updateCategory(id, !selected) } },
+                                    label = { Text(label) }, shape = RoundedCornerShape(50))
+                            }
+                        }
+                    }
+                }
+
+                if (libraryGroup("calidad audio streaming video resolución tube descarga")) SettingsSection("Calidad de audio y video") {
+                    SettingsChoice(
+                        Icons.Filled.HighQuality, "Calidad de audio", "Para streaming y nuevas descargas de música.",
+                        DesktopPreferences.audioQuality, AudioQuality.entries,
+                        label = {
+                            when (it) {
+                                AudioQuality.HIGH -> "Alta"
+                                AudioQuality.NORMAL -> "Normal"
+                                AudioQuality.DATA_SAVER -> "Ahorro de datos"
+                            }
+                        },
+                        onSelect = { savePlayback { DesktopPreferences.updateAudioQuality(it) } }
+                    )
+                    SettingsChoice(
+                        Icons.Filled.OndemandVideo, "Resolución preferida de Tube", "Se aplica al abrir un video.",
+                        DesktopPreferences.maxVideoHeight, DesktopPreferences.videoHeights,
+                        label = { if (it == 0) "Auto (hasta 1080p)" else "${it}p" },
+                        onSelect = { savePlayback { DesktopPreferences.updateVideoHeight(it) } }
+                    )
+                }
+                if (libraryGroup("letras fuente traducción idioma tamaño compensación fondo visual")) SettingsSection("Letras") {
+                    SettingsChoice(
+                        Icons.Filled.Subtitles, "Compensación de letras", "Se usa en canciones sin ajuste propio.",
+                        DesktopPreferences.lyricsOffsetMs, DesktopPreferences.lyricsOffsets,
+                        label = { offset ->
+                            val sign = if (offset > 0) "+" else ""
+                            "$sign${(offset / 1000.0).toString().replace('.', ',')} s"
+                        },
+                        onSelect = { savePlayback { DesktopPreferences.updateLyricsOffset(it) } }
+                    )
+                    SettingsDivider()
+                    SettingsChoice(Icons.Filled.Subtitles, "Idioma de traducción de letras", "Idioma inicial en el panel de letras.",
+                        DesktopLayoutPreferences.lyricsLanguage, desktopLyricsTranslator.languages,
+                        ::lyricsLanguageName) { DesktopLayoutPreferences.lyricsLanguage = it }
+                    SettingsChoice(Icons.Filled.Subtitles, "Fuente de letras", "Se usa para letras sincronizadas y texto completo.",
+                        DesktopLayoutPreferences.lyricsFont, listOf("Predeterminada", "Serif", "Monoespaciada"), { it }) { DesktopLayoutPreferences.lyricsFont = it }
+                    SettingsSlider("Tamaño de letras", "Tamaño del texto en el panel.", DesktopLayoutPreferences.lyricsSize,
+                        14..38, 2, " sp") { DesktopLayoutPreferences.lyricsSize = it }
+                    SettingsToggle("Fondo de portada en letras", "Usa los colores de la carátula como fondo.",
+                        DesktopLayoutPreferences.lyricsArtwork) { DesktopLayoutPreferences.lyricsArtwork = it }
+                }
+                if (libraryGroup("archivos carpeta playlists copia exportar importar descargas borrar datos espacio")) SettingsSection("Biblioteca y descargas") {
+                    SettingsRow(Icons.Filled.Folder, "Carpeta de descargas", "Los cambios se aplican a las próximas descargas.")
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DownloadPath("Audio", DesktopPreferences.audioDownloads.path)
+                            DownloadPath("Tube", DesktopPreferences.videoDownloads.path)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(onClick = {
+                                    val chooser = JFileChooser(DesktopPreferences.audioDownloads.takeIf { it.isDirectory }).apply {
+                                        dialogTitle = "Elegir carpeta de descargas"
+                                        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                                    }
+                                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) setDownloadFolder(chooser.selectedFile)
+                                }, enabled = !busy) { Text("Cambiar carpeta") }
+                                FilledTonalButton(onClick = { setDownloadFolder(null) }, enabled = !busy) { Text("Restablecer") }
+                            }
+                        }
+                    }
+                    SettingsDivider()
+                    SettingsRow(Icons.Filled.Backup, "Copia de biblioteca", "Comparte tu biblioteca con SpotMusic App mediante un archivo JSON.") {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                            FilledTonalButton(onClick = { choose(true) }, enabled = !busy) { Text("Exportar copia") }
+                            FilledTonalButton(onClick = { choose(false) }, enabled = !busy) { Text("Importar copia") }
+                        }
+                    }
+                    SettingsDivider()
+                    SettingsRow(Icons.Filled.LibraryMusic, "Playlists", "Importa desde Spotify, YouTube o YouTube Music.") {
+                        FilledTonalButton(onClick = onImportSpotify, enabled = !busy) { Text("Importar playlist") }
+                    }
+                    SettingsDivider()
+                    SettingsRow(Icons.Filled.Folder, "Descargas guardadas",
+                        "${downloadPaths.size} archivos · ${formatDesktopBytes(downloadBytes)}") {
+                        FilledTonalButton({ confirmDelete = true }, enabled = downloadPaths.isNotEmpty() && canDeleteDownloads) {
+                            Text("Borrar descargas")
+                        }
+                    }
+                }
+                if (libraryGroup("caché límite tamaño espacio limpiar almacenamiento")) SettingsSection("Caché") {
+                    SettingsSlider("Límite de caché de imágenes", "Memoria reservada para portadas y avatares.",
+                        DesktopLayoutPreferences.imageCacheMiB, 16..256, 16, " MiB") { DesktopLayoutPreferences.imageCacheMiB = it }
+                    SettingsRow(Icons.Filled.Storage, "Caché", "${formatDesktopBytes(imageBytes)} de imágenes en memoria. El botón también limpia enlaces y traducciones.") {
+                        FilledTonalButton(onClick = {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    clearDesktopCache()
+                                    message = "Caché limpiada."
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    message = "No se pudo limpiar toda la caché."
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }, enabled = !busy) { Text("Limpiar caché") }
+                    }
+                }
+                if (SettingsCategory.LIBRARY in matches && busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (SettingsCategory.LIBRARY in matches && message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+
+                if (SettingsCategory.ACCOUNT in matches) SettingsSection("Versión y actualizaciones") {
+                    val version = System.getProperty("nuvox.desktop.version")
+                    // "Buscar actualizaciones" de Nuvox oculto: SpotMusic avisa desde su panel.
+                    // CheckForUpdates(dir, UpdatePlatform.DESKTOP, version)
+                    SettingsRow(
+                        title = "SpotMusic",
+                        icon = {
+                            Image(
+                                BitmapPainter(useResource(selectedLogo.resource, ::loadImageBitmap)),
+                                null, Modifier.size(46.dp)
+                            )
+                        },
+                        detail = {
+                            if (version != null) {
+                                Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
+                                    Text("v$version", Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                        style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    ) {
+                        // Enlaces al proyecto original ocultos (como en el celular).
+                        /*
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                            FilledTonalButton(onClick = { uriHandler.openUri(NuvoxProjectLinks.REPOSITORY) }) {
+                                Text("Repositorio en GitHub")
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.Filled.OpenInNew, null, Modifier.size(16.dp))
+                            }
+                            FilledTonalButton(onClick = { uriHandler.openUri(NuvoxProjectLinks.RELEASES) }) {
+                                Text("Releases")
+                            }
+                        }
+                        */
+                    }
+                }
+                if (SettingsCategory.WINDOW in matches) SettingsSection("Ventana") {
+                    SettingsToggle("Mini reproductor al minimizar", "Muestra una ventana flotante mientras hay una pista cargada.",
+                        DesktopPreferences.miniPlayerOnMinimize) { savePlayback { DesktopPreferences.updateMiniPlayerOnMinimize(it) } }
+                    SettingsToggle("Controles del mini al pasar el cursor", "Los controles también aparecen al navegar con el teclado.",
+                        DesktopLayoutPreferences.miniHoverControls) { DesktopLayoutPreferences.miniHoverControls = it }
+                    SettingsChoice(Icons.Filled.Palette, "Estilo del mini reproductor", "Cambia la carátula, la forma y el color.",
+                        DesktopLayoutPreferences.miniSkin, DesktopMiniSkin.entries, { it.label }) { DesktopLayoutPreferences.miniSkin = it }
+                    SettingsRow(Icons.Filled.OndemandVideo, "Posición del mini reproductor", "Arrastra la ventana para moverla.") {
+                        TextButton({ DesktopLayoutPreferences.miniPosition = "" }) { Text("Restablecer posición") }
+                    }
+                    if (java.awt.SystemTray.isSupported()) {
+                        SettingsToggle("Minimizar a la bandeja", "Restaura SpotMusic desde el icono de la bandeja.",
+                            DesktopLayoutPreferences.minimizeToTray) { DesktopLayoutPreferences.minimizeToTray = it }
+                    }
+                    SettingsToggle("Borde fino de ventana", "Dibuja un contorno suave dentro de la ventana.",
+                        DesktopLayoutPreferences.thinWindowBorder) { DesktopLayoutPreferences.thinWindowBorder = it }
+                    SettingsToggle("Recordar tamaño y posición", "Restaura la geometría de la ventana al iniciar.",
+                        DesktopLayoutPreferences.rememberWindow) { DesktopLayoutPreferences.rememberWindow = it }
+                    SettingsToggle("Barra de reproducción compacta", "Reduce el tamaño de la portada y el espaciado.",
+                        DesktopLayoutPreferences.compactPlayer) { DesktopLayoutPreferences.compactPlayer = it }
+                    SettingsToggle("Mostrar controles extra", "Mantiene visibles velocidad, temporizador, favoritos y otras acciones.",
+                        DesktopLayoutPreferences.extraPlayerControls) { DesktopLayoutPreferences.extraPlayerControls = it }
+                }
+                if (SettingsCategory.MAINTENANCE in matches) SettingsSection("Sistema y mantenimiento") {
+                    val launcher = remember { desktopStartupLauncher() }
+                    if (launcher != null) {
+                        var startupEnabled by remember { mutableStateOf<Boolean?>(null) }
+                        var startupBusy by remember { mutableStateOf(false) }
+                        LaunchedEffect(launcher) { startupEnabled = isDesktopStartupEnabled() }
+                        SettingsRow(Icons.Filled.Home, "Iniciar con Windows", "Abre SpotMusic al iniciar sesión en esta cuenta de Windows.") {
+                            Switch(startupEnabled == true, enabled = startupEnabled != null && !startupBusy, onCheckedChange = { checked ->
+                                startupBusy = true
+                                scope.launch {
+                                    try {
+                                        if (setDesktopStartup(launcher, checked)) {
+                                            startupEnabled = checked
+                                            message = ""
+                                        } else {
+                                            message = "No se pudo cambiar el inicio con Windows."
+                                        }
+                                    } finally {
+                                        startupBusy = false
+                                    }
+                                }
+                            })
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            desktopPalettes.forEach { palette ->
-                                PaletteOption(palette, palette == selectedPalette, Modifier.fillMaxWidth()) { onPalette(palette) }
-                            }
-                        }
+                        SettingsRow(Icons.Filled.Home, "Iniciar con Windows", "Disponible desde la aplicación empaquetada para Windows.")
                     }
-                }
-                if (paletteError) {
-                    Text("No se pudo guardar el estilo en esta PC.", color = MaterialTheme.colorScheme.error)
-                }
-                // Selector de ícono oculto: SpotMusic tiene un solo ícono.
-                if (DesktopLogo.entries.size > 1) {
-                SettingsDivider()
-                SettingsRow(Icons.Filled.Wallpaper, "Ícono de la ventana")
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    DesktopLogo.entries.forEach { logo ->
-                        val selected = logo == selectedLogo
-                        val shape = RoundedCornerShape(12.dp)
-                        val colors = MaterialTheme.colorScheme
-                        Column(
-                            Modifier.clip(shape).background(colors.surfaceContainerLow)
-                                .border(1.dp, if (selected) colors.primary else colors.outlineVariant.copy(alpha = 0.55f), shape)
-                                .selectable(selected = selected, role = Role.RadioButton) { onLogo(logo) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Image(BitmapPainter(useResource(logo.resource, ::loadImageBitmap)), null, Modifier.size(44.dp))
-                            Text(logo.label, style = MaterialTheme.typography.labelMedium)
-                        }
+                    SettingsRow(Icons.Filled.Folder, "Carpeta de datos", dir.parentFile.absolutePath) {
+                        FilledTonalButton({
+                            message = runCatching { Desktop.getDesktop().open(dir.parentFile) }
+                                .fold({ "" }, { "No se pudo abrir la carpeta de datos." })
+                        }, enabled = Desktop.isDesktopSupported()) { Text("Abrir carpeta") }
                     }
-                }
-                if (logoError) Text("No se pudo guardar el ícono en esta PC.", color = MaterialTheme.colorScheme.error)
-                }
-            }
-
-            SettingsSection("Reproducción") {
-                SettingsRow(
-                    Icons.Filled.OndemandVideo,
-                    "Mostrar mini reproductor al minimizar",
-                    "Controla la reproducción desde una ventana flotante."
-                ) {
-                    Switch(DesktopPreferences.miniPlayerOnMinimize, onCheckedChange = {
-                        savePlayback { DesktopPreferences.updateMiniPlayerOnMinimize(it) }
-                    })
-                }
-                SettingsDivider()
-                SettingsChoice(
-                    Icons.Filled.HighQuality, "Calidad de audio", "Para streaming y nuevas descargas de música.",
-                    DesktopPreferences.audioQuality, AudioQuality.entries,
-                    label = {
-                        when (it) {
-                            AudioQuality.HIGH -> "Alta"
-                            AudioQuality.NORMAL -> "Normal"
-                            AudioQuality.DATA_SAVER -> "Ahorro de datos"
-                        }
-                    },
-                    onSelect = { savePlayback { DesktopPreferences.updateAudioQuality(it) } }
-                )
-                SettingsDivider()
-                SettingsChoice(
-                    Icons.Filled.OndemandVideo, "Resolución preferida de Tube", "Se aplica al abrir un video.",
-                    DesktopPreferences.maxVideoHeight, DesktopPreferences.videoHeights,
-                    label = { if (it == 0) "Auto (hasta 1080p)" else "${it}p" },
-                    onSelect = { savePlayback { DesktopPreferences.updateVideoHeight(it) } }
-                )
-                SettingsDivider()
-                SettingsRow(Icons.Filled.Memory, "Decodificación por hardware", "Se aplica al abrir un video en Tube.") {
-                    Switch(DesktopPreferences.hardwareDecoding, onCheckedChange = {
-                        savePlayback { DesktopPreferences.updateHardwareDecoding(it) }
-                    })
-                }
-                SettingsDivider()
-                SettingsChoice(
-                    Icons.Filled.Subtitles, "Compensación de letras", "Se usa en canciones sin ajuste propio.",
-                    DesktopPreferences.lyricsOffsetMs, DesktopPreferences.lyricsOffsets,
-                    label = { offset ->
-                        val sign = if (offset > 0) "+" else ""
-                        "$sign${(offset / 1000.0).toString().replace('.', ',')} s"
-                    },
-                    onSelect = { savePlayback { DesktopPreferences.updateLyricsOffset(it) } }
-                )
-                SettingsDivider()
-                if (presets.isNotEmpty()) {
-                    SettingsChoice(
-                        Icons.Filled.GraphicEq, "Ecualizador de música", "Elige un perfil de sonido.",
-                        preset, listOf<String?>(null) + presets, { it ?: "Desactivado" }, onPreset
-                    )
-                } else {
-                    SettingsRow(Icons.Filled.GraphicEq, "Ecualizador de música", "libmpv no disponible")
-                }
-                SettingsDivider()
-                SettingsRow(Icons.Filled.Shield, "SponsorBlock", "Omite automáticamente los tipos de segmento que elijas.") {
-                    Switch(DesktopSponsorBlock.enabled, onCheckedChange = {
-                        savePlayback { DesktopSponsorBlock.updateEnabled(it) }
-                    })
-                }
-                if (DesktopSponsorBlock.enabled) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        for ((id, label) in sponsorCategoryLabels) {
-                            val selected = id in DesktopSponsorBlock.categories
-                            FilterChip(
-                                selected = selected,
-                                onClick = { savePlayback { DesktopSponsorBlock.updateCategory(id, !selected) } },
-                                label = { Text(label) },
-                                shape = RoundedCornerShape(50),
-                                leadingIcon = if (selected) {
-                                    { Icon(Icons.Filled.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }
-                                } else null
-                            )
-                        }
+                    SettingsRow(Icons.Filled.Storage, "Registro de diagnóstico", "Eventos de inicio, cierre y fallos del reproductor.") {
+                        FilledTonalButton({
+                            message = runCatching { Desktop.getDesktop().open(desktopLogFile) }
+                                .fold({ "" }, { "No se pudo abrir el registro de diagnóstico." })
+                        }, enabled = Desktop.isDesktopSupported() && desktopLogFile.isFile) { Text("Abrir registro") }
                     }
+                    SettingsRow(Icons.Filled.Palette, "Restablecer personalización", "Vuelve a los valores de interfaz y audio de este rediseño.") {
+                        FilledTonalButton({ confirmReset = true }) { Text("Restablecer") }
+                    }
+                    SettingsRow(Icons.Filled.Storage, "Restablecer aplicación", "Borra los datos locales y vuelve a abrir SpotMusic con los valores de fábrica.") {
+                        FilledTonalButton({ confirmFactoryReset = true }, enabled = !busy && factoryResetReady) { Text("Borrar todos los datos") }
+                    }
+                    if (!factoryResetReady) Text("Espera a que terminen las descargas o la sincronización para restablecer SpotMusic.")
+                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+                }
+                if (SettingsCategory.SHORTCUTS in matches) SettingsSection("Atajos de teclado") {
+                    DesktopShortcutSettings()
                 }
                 if (playbackError.isNotBlank()) Text(playbackError, color = MaterialTheme.colorScheme.error)
             }
-
-            SettingsSection("Biblioteca y Datos") {
-                SettingsRow(Icons.Filled.Folder, "Carpeta de descargas", "Los cambios se aplican a las próximas descargas.")
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DownloadPath("Audio", DesktopPreferences.audioDownloads.path)
-                        DownloadPath("Tube", DesktopPreferences.videoDownloads.path)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), modifier = Modifier.fillMaxWidth()) {
-                            FilledTonalButton(onClick = {
-                                val chooser = JFileChooser(DesktopPreferences.audioDownloads.takeIf { it.isDirectory }).apply {
-                                    dialogTitle = "Elegir carpeta de descargas"
-                                    fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                                }
-                                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) setDownloadFolder(chooser.selectedFile)
-                            }, enabled = !busy) { Text("Cambiar carpeta") }
-                            FilledTonalButton(onClick = { setDownloadFolder(null) }, enabled = !busy) { Text("Restablecer") }
-                        }
-                    }
-                }
-                SettingsDivider()
-                SettingsRow(Icons.Filled.Backup, "Copia de biblioteca", "Comparte tu biblioteca con SpotMusic App mediante un archivo JSON.") {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        FilledTonalButton(onClick = { choose(true) }, enabled = !busy) { Text("Exportar copia") }
-                        FilledTonalButton(onClick = { choose(false) }, enabled = !busy) { Text("Importar copia") }
-                    }
-                }
-                SettingsDivider()
-                SettingsRow(Icons.Filled.LibraryMusic, "Playlists", "Importa desde Spotify, YouTube o YouTube Music.") {
-                    FilledTonalButton(onClick = onImportSpotify, enabled = !busy) { Text("Importar playlist") }
-                }
-                SettingsDivider()
-                SettingsRow(Icons.Filled.Storage, "Caché", "Imágenes, enlaces de audio y traducciones temporales.") {
-                    FilledTonalButton(onClick = {
-                        busy = true
-                        scope.launch {
-                            try {
-                                clearDesktopCache()
-                                message = "Caché limpiada."
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (_: Exception) {
-                                message = "No se pudo limpiar toda la caché."
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    }, enabled = !busy) { Text("Limpiar caché") }
-                }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
-            }
-
-            SettingsSection("Mi acceso") {
-                DesktopAccessStatus()
-            }
-
-            SettingsSection("Acerca de") {
-                val version = System.getProperty("nuvox.desktop.version")
-                SettingsRow(
-                    title = "SpotMusic",
-                    icon = {
-                        Image(
-                            BitmapPainter(useResource(selectedLogo.resource, ::loadImageBitmap)),
-                            null, Modifier.size(46.dp)
-                        )
-                    },
-                    detail = {
-                        if (version != null) {
-                            Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Text("v$version", Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                    style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                ) {
-                    // Enlaces al proyecto original ocultos (como en el celular).
-                    /*
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        FilledTonalButton(onClick = { uriHandler.openUri(NuvoxProjectLinks.REPOSITORY) }) {
-                            Text("Repositorio en GitHub")
-                            Spacer(Modifier.width(6.dp))
-                            Icon(Icons.Filled.OpenInNew, null, Modifier.size(16.dp))
-                        }
-                        FilledTonalButton(onClick = { uriHandler.openUri(NuvoxProjectLinks.RELEASES) }) {
-                            Text("Releases")
-                        }
-                    }
-                    */
-                }
-            }
         }
+    }
+    if (confirmReset) {
+        AlertDialog({ confirmReset = false }, title = { Text("Restablecer personalización") },
+            text = { Text("Se restablecerán los ajustes de interfaz, el ecualizador y los atajos. Se conservarán tu cuenta y biblioteca.") },
+            confirmButton = { TextButton({ confirmReset = false; DesktopLayoutPreferences.reset(); onPreset(null) }) { Text("Restablecer") } },
+            dismissButton = { TextButton({ confirmReset = false }) { Text("Cancelar") } })
+    }
+    if (confirmDelete) {
+        AlertDialog({ confirmDelete = false }, title = { Text("Borrar descargas") },
+            text = { Text("Se eliminarán las copias locales de música y Tube registradas por SpotMusic. Puedes volver a descargarlas.") },
+            confirmButton = { TextButton({ confirmDelete = false; onDeleteDownloads() }, enabled = canDeleteDownloads) { Text("Borrar") } },
+            dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancelar") } })
+    }
+    if (confirmFactoryReset) {
+        var verification by remember { mutableStateOf("") }
+        var includeDownloads by remember { mutableStateOf(false) }
+        var failure by remember { mutableStateOf<String?>(null) }
+        AlertDialog({ confirmFactoryReset = false }, title = { Text("Borrar todos los datos de SpotMusic") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Se eliminarán la sesión de YouTube y las cookies guardadas en SpotMusic, los favoritos y playlists locales, las preferencias, el tema, la escala, los atajos, la posición de ventana, la caché, el historial y la cola guardada.")
+                    Text("Los archivos cookies.txt que importaste desde otras carpetas se conservan. SpotMusic se abrirá de nuevo con los valores de fábrica.")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(includeDownloads, { includeDownloads = it }, Modifier.semantics {
+                            contentDescription = "Incluir descargas locales"
+                        })
+                        Text("Incluir descargas locales registradas por SpotMusic")
+                    }
+                    OutlinedTextField(verification, { verification = it }, singleLine = true,
+                        label = { Text("Escribe BORRAR para confirmar") })
+                    failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton({ failure = onFactoryReset(includeDownloads) },
+                    enabled = verification.trim() == "BORRAR" && factoryResetReady) { Text("Restablecer aplicación") }
+            },
+            dismissButton = { TextButton({ confirmFactoryReset = false }) { Text("Cancelar") } })
     }
     overwrite?.let { file ->
         AlertDialog(onDismissRequest = { overwrite = null }, title = { Text("Reemplazar copia") },
             text = { Text("Ya existe ${file.name}. ¿Quieres reemplazarlo?") },
             confirmButton = { TextButton({ overwrite = null; transfer(file, true) }) { Text("Reemplazar") } },
             dismissButton = { TextButton({ overwrite = null }) { Text("Cancelar") } })
+    }
+}
+
+@Composable
+private fun DesktopShortcutSettings() {
+    val bindings = DesktopLayoutPreferences.shortcuts
+    var capture by remember { mutableStateOf<DesktopShortcut?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun save(change: () -> String?): Boolean {
+        error = try { change() } catch (_: IOException) { "No se pudieron guardar los atajos." }
+        return error == null
+    }
+    TextButton({ save { bindings.restoreDefaults(); null } }) { Text("Restaurar atajos por defecto") }
+    if (capture == null) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    for (playback in listOf(true, false)) {
+        Text(if (playback) "Reproducción" else "Navegación y ventana", style = MaterialTheme.typography.titleSmall)
+        DesktopShortcut.entries.filter { it.playback == playback }.forEach { action ->
+            val shortcut = bindings.chord(action)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(action.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                TextButton({ error = null; capture = action }, Modifier.semantics {
+                    contentDescription = "Reasignar ${action.label}"
+                }) {
+                    Text(shortcut?.label ?: "Sin asignar", fontFamily = FontFamily.Monospace)
+                }
+                TextButton({ save { bindings.assign(action, null) } }, enabled = shortcut != null) { Text("Desactivar") }
+            }
+        }
+    }
+    Text("Atajos fijos: Alt+←/→ para el historial, Ctrl+4 para Fiesta, Ctrl+7 para la pestaña Buscar y Ctrl++, Ctrl+− o Ctrl+0 para la escala.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val action = capture ?: return
+    var proposed by remember(action) { mutableStateOf<DesktopKeyChord?>(null) }
+    val colors = MaterialTheme.colorScheme
+    DialogWindow(
+        onCloseRequest = { capture = null; error = null },
+        title = "Reasignar atajo",
+        state = rememberDialogState(size = DpSize(480.dp, 280.dp)),
+        resizable = false,
+        onPreviewKeyEvent = { event ->
+            if (event.type != KeyEventType.KeyDown) false else when (event.key) {
+                Key.Escape -> { capture = null; error = null; true }
+                Key.Tab, Key.Enter -> false
+                else -> {
+                    event.desktopChord()?.let { proposed = it; error = null }
+                    true
+                }
+            }
+        }
+    ) {
+        MaterialTheme(colorScheme = colors) {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(action.label, style = MaterialTheme.typography.titleLarge)
+                    Text("Presiona la combinación que quieres asignar.")
+                    Text(proposed?.label ?: "Esperando una combinación…", fontFamily = FontFamily.Monospace)
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton({ capture = null; error = null }) { Text("Cancelar") }
+                        TextButton({
+                            proposed?.let { if (save { bindings.assign(action, it) }) capture = null }
+                        }, enabled = proposed != null) { Text("Guardar") }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -410,23 +714,68 @@ private val sponsorCategoryLabels = mapOf(
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surfaceContainer,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                title,
-                Modifier.padding(bottom = 4.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            content()
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainerLow).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            title,
+            Modifier.padding(bottom = 4.dp).semantics { heading() },
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        content()
+    }
+}
+
+private fun formatDesktopBytes(bytes: Long): String =
+    if (bytes < 1024L) "$bytes B" else if (bytes < 1024L * 1024) "${bytes / 1024} KiB"
+    else String.format(java.util.Locale.getDefault(), "%.1f MiB", bytes / (1024.0 * 1024))
+
+@Composable
+private fun SettingsToggle(title: String, detail: String, value: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(value, onCheckedChange = onChange, modifier = Modifier.semantics { contentDescription = title })
+    }
+}
+
+@Composable
+private fun SettingsSlider(title: String, detail: String, value: Int, range: IntRange, step: Int, unit: String, onChange: (Int) -> Unit) {
+    var drag by remember(value) { mutableStateOf<Float?>(null) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (detail.isNotBlank()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        Text("${(drag ?: value.toFloat()).roundToInt()}$unit", style = MaterialTheme.typography.labelLarge)
+    }
+    Slider(drag ?: value.toFloat(), { drag = it }, valueRange = range.first.toFloat()..range.last.toFloat(),
+        steps = (range.last - range.first) / step - 1, onValueChangeFinished = {
+            drag?.roundToInt()?.let(onChange)
+            drag = null
+        })
+}
+
+@Composable
+private fun EqualizerBandControl(bands: List<Float>, onChange: (Int, Float) -> Unit) {
+    var selected by remember { mutableIntStateOf(0) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        desktopEqualizerFrequencies.forEachIndexed { index, frequency ->
+            FilterChip(selected == index, { selected = index }, label = { Text("$frequency Hz") })
         }
     }
+    val gain = bands[selected]
+    var drag by remember(selected, gain) { mutableStateOf<Float?>(null) }
+    Text("Ganancia de ${desktopEqualizerFrequencies[selected]} Hz · ${"%.1f".format(drag ?: gain)} dB",
+        style = MaterialTheme.typography.labelLarge)
+    Slider(drag ?: gain, { drag = it }, valueRange = -18f..18f, onValueChangeFinished = {
+        drag?.let { onChange(selected, (it * 10f).roundToInt() / 10f) }
+        drag = null
+    })
 }
 
 @Composable

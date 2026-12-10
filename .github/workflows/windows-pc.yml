@@ -1,7 +1,13 @@
 name: PC Windows
 
 on:
-  # Por ahora solo a mano: la versión de PC se rehará sobre el código nuevo de Nuvox más adelante.
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/**'
+      - 'core/**'
+      - 'shared-ui/**'
+      - '.github/workflows/windows-pc.yml'
   workflow_dispatch:
 
 permissions:

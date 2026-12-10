@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.exceptions.ExtractionException
+import java.util.UUID
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -45,6 +46,8 @@ data class TubeAccountUiState(
     val isLoggedIn: Boolean = false,
     val isSyncing: Boolean = false,
     val profile: TubeAccountProfile? = null,
+    val accounts: List<SavedTubeAccount> = emptyList(),
+    val activeAccountId: String? = null,
     val lastSyncSummary: String? = null,
     val error: String? = null
 )
@@ -70,9 +73,14 @@ data class FeedUiState(
 class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = TubePrefs(application)
+    private val shortsGenerator = TubeShortsFeedGenerator(application)
 
     private val _state = MutableStateFlow(FeedUiState())
     val state: StateFlow<FeedUiState> = _state.asStateFlow()
+
+    private val _isLoadingMoreShorts = MutableStateFlow(false)
+    val isLoadingMoreShorts: StateFlow<Boolean> = _isLoadingMoreShorts.asStateFlow()
+    private var loadMoreShortsJob: Job? = null
 
     private val _externalLink = MutableStateFlow<TubeLinkRequest?>(null)
     internal val externalLink = _externalLink.asStateFlow()
@@ -96,7 +104,15 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     val watchLaterIds: StateFlow<Set<String>> = _watchLaterIds.asStateFlow()
 
     private val accountPrefs = application.getSharedPreferences("nuvox_tube_account", Context.MODE_PRIVATE)
-    private val _accountState = MutableStateFlow(readInitialAccountState())
+    private val accountStore = TubeAccountStore(application)
+
+    private val _accounts = MutableStateFlow<List<SavedTubeAccount>>(emptyList())
+    val accounts: StateFlow<List<SavedTubeAccount>> = _accounts.asStateFlow()
+
+    private val _activeAccountId = MutableStateFlow<String?>(null)
+    val activeAccountId: StateFlow<String?> = _activeAccountId.asStateFlow()
+
+    private val _accountState = MutableStateFlow(TubeAccountUiState())
     val accountState: StateFlow<TubeAccountUiState> = _accountState.asStateFlow()
 
     private val _showLogin = MutableStateFlow(false)
@@ -104,17 +120,56 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     private var syncJob: Job? = null
 
-    private fun readInitialAccountState(): TubeAccountUiState {
-        val loggedIn = YTMusicApi.isLoggedIn()
-        if (!loggedIn) return TubeAccountUiState(isLoggedIn = false)
-        val savedName = accountPrefs.getString("name", null).orEmpty().ifBlank { "Cuenta de YouTube" }
-        val savedHandle = accountPrefs.getString("handle", null).orEmpty()
-        val savedPhoto = accountPrefs.getString("photo", null).orEmpty()
+    private fun initializeAccounts() {
+        if (YTMusicApi.sessionStorageFactory == null) {
+            YTMusicApi.sessionStorageFactory = { ctx -> TubeSessionStorage(ctx as Context) }
+            YTMusicApi.restoreSession(getApplication())
+        }
+        val legacyCookie = YTMusicApi.getSessionCookie()
+        val legacyName = accountPrefs.getString("name", null)
+        val legacyHandle = accountPrefs.getString("handle", null)
+        val legacyPhoto = accountPrefs.getString("photo", null).orEmpty()
             .ifBlank { YTMusicApi.getProfilePhotoUrl().orEmpty() }
-        return TubeAccountUiState(
-            isLoggedIn = true,
-            profile = TubeAccountProfile(name = savedName, handle = savedHandle, photoUrl = savedPhoto)
+
+        val savedAccounts = accountStore.migrateLegacySessionIfNeeded(
+            legacyCookie = legacyCookie,
+            legacyName = legacyName,
+            legacyHandle = legacyHandle,
+            legacyPhotoUrl = legacyPhoto
         )
+        val active = accountStore.getActiveAccount()
+            ?: savedAccounts.firstOrNull()?.also { accountStore.setActiveAccountId(it.id) }
+
+        _accounts.value = savedAccounts
+        _activeAccountId.value = active?.id
+
+        if (active != null) {
+            if (YTMusicApi.getSessionCookie() != active.cookie) {
+                YTMusicApi.loginWithCookie(getApplication(), active.cookie)
+            }
+            YTMusicApi.cacheProfilePhotoUrl(getApplication(), active.photoUrl)
+            persistLegacyAccountMetadata(active)
+            _accountState.value = TubeAccountUiState(
+                isLoggedIn = true,
+                profile = active.toProfile(),
+                accounts = savedAccounts,
+                activeAccountId = active.id
+            )
+        } else {
+            _accountState.value = TubeAccountUiState(
+                isLoggedIn = false,
+                accounts = savedAccounts,
+                activeAccountId = null
+            )
+        }
+    }
+
+    private fun persistLegacyAccountMetadata(account: SavedTubeAccount) {
+        accountPrefs.edit()
+            .putString("name", account.name)
+            .putString("handle", account.handle)
+            .putString("photo", account.photoUrl)
+            .apply()
     }
 
     fun openLogin() {
@@ -127,20 +182,142 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onLoginCompleted() {
         _showLogin.value = false
-        _accountState.update { it.copy(isLoggedIn = true, error = null) }
+        val cookie = YTMusicApi.getSessionCookie()?.trim().orEmpty()
+        if (cookie.isEmpty()) return
+
+        val provisional = SavedTubeAccount(
+            id = UUID.randomUUID().toString(),
+            name = TubeAccountStore.DEFAULT_ACCOUNT_NAME,
+            cookie = cookie
+        )
+        val updatedAccounts = accountStore.upsertAccount(provisional, makeActive = true)
+        val active = accountStore.getActiveAccount() ?: updatedAccounts.last()
+
+        YTMusicApi.cacheProfilePhotoUrl(getApplication(), active.photoUrl)
+        persistLegacyAccountMetadata(active)
+
+        _accounts.value = updatedAccounts
+        _activeAccountId.value = active.id
+        _accountState.value = TubeAccountUiState(
+            isLoggedIn = true,
+            isSyncing = false,
+            profile = active.toProfile(),
+            accounts = updatedAccounts,
+            activeAccountId = active.id,
+            lastSyncSummary = null,
+            error = null
+        )
+
+        synchronized(cache) { cache.clear() }
+        shortsGenerator.invalidateSubscriptionDeck()
+        reloadCurrent()
         syncAccount(silent = false)
     }
 
-    fun syncAccount(silent: Boolean = false) {
-        val cookie = YTMusicApi.getSessionCookie()
-        if (cookie.isNullOrBlank()) {
-            _accountState.value = TubeAccountUiState(isLoggedIn = false)
+    fun switchAccount(accountId: String) {
+        val target = accountStore.findById(accountId) ?: return
+        if (_activeAccountId.value == target.id &&
+            _accountState.value.isLoggedIn &&
+            YTMusicApi.getSessionCookie() == target.cookie
+        ) {
             return
         }
+        activateAccount(target)
+    }
+
+    private fun activateAccount(target: SavedTubeAccount) {
+        syncJob?.cancel()
+        accountStore.setActiveAccountId(target.id)
+        YTMusicApi.loginWithCookie(getApplication(), target.cookie)
+        YTMusicApi.cacheProfilePhotoUrl(getApplication(), target.photoUrl)
+        persistLegacyAccountMetadata(target)
+
+        val allAccounts = accountStore.getAccounts()
+        _accounts.value = allAccounts
+        _activeAccountId.value = target.id
+        _accountState.value = TubeAccountUiState(
+            isLoggedIn = true,
+            isSyncing = false,
+            profile = target.toProfile(),
+            accounts = allAccounts,
+            activeAccountId = target.id,
+            lastSyncSummary = null,
+            error = null
+        )
+
+        synchronized(cache) { cache.clear() }
+        shortsGenerator.invalidateSubscriptionDeck()
+        reloadCurrent()
+        syncAccount(silent = false)
+    }
+
+    fun removeAccount(accountId: String) {
+        val wasActive = accountStore.getActiveAccountId() == accountId
+        val remaining = accountStore.removeAccount(accountId)
+
+        if (remaining.isEmpty()) {
+            syncJob?.cancel()
+            accountStore.setActiveAccountId(null)
+            YTMusicApi.logout(getApplication())
+            accountPrefs.edit().clear().apply()
+            _accounts.value = emptyList()
+            _activeAccountId.value = null
+            _accountState.value = TubeAccountUiState(
+                isLoggedIn = false,
+                accounts = emptyList(),
+                activeAccountId = null
+            )
+            synchronized(cache) { cache.clear() }
+            reloadCurrent()
+        } else if (wasActive) {
+            val next = accountStore.getActiveAccount() ?: remaining.first()
+            activateAccount(next)
+        } else {
+            val currentActiveId = accountStore.getActiveAccountId()
+            _accounts.value = remaining
+            _activeAccountId.value = currentActiveId
+            _accountState.update { state ->
+                state.copy(
+                    accounts = remaining,
+                    activeAccountId = currentActiveId
+                )
+            }
+        }
+    }
+
+    fun syncAccount(silent: Boolean = false) {
+        val activeAccount = accountStore.getActiveAccount()
+        val cookie = activeAccount?.cookie?.takeIf { it.isNotBlank() }
+            ?: YTMusicApi.getSessionCookie()?.takeIf { it.isNotBlank() }
+        if (cookie.isNullOrBlank()) {
+            val saved = accountStore.getAccounts()
+            _accounts.value = saved
+            _activeAccountId.value = null
+            _accountState.value = TubeAccountUiState(
+                isLoggedIn = false,
+                accounts = saved,
+                activeAccountId = null
+            )
+            return
+        }
+        val targetAccountId = activeAccount?.id
         syncJob?.cancel()
         syncJob = viewModelScope.launch {
-            _accountState.update { it.copy(isLoggedIn = true, isSyncing = true, error = null) }
-            val result = runCatching { YouTubeAccountApi.syncAll(cookie) }.getOrNull()
+            _accountState.update {
+                it.copy(
+                    isLoggedIn = true,
+                    isSyncing = true,
+                    accounts = accountStore.getAccounts(),
+                    activeAccountId = accountStore.getActiveAccountId(),
+                    error = null
+                )
+            }
+            val result = runCatching { YouTubeAccountApi.syncAll(cookie) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            currentCoroutineContext().ensureActive()
+            if (YTMusicApi.getSessionCookie() != cookie) return@launch
+
             if (result == null) {
                 _accountState.update {
                     it.copy(
@@ -151,16 +328,29 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
+            var updatedAccounts = accountStore.getAccounts()
+            var resolvedActive = accountStore.getActiveAccount()
+
             result.profile?.let { profile ->
-                accountPrefs.edit()
-                    .putString("name", profile.name)
-                    .putString("handle", profile.handle)
-                    .putString("photo", profile.photoUrl)
-                    .apply()
+                updatedAccounts = accountStore.upsertAccount(
+                    SavedTubeAccount(
+                        id = targetAccountId ?: UUID.randomUUID().toString(),
+                        name = profile.name,
+                        handle = profile.handle,
+                        photoUrl = profile.photoUrl,
+                        cookie = cookie
+                    ),
+                    makeActive = true
+                )
+                resolvedActive = accountStore.getActiveAccount()
+                resolvedActive?.let(::persistLegacyAccountMetadata)
                 if (profile.photoUrl.isNotBlank()) {
                     YTMusicApi.cacheProfilePhotoUrl(getApplication(), profile.photoUrl)
                 }
             }
+
+            _accounts.value = updatedAccounts
+            _activeAccountId.value = resolvedActive?.id
 
             withContext(Dispatchers.IO) {
                 prefs.mergeSubscriptions(result.subscriptions)
@@ -172,6 +362,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             _subscriptions.value = prefs.subscriptions()
             _likedIds.value = prefs.likedVideos().map { it.id }.toSet()
             _watchLaterIds.value = prefs.watchLater().map { it.id }.toSet()
+            shortsGenerator.invalidateSubscriptionDeck()
 
             val emptyAll = result.profile == null &&
                 result.subscriptions.isEmpty() &&
@@ -194,7 +385,9 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
                 current.copy(
                     isLoggedIn = true,
                     isSyncing = false,
-                    profile = result.profile ?: current.profile,
+                    profile = resolvedActive?.toProfile() ?: result.profile ?: current.profile,
+                    accounts = updatedAccounts,
+                    activeAccountId = resolvedActive?.id,
                     lastSyncSummary = summary ?: current.lastSyncSummary,
                     error = if (emptyAll && !silent) "Sesión iniciada, pero YouTube no devolvió datos. Prueba sincronizar de nuevo." else null
                 )
@@ -209,10 +402,19 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun logout() {
-        syncJob?.cancel()
-        YTMusicApi.logout(getApplication())
-        accountPrefs.edit().clear().apply()
-        _accountState.value = TubeAccountUiState(isLoggedIn = false)
+        val currentId = accountStore.getActiveAccountId()
+        if (currentId != null) {
+            removeAccount(currentId)
+        } else {
+            syncJob?.cancel()
+            YTMusicApi.logout(getApplication())
+            accountPrefs.edit().clear().apply()
+            _accounts.value = emptyList()
+            _activeAccountId.value = null
+            _accountState.value = TubeAccountUiState(isLoggedIn = false)
+            synchronized(cache) { cache.clear() }
+            reloadCurrent()
+        }
     }
 
     private val downloads = DownloadsStore.getDownloads(application)
@@ -231,7 +433,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        if (YTMusicApi.isLoggedIn()) syncAccount(silent = true)
+        initializeAccounts()
+        if (_accountState.value.isLoggedIn) syncAccount(silent = true)
         viewModelScope.launch(Dispatchers.IO) {
             val root = application.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: File(application.filesDir, "music")
             val directory = File(root, "SpotTube")
@@ -321,6 +524,13 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     /** Registra el video en el historial local (se llama al empezar a verlo). */
     fun recordPlayed(video: TubeVideo) {
         if (!TubeSettings(getApplication()).pauseHistory) prefs.recordHistory(video)
+        if (video.isShortForm || _state.value.mode == FeedMode.SHORTS) {
+            shortsGenerator.markSeen(video.id)
+        }
+    }
+
+    internal fun markShortSeen(video: TubeVideo) {
+        shortsGenerator.markSeen(video.id)
     }
 
     // --- Acciones locales ---
@@ -329,6 +539,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleSubscription(video: TubeVideo): Boolean {
         val subscribed = prefs.toggleSubscription(video)
         _subscriptions.value = prefs.subscriptions()
+        shortsGenerator.invalidateSubscriptionDeck()
         if (_state.value.mode == FeedMode.SUBSCRIPTIONS) reloadCurrent()
         return subscribed
     }
@@ -336,6 +547,7 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
     fun unsubscribe(subscription: TubeSubscription) {
         prefs.unsubscribe(subscription)
         _subscriptions.value = prefs.subscriptions()
+        shortsGenerator.invalidateSubscriptionDeck()
         if (_state.value.mode == FeedMode.SUBSCRIPTIONS) {
             _state.update { it.copy(items = it.items.filterNot(subscription::matches)) }
             reloadCurrent()
@@ -372,6 +584,8 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
         librarySection: LibrarySection = _state.value.librarySection
     ) {
         loadJob?.cancel()
+        loadMoreShortsJob?.cancel()
+        _isLoadingMoreShorts.value = false
         _state.update {
             it.copy(
                 isLoading = true,
@@ -459,15 +673,65 @@ class TubeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-    internal suspend fun browseShorts(query: String = ""): List<TubeVideo> {
+    internal suspend fun browseShorts(
+        query: String = "",
+        excludeIds: Set<String> = emptySet(),
+        excludeTitles: Set<String> = emptySet(),
+        previousTailChannelKey: String? = null
+    ): List<TubeVideo> {
         val started = SystemClock.elapsedRealtime()
-        val subscriptions = _subscriptions.value
-        val channels = subscriptions.map { it.channelUrl.ifBlank { it.channel } }
-        val language = NewPipe.getPreferredLocalization().localizationCode
-        val country = NewPipe.getPreferredContentCountry().countryCode
-        return cached("shorts:$language:$country:${query.trim()}:$channels") {
-            YouTubeSearchApi.searchShorts(query, subscriptions = subscriptions)
-        }.also { logFeedTime("browseShorts", started, it.size) }
+        return shortsGenerator.loadBatch(
+            query = query,
+            subscriptions = _subscriptions.value,
+            history = prefs.history(),
+            liked = prefs.likedVideos(),
+            watchLater = prefs.watchLater(),
+            excludeIds = excludeIds,
+            excludeTitles = excludeTitles,
+            previousTailChannelKey = previousTailChannelKey
+        ).also { logFeedTime("browseShorts", started, it.size) }
+    }
+
+    fun loadMoreShorts() {
+        val snapshot = _state.value
+        if (snapshot.mode != FeedMode.SHORTS || snapshot.isLoading || snapshot.items.isEmpty()) return
+        if (_isLoadingMoreShorts.value) return
+
+        val existingItems = snapshot.items
+        val existingIds = existingItems.mapTo(HashSet()) { it.id }
+        val existingTitles = existingItems
+            .map { YouTubeSearchApi.normalizedTitle(it.title) }
+            .filter { it.length >= 6 }
+            .toSet()
+        val tailChannelKey = existingItems.lastOrNull()?.let(TubeShortsFeedGenerator::channelKey)
+        val activeQuery = snapshot.query
+
+        _isLoadingMoreShorts.value = true
+        loadMoreShortsJob?.cancel()
+        loadMoreShortsJob = viewModelScope.launch {
+            try {
+                val nextBatch = browseShorts(
+                    query = activeQuery,
+                    excludeIds = existingIds,
+                    excludeTitles = existingTitles,
+                    previousTailChannelKey = tailChannelKey
+                ).filter { it.id !in existingIds }
+
+                if (nextBatch.isNotEmpty()) {
+                    _state.update { current ->
+                        if (current.mode == FeedMode.SHORTS && current.query == activeQuery) {
+                            current.copy(items = (current.items + nextBatch).distinctBy { it.id })
+                        } else current
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                YouTubeSearchApi.logError("shorts/loadMore", e)
+            } finally {
+                _isLoadingMoreShorts.value = false
+            }
+        }
     }
 
     private suspend fun loadDownloads(): List<TubeVideo> {

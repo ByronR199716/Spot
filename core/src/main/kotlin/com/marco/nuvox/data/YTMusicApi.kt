@@ -35,7 +35,9 @@ import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 
 // --- Modelos para la pantalla de artista estilo Spotify ---
 
@@ -189,7 +191,8 @@ data class VideoPlaybackCandidate(
     val url: String,
     val height: Int,
     val audioUrl: String? = null,
-    val codec: String? = null
+    val codec: String? = null,
+    val isLive: Boolean = false
 )
 
 data class VideoPlaybackSources(
@@ -198,7 +201,10 @@ data class VideoPlaybackSources(
     val videoOnlyHeight: Int?,
     val audioUrl: String?,
     val subtitles: List<SubtitlePlaybackTrack> = emptyList(),
-    val candidates: List<VideoPlaybackCandidate> = emptyList()
+    val candidates: List<VideoPlaybackCandidate> = emptyList(),
+    val isLive: Boolean = false,
+    val hlsUrl: String? = null,
+    val dashUrl: String? = null
 )
 
 // --- Modelos para Podcasts ---
@@ -1477,6 +1483,16 @@ object YTMusicApi {
             val extractor = youtube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
             extractor.fetchPage()
 
+            val streamType = runCatching { extractor.streamType }.getOrNull()
+            if (streamType == StreamType.LIVE_STREAM || streamType == StreamType.AUDIO_LIVE_STREAM) {
+                val liveManifest = runCatching { extractor.hlsUrl }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: runCatching { extractor.dashMpdUrl }.getOrNull()?.takeIf { it.isNotBlank() }
+                if (liveManifest != null) {
+                    PlatformLog.d("NuvoxAudio", "Stream en vivo detectado (manifest HLS/DASH) para $videoId")
+                    return liveManifest
+                }
+            }
+
             // Nivel 1: Pistas de solo audio de NewPipe
             val allAudio = extractor.audioStreams.orEmpty()
             val candidatos = preferOriginalAudio(allAudio).sortedByDescending { quality.rank(it.averageBitrate) }
@@ -1612,6 +1628,15 @@ object YTMusicApi {
                 if (streamingData == null) {
                     PlatformLog.d("NuvoxAudio", "Cliente ${c.name} sin streamingData (status=$status) para $videoId")
                     continue
+                }
+                val isLiveContent = json.optJSONObject("videoDetails")?.optBoolean("isLiveContent") == true
+                if (isLiveContent) {
+                    val liveManifest = streamingData.optString("hlsManifestUrl", "").takeIf { it.isNotBlank() }
+                        ?: streamingData.optString("dashManifestUrl", "").takeIf { it.isNotBlank() }
+                    if (liveManifest != null) {
+                        PlatformLog.d("NuvoxAudio", "Nivel 3 (${c.name}) manifest en vivo OK para $videoId")
+                        return liveManifest
+                    }
                 }
 
                 // 3a. Buscar en adaptiveFormats (audio puro)
@@ -1763,6 +1788,82 @@ object YTMusicApi {
         return null
     }
 
+    fun isLiveStreamUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val lower = url.lowercase()
+        return lower.contains(".m3u8") ||
+            lower.contains("/manifest/hls") ||
+            lower.contains(".mpd") ||
+            lower.contains("/manifest/dash") ||
+            lower.contains("source=yt_live_broadcast") ||
+            lower.contains("yt_premiere_broadcast")
+    }
+
+    private data class LiveManifestPair(val hlsUrl: String?, val dashUrl: String?)
+
+    private fun extractLiveManifestFallbackInnertube(videoId: String): LiveManifestPair? {
+        val clients = listOf(
+            Triple(
+                "IOS",
+                "19.45.4",
+                "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)"
+            ),
+            Triple(
+                "VISIONOS",
+                "0.1",
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+            ),
+            Triple(
+                "ANDROID_VR",
+                "1.60.19",
+                "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            )
+        )
+        var foundHls: String? = null
+        var foundDash: String? = null
+        for ((clientName, clientVersion, userAgent) in clients) {
+            try {
+                val url = URI.create("https://www.youtube.com/youtubei/v1/player?prettyPrint=false").toURL()
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("User-Agent", userAgent)
+                    setRequestProperty("X-Goog-Api-Format-Version", "2")
+                }
+                val payload = """
+                    {
+                        "videoId": "$videoId",
+                        "context": {
+                            "client": {
+                                "clientName": "$clientName",
+                                "clientVersion": "$clientVersion",
+                                "hl": "es-419",
+                                "gl": "$catalogCountry"
+                            }
+                        },
+                        "contentCheckOk": true,
+                        "racyCheckOk": true
+                    }
+                """.trimIndent()
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                if (conn.responseCode !in 200..299) continue
+                val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(response)
+                val streamingData = json.optJSONObject("streamingData") ?: continue
+                val hls = streamingData.optString("hlsManifestUrl", "").takeIf { it.isNotBlank() }
+                val dash = streamingData.optString("dashManifestUrl", "").takeIf { it.isNotBlank() }
+                if (foundHls == null && hls != null) foundHls = hls
+                if (foundDash == null && dash != null) foundDash = dash
+                if (foundHls != null) break
+            } catch (_: Exception) {
+            }
+        }
+        return if (foundHls != null || foundDash != null) LiveManifestPair(foundHls, foundDash) else null
+    }
+
     suspend fun getVideoSources(videoId: String, maxHeight: Int = 720): VideoPlaybackSources? =
         OkHttpDownloaderImpl.cancellableExtraction { extractVideoSourcesFromNewPipe(videoId, maxHeight) }
 
@@ -1775,8 +1876,20 @@ object YTMusicApi {
             val extractor = youtube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
             extractor.fetchPage()
 
-            val progressiveStreams = extractor.videoStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
-            val adaptiveStreams = extractor.videoOnlyStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
+            val streamType = runCatching { extractor.streamType }.getOrNull()
+            val lengthSec = runCatching { extractor.length }.getOrDefault(0L)
+            val rawHlsUrl = runCatching { extractor.hlsUrl }.getOrNull()?.takeIf { it.isNotBlank() }
+            val rawDashUrl = runCatching { extractor.dashMpdUrl }.getOrNull()?.takeIf { it.isNotBlank() }
+            val isLive = streamType == StreamType.LIVE_STREAM ||
+                streamType == StreamType.AUDIO_LIVE_STREAM ||
+                (lengthSec <= 0L && (rawHlsUrl != null || rawDashUrl != null))
+
+            val progressiveStreams = runCatching {
+                extractor.videoStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
+            }.getOrDefault(emptyList())
+            val adaptiveStreams = runCatching {
+                extractor.videoOnlyStreams.filter { it.isUrl && !it.content.isNullOrBlank() }
+            }.getOrDefault(emptyList())
             val progressive = progressiveStreams.maxByOrNull { it.height }
 
             val videoOnly = adaptiveStreams
@@ -1785,13 +1898,21 @@ object YTMusicApi {
                     compareBy({ it.height }, { if (it.format == MediaFormat.MPEG_4) 1 else 0 })
                 )
 
-            val audioCandidates = preferOriginalAudio(extractor.audioStreams.filter { it.isUrl })
+            val audioCandidates = runCatching {
+                preferOriginalAudio(extractor.audioStreams.filter { it.isUrl })
+            }.getOrDefault(emptyList())
             val m4aCandidates = audioCandidates.filter { it.format == MediaFormat.M4A }
             val audio = (if (videoOnly?.format == MediaFormat.MPEG_4 && m4aCandidates.isNotEmpty())
                 m4aCandidates else audioCandidates
                     ).maxByOrNull { it.averageBitrate }
 
-            if (progressive == null && adaptiveStreams.isEmpty()) return null
+            val fallbackLiveManifests = if (isLive && rawHlsUrl == null && rawDashUrl == null) {
+                extractLiveManifestFallbackInnertube(videoId)
+            } else null
+            val hlsUrl = rawHlsUrl ?: fallbackLiveManifests?.hlsUrl
+            val dashUrl = rawDashUrl ?: fallbackLiveManifests?.dashUrl
+
+            if (progressive == null && adaptiveStreams.isEmpty() && hlsUrl == null && dashUrl == null) return null
 
             // Subtítulos WebVTT: Media3 los descarga y los muestra al activarlos
             // desde el botón de subtítulos.
@@ -1809,13 +1930,39 @@ object YTMusicApi {
                 }.distinctBy { it.languageTag }
             }.getOrDefault(emptyList())
 
-            VideoPlaybackSources(
-                progressiveUrl = progressive?.content,
-                videoOnlyUrl = videoOnly?.content,
-                videoOnlyHeight = videoOnly?.height,
-                audioUrl = audio?.content,
-                subtitles = subtitles,
-                candidates = buildList {
+            val candidates = if (isLive) {
+                val hlsVariants = progressiveStreams.filter { stream ->
+                    stream.deliveryMethod == DeliveryMethod.HLS ||
+                        stream.content.contains(".m3u8", ignoreCase = true) ||
+                        stream.content.contains("/manifest/hls", ignoreCase = true)
+                }
+                buildList {
+                    for (stream in hlsVariants) {
+                        add(VideoPlaybackCandidate(stream.content, stream.height, codec = stream.codec, isLive = true))
+                    }
+                    if (hlsUrl != null) {
+                        add(VideoPlaybackCandidate(hlsUrl, 0, isLive = true))
+                    }
+                    if (dashUrl != null) {
+                        add(VideoPlaybackCandidate(dashUrl, 0, isLive = true))
+                    }
+                    if (isEmpty()) {
+                        for (stream in progressiveStreams) {
+                            add(VideoPlaybackCandidate(stream.content, stream.height, codec = stream.codec, isLive = true))
+                        }
+                        for (stream in adaptiveStreams.sortedByDescending { it.format == MediaFormat.MPEG_4 }) {
+                            val preferredAudio = audioCandidates.sortedWith(
+                                compareByDescending<AudioStream> { stream.format == MediaFormat.MPEG_4 && it.format == MediaFormat.M4A }
+                                    .thenByDescending { it.averageBitrate }
+                            ).distinctBy { it.format }.take(2)
+                            for (track in preferredAudio) {
+                                add(VideoPlaybackCandidate(stream.content, stream.height, track.content, stream.codec, isLive = true))
+                            }
+                        }
+                    }
+                }.distinct()
+            } else {
+                buildList {
                     for (stream in progressiveStreams) {
                         add(VideoPlaybackCandidate(stream.content, stream.height, codec = stream.codec))
                     }
@@ -1829,9 +1976,38 @@ object YTMusicApi {
                         }
                     }
                 }.distinct()
+            }
+
+            VideoPlaybackSources(
+                progressiveUrl = if (isLive) (hlsUrl ?: dashUrl ?: progressive?.content) else progressive?.content,
+                videoOnlyUrl = if (isLive && (hlsUrl != null || dashUrl != null)) null else videoOnly?.content,
+                videoOnlyHeight = if (isLive && (hlsUrl != null || dashUrl != null)) null else videoOnly?.height,
+                audioUrl = if (isLive && (hlsUrl != null || dashUrl != null)) (hlsUrl ?: dashUrl) else audio?.content,
+                subtitles = subtitles,
+                candidates = candidates,
+                isLive = isLive,
+                hlsUrl = hlsUrl,
+                dashUrl = dashUrl
             )
         } catch (e: Exception) {
             PlatformLog.e("NuvoxVideo", "Fallo extrayendo video: ${e.message}", e)
+            val fallback = extractLiveManifestFallbackInnertube(videoId)
+            if (fallback != null) {
+                val primary = fallback.hlsUrl ?: fallback.dashUrl
+                return VideoPlaybackSources(
+                    progressiveUrl = primary,
+                    videoOnlyUrl = null,
+                    videoOnlyHeight = null,
+                    audioUrl = primary,
+                    candidates = buildList {
+                        fallback.hlsUrl?.let { add(VideoPlaybackCandidate(it, 0, isLive = true)) }
+                        fallback.dashUrl?.let { add(VideoPlaybackCandidate(it, 0, isLive = true)) }
+                    },
+                    isLive = true,
+                    hlsUrl = fallback.hlsUrl,
+                    dashUrl = fallback.dashUrl
+                )
+            }
             null
         }
     }

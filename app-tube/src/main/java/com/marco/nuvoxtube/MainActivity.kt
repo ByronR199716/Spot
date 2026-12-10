@@ -224,6 +224,7 @@ fun NuvoxTubeApp(
     viewModel: TubeViewModel = viewModel()
 ) {
     val feed by viewModel.state.collectAsStateWithLifecycle()
+    val isLoadingMoreShorts by viewModel.isLoadingMoreShorts.collectAsStateWithLifecycle()
     val playerState by playerController.state.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedIds.collectAsStateWithLifecycle()
@@ -454,6 +455,10 @@ fun NuvoxTubeApp(
                             controller = playerController,
                             likedIds = likedIds,
                             viewModel = viewModel,
+                            isLoadingMore = isLoadingMoreShorts,
+                            isRefreshing = feed.isLoading && feed.items.isNotEmpty(),
+                            onLoadMore = viewModel::loadMoreShorts,
+                            onRefresh = viewModel::refresh,
                             onSearch = searchFromShorts,
                             onOpenPlayer = openShortInPlayer,
                             onDownload = { downloadTarget = it },
@@ -473,11 +478,18 @@ fun NuvoxTubeApp(
                         .padding(innerPadding)
                 ) {
                     if (feed.mode == FeedMode.LIBRARY) {
-                        val accountState by viewModel.accountState.collectAsState()
+                        val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+                        val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+                        val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
                         TubeAccountCard(
                             state = accountState,
+                            accounts = accounts,
+                            activeAccountId = activeAccountId,
                             onLogin = viewModel::openLogin,
+                            onAddAccount = viewModel::openLogin,
+                            onSwitchAccount = viewModel::switchAccount,
                             onSync = { viewModel.syncAccount() },
+                            onRemoveAccount = viewModel::removeAccount,
                             onLogout = viewModel::logout
                         )
                         TubeLibraryTabs(
@@ -639,14 +651,22 @@ fun NuvoxTubeApp(
             exit = slideOutVertically(targetOffsetY = { it })
         ) {
             shortsTarget?.let { opening ->
+                val overlayScope = rememberCoroutineScope()
                 val initialVideos = remember(opening.id, externalShort) {
                     if (externalShort || feed.items.none { it.id == opening.id }) listOf(opening)
                     else feed.items
                 }
                 var extraShorts by remember(opening.id, externalShort) { mutableStateOf(emptyList<TubeVideo>()) }
+                var loadingExtraMore by remember(opening.id, externalShort) { mutableStateOf(false) }
                 LaunchedEffect(opening.id, externalShort) {
                     if (externalShort) {
-                        extraShorts = loadExternalLink { viewModel.browseShorts() }.orEmpty()
+                        viewModel.markShortSeen(opening)
+                        extraShorts = loadExternalLink {
+                            viewModel.browseShorts(
+                                excludeIds = setOf(opening.id),
+                                previousTailChannelKey = TubeShortsFeedGenerator.channelKey(opening)
+                            )
+                        }.orEmpty()
                     }
                 }
                 val videos = remember(initialVideos, extraShorts) {
@@ -660,6 +680,29 @@ fun NuvoxTubeApp(
                         controller = playerController,
                         likedIds = likedIds,
                         viewModel = viewModel,
+                        isLoadingMore = loadingExtraMore,
+                        onLoadMore = {
+                            if (!loadingExtraMore && videos.isNotEmpty()) {
+                                loadingExtraMore = true
+                                val currentIds = videos.mapTo(HashSet()) { it.id }
+                                val tailKey = videos.lastOrNull()?.let(TubeShortsFeedGenerator::channelKey)
+                                overlayScope.launch {
+                                    try {
+                                        val more = loadExternalLink {
+                                            viewModel.browseShorts(
+                                                excludeIds = currentIds,
+                                                previousTailChannelKey = tailKey
+                                            )
+                                        }.orEmpty().filter { it.id !in currentIds }
+                                        if (more.isNotEmpty()) {
+                                            extraShorts = (extraShorts + more).distinctBy { it.id }
+                                        }
+                                    } finally {
+                                        loadingExtraMore = false
+                                    }
+                                }
+                            }
+                        },
                         onSearch = searchFromShorts,
                         onOpenPlayer = openShortInPlayer,
                         onDownload = { downloadTarget = it },
@@ -723,7 +766,9 @@ fun NuvoxTubeApp(
         )
     }
     if (showSettings) {
-        val accountState by viewModel.accountState.collectAsState()
+        val accountState by viewModel.accountState.collectAsStateWithLifecycle()
+        val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+        val activeAccountId by viewModel.activeAccountId.collectAsStateWithLifecycle()
         BackHandler { showSettings = false }
         TubeSettingsScreen(
             playerState = playerState,
@@ -738,16 +783,20 @@ fun NuvoxTubeApp(
             },
             onClearHistory = viewModel::clearHistory,
             accountState = accountState,
+            accounts = accounts,
+            activeAccountId = activeAccountId,
             onLoginClick = {
                 showSettings = false
                 viewModel.openLogin()
             },
+            onSwitchAccount = viewModel::switchAccount,
             onSyncAccount = { viewModel.syncAccount() },
+            onRemoveAccount = viewModel::removeAccount,
             onLogout = viewModel::logout,
             onClose = { showSettings = false }
         )
     }
-    val showLogin by viewModel.showLogin.collectAsState()
+    val showLogin by viewModel.showLogin.collectAsStateWithLifecycle()
     if (showLogin) {
         TubeLoginScreen(
             onLoginSuccess = viewModel::onLoginCompleted,
@@ -836,6 +885,10 @@ private fun TubeShortsScreen(
     controller: TubePlayerController,
     likedIds: Set<String>,
     viewModel: TubeViewModel,
+    isLoadingMore: Boolean = false,
+    isRefreshing: Boolean = false,
+    onLoadMore: (() -> Unit)? = null,
+    onRefresh: (() -> Unit)? = null,
     onSearch: (String) -> Unit,
     onOpenPlayer: (TubeVideo) -> Unit,
     onDownload: (TubeVideo) -> Unit,
@@ -847,18 +900,37 @@ private fun TubeShortsScreen(
     val context = LocalContext.current
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val savedIds by viewModel.watchLaterIds.collectAsStateWithLifecycle()
+    val currentVideos by rememberUpdatedState(videos)
 
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, videos.lastIndex),
-        pageCount = { videos.size }
+        pageCount = { currentVideos.size }
     )
+
+    val headId = videos.firstOrNull()?.id
+    var observedHeadId by remember { mutableStateOf(headId) }
+    LaunchedEffect(headId) {
+        if (headId != null && observedHeadId != null && headId != observedHeadId) {
+            pagerState.scrollToPage(initialIndex.coerceIn(0, videos.lastIndex))
+        }
+        observedHeadId = headId
+    }
 
     BackHandler(onBack = onClose)
 
     val selectedVideo = videos.getOrNull(pagerState.currentPage)
     var sheet by remember(selectedVideo?.id) { mutableStateOf<ShortsSheet?>(null) }
     LaunchedEffect(selectedVideo?.id, controller) {
-        selectedVideo?.let(controller::playShort)
+        selectedVideo?.let { video ->
+            viewModel.markShortSeen(video)
+            controller.playShort(video)
+        }
+    }
+    LaunchedEffect(pagerState.currentPage, videos.size, isLoadingMore) {
+        val remaining = videos.size - 1 - pagerState.currentPage
+        if (videos.isNotEmpty() && !isLoadingMore && remaining <= 5) {
+            onLoadMore?.invoke()
+        }
     }
     val nextVideo = videos.getOrNull(pagerState.settledPage + 1)
     LaunchedEffect(nextVideo?.id, state.qualityHeight, state.audioOnly, controller) {
@@ -868,18 +940,19 @@ private fun TubeShortsScreen(
         onDispose { controller.cancelPrefetch() }
     }
 
-    VerticalPager(
-        state = pagerState,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black),
-        key = { index -> videos[index].id },
-        flingBehavior = PagerDefaults.flingBehavior(
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+        VerticalPager(
             state = pagerState,
-            snapPositionalThreshold = 0.25f
-        )
-    ) { page ->
-        val video = videos[page]
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            key = { index -> currentVideos.getOrNull(index)?.id ?: index },
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapPositionalThreshold = 0.25f
+            )
+        ) { page ->
+            val video = videos.getOrNull(page) ?: return@VerticalPager
         val isActive = page == pagerState.currentPage && state.video?.id == video.id
 
         Box(
@@ -1017,6 +1090,14 @@ private fun TubeShortsScreen(
             }
         }
     }
+        if (isRefreshing || (isLoadingMore && pagerState.currentPage >= (videos.lastIndex - 1).coerceAtLeast(0))) {
+            LinearProgressIndicator(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp),
+                color = TubeRed,
+                trackColor = Color.Transparent
+            )
+        }
+    }
 
     val dismiss = { sheet = null }
     selectedVideo?.let { video ->
@@ -1026,6 +1107,7 @@ private fun TubeShortsScreen(
                 video, state, controller,
                 onOpen = { onOpenPlayer(video) },
                 onDownload = { onDownload(video) },
+                onRefresh = onRefresh,
                 onDismiss = dismiss
             )
             ShortsSheet.DESCRIPTION -> TubeSheet("Descripción", dismiss) {

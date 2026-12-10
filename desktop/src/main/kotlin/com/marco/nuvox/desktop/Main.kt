@@ -27,6 +27,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -84,12 +90,15 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
@@ -107,10 +116,14 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import com.marco.nuvox.data.SpotifyPlaylistImporter
+import com.marco.nuvox.data.UpdatePlatform
 import com.marco.nuvox.ui.PlaylistImportDialog
+import com.marco.nuvox.ui.StartupUpdateNotice
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -119,14 +132,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -137,22 +150,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
@@ -160,8 +184,19 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.Tray
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -171,6 +206,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
@@ -203,6 +239,7 @@ import com.marco.nuvox.data.PodcastsStore
 import com.marco.nuvox.data.RecentSong
 import com.marco.nuvox.data.RecentsStore
 import com.marco.nuvox.data.SavedAlbum
+import com.marco.nuvox.data.SearchDiscoveryCatalog
 import com.marco.nuvox.data.SearchHistoryStore
 import com.marco.nuvox.data.SessionStorage
 import com.marco.nuvox.data.YTMusicApi
@@ -210,7 +247,12 @@ import com.marco.nuvox.data.toFavoriteSong
 import com.marco.nuvox.data.toSearchResult
 import com.marco.nuvox.data.SearchResult
 import com.marco.nuvox.data.SongAlbumInfo
+import java.awt.Desktop
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
+import javax.swing.JFileChooser
+import javax.swing.SwingUtilities
+import javax.swing.filechooser.FileNameExtensionFilter
 import java.awt.datatransfer.StringSelection
 import com.marco.nuvox.player.LyricLine
 import com.marco.nuvox.player.LyricsRepository
@@ -230,10 +272,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -248,14 +292,17 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
-private val Bg @Composable get() = LocalDesktopPalette.current.bg
-private val RailBg @Composable get() = LocalDesktopPalette.current.rail
-private val CardBg @Composable get() = LocalDesktopPalette.current.card
-private val Green @Composable get() = LocalDesktopPalette.current.accent
-private val Muted @Composable get() = LocalDesktopPalette.current.muted
-private val ErrorRed = Color(0xFFFF6B6B)
+internal val Bg @Composable get() = MaterialTheme.colorScheme.surface
+internal val RailBg @Composable get() = MaterialTheme.colorScheme.surfaceContainerLow
+internal val CardBg @Composable get() = MaterialTheme.colorScheme.surfaceContainer
+internal val Green @Composable get() = MaterialTheme.colorScheme.primary
+internal val Muted @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
+internal val ErrorRed = Color(0xFFFF6B6B)
 // Texto principal: blanco. Se fija como color por defecto de TODA la app (ver NuvoxTheme).
-private val TextMain = Color.White
+internal val TextMain @Composable get() = MaterialTheme.colorScheme.onSurface
+private val zoomInKeys = setOf(Key.Equals, Key.Plus, Key.NumPadAdd)
+private val zoomOutKeys = setOf(Key.Minus, Key.NumPadSubtract)
+private val zoomResetKeys = setOf(Key.Zero, Key.NumPad0)
 
 // Carpeta de datos de Nuvox en la PC (%APPDATA%\Nuvox\datastore).
 internal val dataDir: File by lazy {
@@ -352,7 +399,7 @@ private class FileSessionStorage(private val file: File) : SessionStorage {
 
 private val sessionStore: SessionStorage by lazy { FileSessionStorage(File(dataDir.parentFile, "session.json")) }
 
-private data class Song(
+internal data class Song(
     val videoId: String,
     val title: String,
     val artist: String,
@@ -365,41 +412,52 @@ private data class Song(
     val podcastBrowseId: String? = null,
     val description: String? = null,
     val publishedText: String? = null,
-    val durationText: String? = null
-)
+    val durationText: String? = null,
+    val isLive: Boolean = false
+) {
+    val isLiveStream: Boolean
+        get() = isLive || durationText.orEmpty().trim().let { text ->
+            text.equals("EN VIVO", ignoreCase = true) ||
+                text.equals("EN DIRECTO", ignoreCase = true) ||
+                text.equals("LIVE", ignoreCase = true)
+        }
+}
 
 private fun com.marco.nuvoxtube.TubeVideo.asDesktopSong(podcast: Boolean = false) = Song(
-    id, title, channel, thumbnail, durationSeconds,
+    id, title, channel, if (thumbnail.isNotBlank()) thumbnail else "", durationSeconds,
     toFav = { FavoriteSong(id, title, channel, thumbnail, System.currentTimeMillis()) },
-    isPodcastEpisode = podcast
+    isPodcastEpisode = podcast && !isLiveStream,
+    durationText = durationText.ifBlank { null },
+    isLive = isLiveStream
 )
 
 private fun Song.asTubeVideo() = com.marco.nuvoxtube.TubeVideo(
     id = videoId, title = title, channel = artist, thumbnail = thumbnail,
     durationSeconds = durationSec, durationText = durationText.orEmpty(),
-    published = publishedText.orEmpty(), description = description.orEmpty()
+    published = publishedText.orEmpty(), description = description.orEmpty(),
+    isLive = isLiveStream
 )
 
-private fun Song.asSearchResult() = SearchResult(
+internal fun Song.asSearchResult() = SearchResult(
     videoId, title, artist, durationSec, thumbnail, "", durationText.orEmpty(), publishedText.orEmpty()
 )
 
-private enum class Loop { OFF, ALL, ONE }
+internal enum class Loop { OFF, ALL, ONE }
 
 // De dónde viene lo que está sonando: sirve para mostrarlo y para volver a esa pantalla.
-private data class PlaySource(
+internal data class PlaySource(
     val label: String,
     val section: Int? = null,   // 1 = Buscar, 2 = Biblioteca
     val route: Route? = null    // álbum / playlist / artista / podcast
 )
 
-private fun RecentSong.toSong() = Song(
+internal fun RecentSong.toSong() = Song(
     videoId, title, artist, thumbnail, 0,
     toFav = { FavoriteSong(videoId, title, artist, thumbnail, System.currentTimeMillis()) }
 )
 
 // Para escrituras que no se tienen que cancelar cuando se cierra un diálogo o una pantalla.
-private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 private fun FavoriteSong.toSong(): Song = Song(videoId, title, artist, thumbnail, 0, toFav = { this })
 
@@ -446,17 +504,17 @@ private fun PodcastEpisode.toSong(podcastName: String, channelId: String?, fallb
 }
 
 // Búsqueda pedida desde el buscador global de arriba: SearchScreen la ejecuta al abrirse.
-private data class PendingSearch(val query: String, val id: Int)
+internal data class PendingSearch(val query: String, val id: Int)
 
 // Texto y estado del desplegable del buscador global (vive en App para poder dibujarlo encima de todo).
-private class GlobalSearchState {
+internal class GlobalSearchState {
     var text by mutableStateOf("")
     var listOpen by mutableStateOf(false)
 }
 
 private data class Access(val title: String, val subtitle: String, val icon: ImageVector, val onClick: () -> Unit)
 
-private data class CardUi(
+internal data class CardUi(
     val id: String,
     val title: String,
     val subtitle: String,
@@ -466,15 +524,15 @@ private data class CardUi(
     val moodCategory: MoodGenreCategory?
 )
 
-private data class SectionUi(val title: String, val cards: List<CardUi>)
+internal data class SectionUi(val title: String, val cards: List<CardUi>)
 
-private fun HomeSection.toUi() = SectionUi(
+internal fun HomeSection.toUi() = SectionUi(
     title,
     items.map { CardUi(it.id, it.title, it.subtitle, it.thumbnail, it.isWideThumbnail, it.type.toString(), it.moodCategory) }
 )
 
 // Pantallas de detalle que se apilan sobre la sección actual.
-private sealed interface Route {
+internal sealed interface Route {
     data class Album(
         val browseId: String,
         val title: String,
@@ -500,7 +558,12 @@ private sealed interface Route {
         val thumbnail: String = ""
     ) : Route
     data object PodcastsExplore : Route
+    data object PodcastRanking : Route
+    data object PodcastNew : Route
     data class PodcastCategory(val title: String, val query: String, val colorArgb: Long) : Route
+    data object AudiobooksExplore : Route
+    data class AudiobookCategory(val category: SearchDiscoveryCatalog.AudiobookCategorySpec) : Route
+    data object LiveSessions : Route
     data object LaterEpisodes : Route
     // Lote C: "Tus Me gusta" de YouTube Music (cuenta conectada)
     data object YtLikedSongs : Route
@@ -508,7 +571,7 @@ private sealed interface Route {
 
 // ───────────────────────────── Episodios para más tarde (persistencia en disco) ─────────────────────────────
 
-private data class LaterEpisodeItem(
+internal data class LaterEpisodeItem(
     val videoId: String,
     val title: String,
     val podcastName: String,
@@ -629,31 +692,14 @@ private object LaterEpisodesStore {
 
 // ───────────────────────────── Controlador de Podcasts y Episodios ─────────────────────────────
 
-private data class LatestPodcastEpisodeItem(
+internal data class LatestPodcastEpisodeItem(
     val podcastBrowseId: String,
     val podcastTitle: String,
     val podcastThumbnail: String,
     val episode: PodcastEpisode
 )
 
-private data class DesktopPodcastCategory(val title: String, val query: String, val colorArgb: Long)
-
-private val DESKTOP_PODCAST_CATEGORIES = listOf(
-    DesktopPodcastCategory("Argentina", "podcast argentino", 0xFF1E3264L),
-    DesktopPodcastCategory("Noticias", "noticias argentina", 0xFFE8115BL),
-    DesktopPodcastCategory("Fútbol", "fútbol argentino", 0xFF148A08L),
-    DesktopPodcastCategory("Historia", "historia argentina", 0xFFBA5D07L),
-    DesktopPodcastCategory("Humor", "humor argentina", 0xFF8D67ABL),
-    DesktopPodcastCategory("Educación", "educación docentes", 0xFF477D95L),
-    DesktopPodcastCategory("Tecnología", "tecnología podcast", 0xFF509BF5L),
-    DesktopPodcastCategory("Ciencia", "ciencia divulgación", 0xFF006450L),
-    DesktopPodcastCategory("Negocios", "negocios emprendedores", 0xFF7D4B32L),
-    DesktopPodcastCategory("Salud y bienestar", "salud bienestar", 0xFF608108L),
-    DesktopPodcastCategory("Cultura", "cultura argentina", 0xFF8C1932L),
-    DesktopPodcastCategory("Música", "música podcast", 0xFFE13300L)
-)
-
-private class PodcastsController(private val scope: CoroutineScope) {
+internal class PodcastsController(private val scope: CoroutineScope) {
     var followed by mutableStateOf<List<FollowedPodcast>>(emptyList())
         private set
     var followedIds by mutableStateOf<Set<String>>(emptySet())
@@ -834,32 +880,16 @@ private class PodcastsController(private val scope: CoroutineScope) {
     }
 }
 
-private val LocalPodcasts = compositionLocalOf<PodcastsController?> { null }
+internal val LocalPodcasts = compositionLocalOf<PodcastsController?> { null }
 
 // ───────────────────────────── Helper de Playlists (renombrar / reordenar / guardar cola) ─────────────────────────────
-
-private suspend fun rewritePlaylistsOrder(transform: (List<Playlist>) -> List<Playlist>) {
-    val current = try {
-        PlaylistsStore.getPlaylists(dataDir).first()
-    } catch (e: Exception) {
-        return
-    }
-    val updated = transform(current)
-    if (updated == current) return
-    for (pl in current) {
-        PlaylistsStore.deletePlaylist(dataDir, pl.id)
-    }
-    PlaylistsStore.restorePlaylists(dataDir, updated)
-}
 
 private fun renamePlaylistInStore(playlistId: String, newName: String) {
     val clean = newName.trim()
     if (clean.isEmpty()) return
     appScope.launch {
         try {
-            rewritePlaylistsOrder { list ->
-                list.map { if (it.id == playlistId) it.copy(name = clean) else it }
-            }
+            PlaylistsStore.renamePlaylist(dataDir, playlistId, clean)
         } catch (e: Exception) {
         }
     }
@@ -868,15 +898,7 @@ private fun renamePlaylistInStore(playlistId: String, newName: String) {
 private fun movePlaylistInStore(playlistId: String, delta: Int) {
     appScope.launch {
         try {
-            rewritePlaylistsOrder { list ->
-                val idx = list.indexOfFirst { it.id == playlistId }
-                val target = idx + delta
-                if (idx == -1 || target !in list.indices) list
-                else list.toMutableList().apply {
-                    val item = removeAt(idx)
-                    add(target, item)
-                }
-            }
+            PlaylistsStore.movePlaylist(dataDir, playlistId, delta)
         } catch (e: Exception) {
         }
     }
@@ -903,7 +925,16 @@ private fun saveSongsAsNewPlaylist(name: String, songs: List<Song>) {
     }
 }
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun main() {
+    if (System.getProperty("sun.java2d.d3d") == null) {
+        System.setProperty("sun.java2d.d3d", "false")
+    }
+    val resetResult = completePendingDesktopReset(dataDir.parentFile.toPath(), desktopLyricsCacheDirectory().toPath())
+    recordDesktopDiagnostic("Inicio de SpotMusic")
+    SearchDiscoveryCatalog.audiobookDiagnosticLogger = { message ->
+        recordDesktopDiagnostic(message)
+    }
     PlayStatsStore.init(File(dataDir.parentFile, "play_stats.json"))
     // Sin esto, YTMusicApi no sabe dónde guardar la sesión en PC y el login falla.
     YTMusicApi.sessionStorageFactory = { sessionStore }
@@ -922,7 +953,10 @@ fun main() {
         val downloads = remember { DownloadsController(scope) }
         val podcasts = remember { PodcastsController(scope) }
         val player = remember {
-            PlayerController(scope).also { p -> p.localPathOf = { id -> downloads.localPathOf(id) } }
+            PlayerController(scope).also { p ->
+                p.localPathOf = { id -> downloads.localPathOf(id) }
+                if (DesktopLayoutPreferences.restoreSession) p.restoreQueue()
+            }
         }
         val favs = remember { FavoritesController(scope) }
         val account = remember { AccountController(scope) }
@@ -933,86 +967,302 @@ fun main() {
         var logo by remember { mutableStateOf(readDesktopLogo(logoFile)) }
         var logoError by remember { mutableStateOf(false) }
         var partyMode by remember { mutableStateOf(false) }
+        var tubeFullscreen by remember { mutableStateOf(false) }
         // Sube cada vez que se aprieta Ctrl+Espacio: el buscador global lo escucha y toma el foco.
         var focusSearchTick by remember { mutableStateOf(0) }
-        val mainWindowState = rememberWindowState(size = DpSize(1360.dp, 860.dp))
+        var navigationShortcut by remember { mutableStateOf<DesktopShortcut?>(null) }
+        var editingText by remember { mutableStateOf(false) }
+        val textInput = remember {
+            PlatformTextInputInterceptor { request, next ->
+                editingText = true
+                try {
+                    next.startInputMethod(request)
+                } finally {
+                    editingText = false
+                }
+            }
+        }
+        val savedBounds = remember { restoredDesktopBounds() }
+        val mainWindowState = rememberWindowState(
+            size = savedBounds?.let { DpSize(it.width.dp, it.height.dp) } ?: DpSize(1360.dp, 860.dp),
+            position = savedBounds?.let { WindowPosition(it.x.dp, it.y.dp) } ?: WindowPosition.PlatformDefault
+        )
         var mainWindow by remember { mutableStateOf<ComposeWindow?>(null) }
+        var preFullscreenSnapshot by remember { mutableStateOf<DesktopWindowGeometrySnapshot?>(null) }
+        var lastNormalFloatingBounds by remember {
+            mutableStateOf(savedBounds?.let { java.awt.Rectangle(it.x, it.y, it.width, it.height) })
+        }
+        fun setTubeFullscreen(enabled: Boolean) {
+            if (tubeFullscreen == enabled) return
+            if (enabled) {
+                val win = mainWindow
+                val currentPlacement = mainWindowState.placement
+                val liveBounds = win?.bounds?.takeIf { it.width > 0 && it.height > 0 }?.let { java.awt.Rectangle(it) }
+                if (currentPlacement == WindowPlacement.Floating && liveBounds != null) {
+                    lastNormalFloatingBounds = liveBounds
+                }
+                val savedPos = if (currentPlacement == WindowPlacement.Floating && liveBounds != null) {
+                    WindowPosition.Absolute(liveBounds.x.dp, liveBounds.y.dp)
+                } else {
+                    mainWindowState.position
+                }
+                val savedSize = if (currentPlacement == WindowPlacement.Floating && liveBounds != null) {
+                    DpSize(liveBounds.width.dp, liveBounds.height.dp)
+                } else {
+                    mainWindowState.size
+                }
+                preFullscreenSnapshot = DesktopWindowGeometrySnapshot(
+                    placement = resolveDesktopWindowPlacement(
+                        current = currentPlacement,
+                        partyMode = false,
+                        tubeFullscreen = false,
+                        restoredPlacement = if (currentPlacement == WindowPlacement.Maximized) {
+                            WindowPlacement.Maximized
+                        } else {
+                            WindowPlacement.Floating
+                        }
+                    ),
+                    position = savedPos,
+                    size = savedSize,
+                    awtBounds = if (currentPlacement == WindowPlacement.Floating) liveBounds else lastNormalFloatingBounds,
+                    floatingFallbackBounds = lastNormalFloatingBounds
+                )
+                tubeFullscreen = true
+                if (!mainWindowState.isMinimized) {
+                    enterBorderlessFullscreen(win, mainWindowState)
+                }
+            } else {
+                val snapshot = preFullscreenSnapshot
+                preFullscreenSnapshot = null
+                tubeFullscreen = false
+                if (!mainWindowState.isMinimized) {
+                    exitBorderlessFullscreen(mainWindow, mainWindowState, snapshot)
+                }
+            }
+        }
+        LaunchedEffect(partyMode, tubeFullscreen, mainWindowState.isMinimized) {
+            if (mainWindowState.isMinimized) return@LaunchedEffect
+            if (tubeFullscreen) {
+                enterBorderlessFullscreen(mainWindow, mainWindowState)
+            } else if (!partyMode && mainWindowState.placement == WindowPlacement.Fullscreen) {
+                mainWindowState.placement = WindowPlacement.Floating
+                revalidateDesktopWindow(mainWindow)
+            }
+        }
+        LaunchedEffect(mainWindowState, DesktopLayoutPreferences.rememberWindow) {
+            snapshotFlow { Triple(mainWindowState.position, mainWindowState.size, mainWindowState.placement) }
+                .collectLatest { (position, size, placement) ->
+                    delay(350)
+                    if (!tubeFullscreen && !partyMode && placement == WindowPlacement.Floating && position is WindowPosition.Absolute) {
+                        val x = position.x.value.toInt()
+                        val y = position.y.value.toInt()
+                        val w = size.width.value.toInt()
+                        val h = size.height.value.toInt()
+                        if (w > 0 && h > 0) {
+                            lastNormalFloatingBounds = java.awt.Rectangle(x, y, w, h)
+                            if (DesktopLayoutPreferences.rememberWindow) {
+                                DesktopLayoutPreferences.windowBounds = listOf(x, y, w, h).joinToString(",")
+                            }
+                        }
+                    }
+                }
+        }
+        var miniManual by remember { mutableStateOf(false) }
+        var miniDismissed by remember(mainWindowState.isMinimized) { mutableStateOf(false) }
+        val tubeMini = account.tubeState.miniPlayback
+        val miniVisible = shouldShowDesktopMiniPlayer(
+            manual = miniManual,
+            minimized = mainWindowState.isMinimized,
+            enabled = DesktopPreferences.miniPlayerOnMinimize,
+            dismissed = miniDismissed,
+            hasMusic = player.current != null,
+            hasTubeVideo = tubeMini != null
+        )
+        fun dismissMini() {
+            miniManual = false
+            miniDismissed = true
+        }
+        fun handleShortcut(
+            event: androidx.compose.ui.input.key.KeyEvent,
+            editing: Boolean,
+            playback: Boolean? = null,
+            miniTube: TubeMiniPlayback? = null
+        ): Boolean {
+            if (event.type != KeyEventType.KeyDown) return false
+            val chord = event.desktopChord() ?: return false
+            val action = DesktopLayoutPreferences.shortcuts.actionFor(chord, editing) ?: return false
+            if (playback != null && action.playback != playback) return false
+            when (action) {
+                DesktopShortcut.PLAY -> if (miniTube != null) miniTube.playback.toggle?.invoke() else player.togglePlay()
+                DesktopShortcut.NEXT -> if (miniTube != null) miniTube.next?.invoke() else player.next()
+                DesktopShortcut.PREVIOUS -> if (miniTube != null) miniTube.previous?.invoke() else player.previous()
+                DesktopShortcut.VOLUME_UP -> player.setVolumeLevel((player.volume + 5).coerceAtMost(100f))
+                DesktopShortcut.VOLUME_DOWN -> player.setVolumeLevel((player.volume - 5).coerceAtLeast(0f))
+                DesktopShortcut.MUTE -> player.toggleMute()
+                DesktopShortcut.MINI -> if (miniVisible) dismissMini() else miniManual = true
+                else -> {
+                    if (tubeFullscreen) setTubeFullscreen(false)
+                    partyMode = false
+                    mainWindowState.isMinimized = false
+                    mainWindow?.toFront()
+                    mainWindow?.requestFocus()
+                    if (action == DesktopShortcut.SEARCH) focusSearchTick++ else navigationShortcut = action
+                }
+            }
+            return true
+        }
+        val closeApp = {
+            player.release()
+            recordDesktopDiagnostic("Cierre de SpotMusic")
+            exitApplication()
+        }
+        LaunchedEffect(player, DesktopLayoutPreferences.preamp, DesktopLayoutPreferences.normalizeVolume) {
+            player.applyAudioFilters()
+        }
+        LaunchedEffect(DesktopLayoutPreferences.imageCacheMiB) {
+            updateDesktopImageCacheLimit(DesktopLayoutPreferences.imageCacheMiB)
+        }
+        val icon = BitmapPainter(useResource(logo.resource, ::loadImageBitmap))
+        val hiddenInTray = DesktopLayoutPreferences.minimizeToTray && java.awt.SystemTray.isSupported() &&
+            mainWindowState.isMinimized
+        if (hiddenInTray) {
+            val restore = { mainWindowState.isMinimized = false }
+            Tray(icon, tooltip = "SpotMusic", onAction = { restore() }) {
+                Item("Restaurar SpotMusic", onClick = restore)
+                Item("Salir de SpotMusic", onClick = closeApp)
+            }
+        }
 
         Window(
-            onCloseRequest = {
-                player.release()
-                exitApplication()
-            },
+            onCloseRequest = closeApp,
+            undecorated = true,
+            resizable = !tubeFullscreen,
             title = "SpotMusic",
-            icon = BitmapPainter(useResource(logo.resource, ::loadImageBitmap)),
+            icon = icon,
             state = mainWindowState,
-            // Ctrl+Espacio = ir al buscador. Espacio solo = pausa/play (si hay un campo de texto
-            // con foco, él se queda con la tecla).
-            onKeyEvent = { ev ->
+            visible = !hiddenInTray,
+            onPreviewKeyEvent = { ev ->
                 when {
                     partyMode && ev.type == KeyEventType.KeyDown && ev.key == Key.Escape -> {
                         partyMode = false
                         true
                     }
-                    ev.type == KeyEventType.KeyDown && ev.key == Key.Spacebar && ev.isCtrlPressed -> {
-                        partyMode = false
-                        focusSearchTick += 1
+                    tubeFullscreen && ev.type == KeyEventType.KeyDown && ev.key == Key.Escape -> {
+                        setTubeFullscreen(false)
                         true
                     }
-                    ev.key == Key.Spacebar && ev.type == KeyEventType.KeyDown -> {
-                        player.togglePlay()
+                    ev.type == KeyEventType.KeyDown && ev.isCtrlPressed &&
+                        (ev.key in zoomInKeys || ev.key in zoomOutKeys || ev.key in zoomResetKeys) -> {
+                        DesktopLayoutPreferences.uiScale = when (ev.key) {
+                            in zoomInKeys -> (DesktopLayoutPreferences.uiScale + 5).coerceAtMost(150)
+                            in zoomOutKeys -> (DesktopLayoutPreferences.uiScale - 5).coerceAtLeast(75)
+                            else -> 100
+                        }
                         true
                     }
-                    else -> false
+                    else -> handleShortcut(ev, editingText, playback = false)
                 }
-            }
+            },
+            onKeyEvent = { handleShortcut(it, editingText, playback = true) }
         ) {
             DisposableEffect(window) {
+                window.minimumSize = java.awt.Dimension(560, 420)
+                configureUndecoratedDesktopWindow(window)
                 mainWindow = window
                 onDispose { mainWindow = null }
             }
             NuvoxTheme(palette) {
-                CompositionLocalProvider(
-                    LocalDownloads provides downloads,
-                    LocalPodcasts provides podcasts
+                DesktopWindowFrame(
+                    windowState = mainWindowState,
+                    showTitleBar = !partyMode && !tubeFullscreen,
+                    onClose = closeApp
                 ) {
-                  // Pantalla de código de SpotMusic: sin código válido no se ve la app.
-                  DesktopAccessGate(onLocked = { player.clearQueue() }) {
-                    App(
-                        owner = window,
-                        player = player,
-                        favs = favs,
-                        account = account,
-                        selectedPalette = palette,
-                        paletteError = paletteError,
-                        selectedLogo = logo,
-                        logoError = logoError,
-                        onPalette = { selected ->
-                            paletteError = !saveDesktopPalette(paletteFile, selected)
-                            if (!paletteError) palette = selected
-                        },
-                        onLogo = { selected ->
-                            logoError = !saveDesktopLogo(logoFile, selected)
-                            if (!logoError) logo = selected
-                        },
-                        partyMode = partyMode,
-                        onPartyMode = { partyMode = it },
-                        focusSearchTick = focusSearchTick
-                    )
-                  }
+                    val density = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(density.density * (DesktopLayoutPreferences.uiScale / 100f), density.fontScale),
+                        LocalDownloads provides downloads,
+                        LocalPodcasts provides podcasts
+                    ) {
+                        // Pantalla de código de SpotMusic: sin código válido no se ve la app.
+                        DesktopAccessGate(onLocked = { player.clearQueue() }) {
+                        InterceptPlatformTextInput(textInput) { App(
+                            owner = window,
+                            player = player,
+                            favs = favs,
+                            account = account,
+                            selectedPalette = palette,
+                            paletteError = paletteError,
+                            selectedLogo = logo,
+                            logoError = logoError,
+                            onPalette = { selected ->
+                                paletteError = !saveDesktopPalette(paletteFile, selected)
+                                if (!paletteError) palette = selected
+                            },
+                            onLogo = { selected ->
+                                logoError = !saveDesktopLogo(logoFile, selected)
+                                if (!logoError) logo = selected
+                            },
+                            partyMode = partyMode,
+                            onPartyMode = { enabled ->
+                                if (enabled && tubeFullscreen) setTubeFullscreen(false)
+                                partyMode = enabled
+                            },
+                            isFullscreen = tubeFullscreen || mainWindowState.placement == WindowPlacement.Fullscreen,
+                            onToggleFullscreen = {
+                                mainWindowState.placement = togglePartyWindowPlacement(mainWindowState.placement)
+                            },
+                            tubeFullscreen = tubeFullscreen,
+                            onTubeFullscreen = ::setTubeFullscreen,
+                            focusSearchTick = focusSearchTick,
+                            navigationShortcut = navigationShortcut,
+                            onShortcutHandled = { navigationShortcut = null },
+                            resetResult = resetResult,
+                            onFactoryReset = { includeDownloads, files ->
+                                try {
+                                    reopenForDesktopReset(dataDir.parentFile.toPath(), includeDownloads, files)
+                                    closeApp()
+                                    null
+                                } catch (_: java.io.IOException) {
+                                    "No se pudo volver a abrir SpotMusic. Tus datos siguen en su lugar."
+                                }
+                            },
+                        ) }
+                        }
+                    }
                 }
             }
         }
         mainWindow?.let { owner ->
-            DesktopMiniPlayerWindow(owner, mainWindowState, DesktopPreferences.miniPlayerOnMinimize) { restore, dismiss ->
+            DesktopMiniPlayerWindow(owner, mainWindowState, miniVisible, ::dismissMini,
+                onKeyEvent = { handleShortcut(it, false, miniTube = tubeMini) }) { restore, dismiss ->
                 NuvoxTheme(palette) {
                     val song = player.current
                     val length = player.lengthMs.takeIf { it > 0 } ?: song?.durationSec?.times(1_000L) ?: 0L
-                    DesktopMiniPlayerCard(
+                    if (tubeMini != null) {
+                        val playback = tubeMini.playback
+                        DesktopMiniPlayerCard(
+                            title = tubeMini.video.title,
+                            artist = tubeMini.video.channel.orEmpty(),
+                            artwork = tubeMini.video.thumbnail,
+                            progress = if (!playback.isLive && !tubeMini.video.isLiveStream && playback.duration > 0) {
+                                (playback.position.toFloat() / playback.duration).coerceIn(0f, 1f)
+                            } else 0f,
+                            isPlaying = playback.playing,
+                            loading = playback.loading,
+                            onPrevious = tubeMini.previous,
+                            onToggle = { playback.toggle?.invoke() },
+                            animateProgress = true,
+                            onNext = tubeMini.next,
+                            onRestore = restore,
+                            onClose = dismiss
+                        )
+                    } else DesktopMiniPlayerCard(
                         title = song?.title,
                         artist = song?.artist.orEmpty(),
                         artwork = song?.thumbnail.orEmpty(),
-                        progress = if (length > 0) (player.positionMs.toFloat() / length).coerceIn(0f, 1f) else 0f,
+                        progress = if (!player.isCurrentLive && song?.isLiveStream != true && length > 0) {
+                            (player.positionMs.toFloat() / length).coerceIn(0f, 1f)
+                        } else 0f,
                         isPlaying = player.isPlaying,
                         loading = player.loading,
                         onPrevious = player::previous,
@@ -1029,7 +1279,7 @@ fun main() {
 
 // ───────────────────────────── Favoritos ─────────────────────────────
 
-private class FavoritesController(private val scope: CoroutineScope) {
+internal class FavoritesController(private val scope: CoroutineScope) {
     var songs by mutableStateOf<List<Song>>(emptyList())
         private set
     var ids by mutableStateOf<Set<String>>(emptySet())
@@ -1087,12 +1337,12 @@ private class FavoritesController(private val scope: CoroutineScope) {
 
 // ───────────────────────────── Descargas (offline) ─────────────────────────────
 
-private data class Notice(val text: String, val error: Boolean)
+internal data class Notice(val text: String, val error: Boolean)
 
 // Se baja de a trozos de 8 MB: googlevideo frena los pedidos de archivos enteros.
 
 
-private class DownloadsController(private val scope: CoroutineScope) {
+internal class DownloadsController(private val scope: CoroutineScope) {
     /** Descargas que existen de verdad en el disco, las más nuevas primero. */
     var items by mutableStateOf<List<DownloadedSong>>(emptyList())
         private set
@@ -1225,75 +1475,9 @@ private class DownloadsController(private val scope: CoroutineScope) {
     }
 }
 
-private val LocalDownloads = compositionLocalOf<DownloadsController?> { null }
+internal val LocalDownloads = compositionLocalOf<DownloadsController?> { null }
 
 // ───────────────────────────── Cuenta de Google (cookie + accountsCookie + foto + estado) ─────────────────────────────
-
-private data class ParsedCookiesInput(
-    val musicCookie: String,
-    val accountsCookie: String? = null,
-    val detectedAccountsHost: String? = null
-)
-
-private fun extractCookie(raw: String, domainFilter: String = "youtube.com"): String {
-    val t = raw.trim()
-    if (t.isEmpty()) return ""
-    if (t.startsWith("[")) {
-        return try {
-            val arr = JSONArray(t)
-            val objs = (0 until arr.length()).map { arr.getJSONObject(it) }
-            val filtered = objs.filter { it.optString("domain").contains(domainFilter, ignoreCase = true) }
-            val chosen = if (filtered.isNotEmpty()) filtered else objs
-            chosen.joinToString("; ") { "${it.getString("name")}=${it.getString("value")}" }
-        } catch (e: Exception) {
-            ""
-        }
-    }
-    val curl = Regex("""(?i)(?:-H\s+['"]cookie:\s*([^'"]+)['"]|(?:-b|--cookie)\s+['"]([^'"]+)['"])""").find(t)
-    if (curl != null) return (curl.groups[1]?.value ?: curl.groups[2]?.value ?: "").trim()
-    return t.removePrefix("cookie:").removePrefix("Cookie:").trim()
-}
-
-private fun parseCookiesBundle(rawMusic: String, rawAccounts: String): ParsedCookiesInput {
-    val music = extractCookie(rawMusic, "youtube.com")
-    var acc = extractCookie(rawAccounts, "google.")
-    var host: String? = null
-
-    // Si el usuario pegó un JSON de Cookie-Editor en el primer campo y también incluye cookies de google.*, las rescatamos
-    val trimmed = rawMusic.trim()
-    if (trimmed.startsWith("[")) {
-        try {
-            val arr = JSONArray(trimmed)
-            val objs = (0 until arr.length()).map { arr.getJSONObject(it) }
-            val googleOnes = objs.filter {
-                val d = it.optString("domain").lowercase()
-                d.contains("google.") && !d.contains("youtube.com")
-            }
-            if (acc.isEmpty() && googleOnes.isNotEmpty()) {
-                acc = googleOnes.joinToString("; ") { "${it.getString("name")}=${it.getString("value")}" }
-            }
-            googleOnes.map { it.optString("domain").trimStart('.') }
-                .firstOrNull { it.startsWith("accounts.google.") }
-                ?.let { host = it }
-        } catch (e: Exception) {
-        }
-    }
-    if (host == null && rawAccounts.trim().startsWith("[")) {
-        try {
-            val arr = JSONArray(rawAccounts.trim())
-            (0 until arr.length())
-                .map { arr.getJSONObject(it).optString("domain").trimStart('.') }
-                .firstOrNull { it.startsWith("accounts.google.") }
-                ?.let { host = it }
-        } catch (e: Exception) {
-        }
-    }
-    return ParsedCookiesInput(
-        musicCookie = music,
-        accountsCookie = acc.takeIf { it.isNotBlank() },
-        detectedAccountsHost = host?.let { sanitizeAccountsHost(it) }
-    )
-}
 
 private val REGIONAL_ACCOUNTS_HOST = Regex(
     """^accounts\.google\.(com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$""",
@@ -1321,11 +1505,18 @@ private fun sanitizeAccountsHost(raw: String?, fallback: String = "accounts.goog
 }
 
 private class AccountController(private val scope: CoroutineScope) {
+    val tubeState = DesktopTubeState(dataDir, scope)
+    var tubeProfile by mutableStateOf<com.marco.nuvoxtube.TubeAccountProfile?>(null)
+        private set
+    val displayName get() = tubeProfile?.name ?: accountName
+    val displayPhoto get() = photoUrl ?: tubeProfile?.photoUrl?.takeIf(String::isNotBlank)
     var loggedIn by mutableStateOf(false)
         private set
     var photoUrl by mutableStateOf<String?>(null)
         private set
-    var busy by mutableStateOf(false)
+    var accountName by mutableStateOf<String?>(null)
+        private set
+    var busy by mutableStateOf(true)
         private set
     var error by mutableStateOf<String?>(null)
         private set
@@ -1353,8 +1544,14 @@ private class AccountController(private val scope: CoroutineScope) {
                 }
             }
             refresh()
-            if (loggedIn && photoUrl.isNullOrBlank() && hasAccountsCookie) {
-                tryFetchPhoto()
+            val restoredCookie = YTMusicApi.getSessionCookie()
+            if (restoredCookie != null) {
+                val profile = runCatching { YTMusicApi.verifyAccountSession(restoredCookie) }.getOrNull()
+                if (restoredCookie == YTMusicApi.getSessionCookie()) accountName = profile?.name
+            }
+            busy = false
+            if (loggedIn) {
+                synchronize()
             }
         }
         scope.launch {
@@ -1380,7 +1577,7 @@ private class AccountController(private val scope: CoroutineScope) {
         val music = sessionStore.getString("cookie")
         val acc = sessionStore.getString("accounts_cookie")
         val host = sessionStore.getString("accounts_host") ?: "accounts.google.com"
-        hasMusicSapisid = music?.contains("SAPISID") == true || music?.contains("__Secure-3PAPISID") == true
+        hasMusicSapisid = SessionCookieParser.hasSession(music.orEmpty())
         hasAccountsCookie = !acc.isNullOrBlank()
         savedAccountsHost = sanitizeAccountsHost(host, "accounts.google.com")
     }
@@ -1405,65 +1602,51 @@ private class AccountController(private val scope: CoroutineScope) {
         statusNotice = null
     }
 
+    fun showInputError(message: String) {
+        statusNotice = null
+        error = message
+    }
+
     fun login(
         rawMusicCookie: String,
         rawAccountsCookie: String = "",
         accountsHostInput: String = "accounts.google.com",
         customPhotoUrl: String = ""
     ) {
-        val bundle = parseCookiesBundle(rawMusicCookie, rawAccountsCookie)
+        if (busy) return
+        clearMessages()
+        val bundle = SessionCookieParser.parse(rawMusicCookie, rawAccountsCookie)
         val cookie = bundle.musicCookie
-        if (cookie.isEmpty()) {
-            error = "Pega primero la cookie de music.youtube.com."
+        if (!SessionCookieParser.hasSession(cookie)) {
+            error = "No se encontró una sesión activa. Falta SAPISID o __Secure-3PAPISID. Inicia sesión en YouTube Music antes de copiar o exportar las cookies."
             return
         }
-        if (!cookie.contains("SAPISID") && !cookie.contains("__Secure-3PAPISID")) {
-            error = "Esa cookie no parece de una sesión iniciada (falta SAPISID). Copiala del encabezado cookie de una petición a music.youtube.com."
-            return
-        }
-        val finalHost = sanitizeAccountsHost(
-            bundle.detectedAccountsHost ?: accountsHostInput,
-            "accounts.google.com"
-        )
-
+        val finalHost = sanitizeAccountsHost(bundle.accountsHost ?: accountsHostInput)
+        busy = true
         scope.launch {
-            busy = true
-            error = null
-            statusNotice = null
-            val failure: String? = withContext(Dispatchers.IO) {
-                try {
-                    YTMusicApi.loginWithCookies(
-                        context = dataDir,
-                        musicCookie = cookie,
-                        accountsCookie = bundle.accountsCookie,
-                        accountsHost = finalHost
-                    )
-                    if (customPhotoUrl.isNotBlank()) {
-                        YTMusicApi.cacheProfilePhotoUrl(dataDir, customPhotoUrl.trim())
-                    } else if (bundle.accountsCookie != null) {
-                        val fetchedPhoto = YTMusicApi.tryFetchProfilePhotoViaListAccounts()
-                        if (!fetchedPhoto.isNullOrBlank()) {
-                            YTMusicApi.cacheProfilePhotoUrl(dataDir, fetchedPhoto)
-                        }
-                    }
-                    // Forzamos la recarga del feed con la sesión recién iniciada
-                    try {
-                        YTMusicApi.getHomeFeedCached(forceRefresh = true)
-                    } catch (_: Exception) {
-                    }
-                    if (YTMusicApi.isLoggedIn()) null
-                    else "loginWithCookies completó pero isLoggedIn() sigue en false."
-                } catch (e: Throwable) {
-                    "${e::class.simpleName}: ${e.message}"
+            try {
+                val profile = YTMusicApi.verifyAccountSession(cookie)
+                if (profile == null) {
+                    error = "YouTube Music no pudo confirmar la sesión. Inicia sesión en el navegador y vuelve a copiar o exportar las cookies."
+                    return@launch
                 }
-            }
-            busy = false
-            if (failure == null) {
+                withContext(Dispatchers.IO) {
+                    YTMusicApi.loginWithCookies(dataDir, cookie, bundle.accountsCookie, finalHost)
+                    sessionStore.putString("tube_cookie", bundle.tubeCookie)
+                    val photo = customPhotoUrl.trim().ifBlank { profile.photoUrl.orEmpty() }
+                    if (photo.isNotBlank()) YTMusicApi.cacheProfilePhotoUrl(dataDir, photo)
+                }
+                accountName = profile.name
+                tubeProfile = null
                 refresh()
                 version++
-                statusNotice = "Sesión conectada y recomendaciones personalizadas actualizadas."
-            } else {
-                error = "No se pudo conectar. Detalle: $failure"
+                if (syncTube()) statusNotice = "Cuenta conectada a Música y Tube."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "No se pudo conectar con YouTube Music. Vuelve a intentarlo."
+            } finally {
+                busy = false
             }
         }
     }
@@ -1473,8 +1656,9 @@ private class AccountController(private val scope: CoroutineScope) {
         accountsHostInput: String,
         customPhotoUrl: String
     ) {
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
             error = null
             statusNotice = null
             val currentMusic = sessionStore.getString("cookie")
@@ -1487,9 +1671,8 @@ private class AccountController(private val scope: CoroutineScope) {
                 accountsHostInput,
                 sanitizeAccountsHost(savedAccountsHost)
             )
-            val accCookie = extractCookie(rawAccountsCookie, "google.").ifBlank {
-                sessionStore.getString("accounts_cookie").orEmpty()
-            }.takeIf { it.isNotBlank() }
+            val accCookie = SessionCookieParser.parse("", rawAccountsCookie).accountsCookie
+                ?: sessionStore.getString("accounts_cookie")
 
             withContext(Dispatchers.IO) {
                 YTMusicApi.loginWithCookies(
@@ -1518,8 +1701,9 @@ private class AccountController(private val scope: CoroutineScope) {
     }
 
     fun tryFetchPhoto() {
+        if (busy) return
+        busy = true
         scope.launch {
-            busy = true
             error = null
             statusNotice = null
             val found = withContext(Dispatchers.IO) {
@@ -1547,39 +1731,65 @@ private class AccountController(private val scope: CoroutineScope) {
         }
     }
 
-    fun forceReloadPersonalizedFeeds() {
+    private suspend fun syncTube(): Boolean {
+        val cookie = (sessionStore.getString("tube_cookie") ?: YTMusicApi.getSessionCookie()).orEmpty()
+        if (!SessionCookieParser.hasSession(cookie)) {
+            error = "Tube necesita las cookies de www.youtube.com de la misma sesión."
+            return false
+        }
+        val result = com.marco.nuvoxtube.YouTubeAccountApi.syncAll(cookie)
+        tubeProfile = result.profile ?: tubeProfile
+        val saved = tubeState.editLibrary {
+            val library = tubeState.library
+            library.mergeSubscriptions(result.subscriptions)
+            library.mergeLikedVideos(result.liked)
+            library.mergeWatchLater(result.watchLater)
+            library.mergeHistory(result.history)
+        }
+        if (!saved) error = "No se pudieron guardar todos los cambios de Tube."
+        else if (result.profile == null) error = "Tube no pudo confirmar la sesión de YouTube."
+        return saved && result.profile != null
+    }
+
+    fun synchronize() {
+        if (busy || !loggedIn) return
+        busy = true
+        clearMessages()
         scope.launch {
-            busy = true
-            error = null
-            statusNotice = null
-            val homeCount = withContext(Dispatchers.IO) {
-                try {
-                    val h = YTMusicApi.getHomeFeedCached(forceRefresh = true)
+            try {
+                val tube = async { syncTube() }
+                val music = async {
+                    YTMusicApi.getHomeFeedCached(forceRefresh = true)
                     YTMusicApi.getExploreFeedCached(forceRefresh = true)
-                    h.size
-                } catch (e: Exception) {
-                    -1
                 }
-            }
-            busy = false
-            version++
-            if (homeCount >= 0) {
-                statusNotice = "Feed personalizado recargado ($homeCount secciones en Inicio)."
-            } else {
-                error = "No se pudo recargar el feed en este momento."
+                music.await()
+                if (tube.await()) statusNotice = "Música actualizada y biblioteca de Tube sincronizada."
+                version++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "No se pudo completar la sincronización."
+            } finally {
+                busy = false
             }
         }
     }
 
     fun logout() {
+        if (busy) return
+        busy = true
         scope.launch {
             withContext(Dispatchers.IO) {
                 try {
+                    sessionStore.remove("tube_cookie")
                     YTMusicApi.logout(dataDir)
                 } catch (e: Exception) {
                 }
             }
+            accountName = null
+            tubeProfile = null
             refresh()
+            busy = false
             version++
             statusNotice = null
             error = null
@@ -1588,12 +1798,88 @@ private class AccountController(private val scope: CoroutineScope) {
 }
 
 @Composable
+internal fun AccountAvatar(photo: String?, initial: String?, modifier: Modifier) {
+    Box(
+        modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        val bitmap = rememberRemoteImage(photo.orEmpty())
+        if (bitmap != null) {
+            Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Text(initial ?: "?", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+private fun AccountSettingsContent(account: AccountController, onAccount: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        AccountAvatar(account.displayPhoto, account.displayName?.firstOrNull()?.uppercase(), Modifier.size(40.dp))
+        Column(Modifier.weight(1f)) {
+            Text(account.displayName ?: if (account.loggedIn) "Cuenta conectada" else "Sin sesión")
+            account.tubeProfile?.handle?.takeIf(String::isNotBlank)?.let { Text(it, color = Muted) }
+        }
+        TextButton(onAccount) { Text(if (account.loggedIn) "Administrar cuenta" else "Conectar cuenta") }
+    }
+    if (account.loggedIn) {
+        Row {
+            TextButton(account::synchronize, enabled = !account.busy) { Text("Sincronizar") }
+            TextButton(account::logout, enabled = !account.busy) { Text("Cerrar sesión") }
+        }
+    }
+    if (account.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    account.statusNotice?.let { Text(it, color = Green) }
+    account.error?.let { Text(it, color = ErrorRed) }
+}
+
+@Composable
 private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
     var musicCookie by remember { mutableStateOf("") }
     var accountsCookie by remember { mutableStateOf("") }
     var accountsHost by remember(account.savedAccountsHost) { mutableStateOf(account.savedAccountsHost) }
     var customPhoto by remember(account.photoUrl) { mutableStateOf(account.photoUrl.orEmpty()) }
+    var showManual by remember(account.loggedIn) { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var importingCookies by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun connect(raw: String) {
+        musicCookie = ""
+        account.login(raw, accountsCookie, accountsHost, customPhoto.takeUnless { account.loggedIn }.orEmpty())
+    }
+
+    fun openInBrowser(url: String, errorMessage: String) {
+        try {
+            Desktop.getDesktop().browse(java.net.URI.create(url))
+        } catch (e: Exception) {
+            account.showInputError(errorMessage)
+        }
+    }
+
+    fun importCookies() {
+        if (importingCookies || account.busy) return
+        importingCookies = true
+        scope.launch {
+            try {
+                val file = chooseCookiesFile() ?: return@launch
+                if (!file.extension.equals("txt", ignoreCase = true)) {
+                    account.showInputError("Elige un archivo .txt.")
+                    return@launch
+                }
+                val bytes = withContext(Dispatchers.IO) {
+                    file.inputStream().use { it.readNBytes(1_048_577) }
+                }
+                if (bytes.size > 1_048_576) account.showInputError("Elige un archivo .txt de hasta 1 MB.")
+                else connect(bytes.toString(Charsets.UTF_8))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                account.showInputError("No se pudo leer el archivo de cookies.")
+            } finally {
+                importingCookies = false
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -1604,8 +1890,8 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     Modifier.size(40.dp).clip(CircleShape).background(if (account.loggedIn) Green else Color(0xFF2A2A2A)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (account.loggedIn && !account.photoUrl.isNullOrBlank()) {
-                        RemoteImage(account.photoUrl!!, Modifier.fillMaxSize())
+                    if (account.loggedIn) {
+                        AccountAvatar(account.displayPhoto, account.displayName?.firstOrNull()?.uppercase(), Modifier.fillMaxSize())
                     } else {
                         DesktopIcon(
                             Icons.Filled.AccountCircle,
@@ -1616,14 +1902,18 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                 }
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    if (account.loggedIn) "Cuenta de Google conectada" else "Conectar cuenta de Google",
+                    if (account.loggedIn) account.displayName?.let { "Conectado como $it" } ?: "Cuenta conectada"
+                    else "Conectar cuenta de YouTube",
                     fontWeight = FontWeight.ExtraBold
                 )
             }
         },
         text = {
-            Column(Modifier.width(520.dp)) {
+            Column(Modifier.width(520.dp).heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Text("Usa la misma sesión de YouTube (cookies.txt) para personalizar Música y sincronizar tu perfil, suscripciones, Me gusta, Ver más tarde e historial de Tube. Los datos se combinan con tu biblioteca local.", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(12.dp))
                 if (account.loggedIn) {
+                    account.tubeProfile?.handle?.takeIf(String::isNotBlank)?.let { Text(it, color = Muted) }
                     // Resumen del estado de la sesión actual
                     Column(
                         Modifier
@@ -1657,13 +1947,13 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { account.forceReloadPersonalizedFeeds() },
+                            onClick = { account.synchronize() },
                             enabled = !account.busy,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
                         ) {
                             DesktopIcon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Recargar feed personalizado", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Sincronizar Música y Tube", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                         Button(
                             onClick = { account.tryFetchPhoto() },
@@ -1674,6 +1964,9 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = ::importCookies, enabled = !account.busy && !importingCookies) {
+                        Text("Actualizar cookies.txt")
+                    }
                     TextButton(onClick = { showAdvanced = !showAdvanced }) {
                         Text(
                             if (showAdvanced) "Ocultar opciones de foto / cookie de accounts"
@@ -1718,32 +2011,62 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                     }
                 } else {
                     Text(
-                        "1. Abre music.youtube.com en Chrome o Edge con tu cuenta.\n" +
-                            "2. Presiona F12 → pestaña Network (Red) → recarga con F5.\n" +
-                            "3. Toca una petición a music.youtube.com y copia el encabezado «cookie» (o exporta en JSON con Cookie-Editor).\n" +
-                            "4. Pegalo aquí abajo.",
+                        "1. Instala la extensión Get cookies.txt LOCALLY en Chrome, Edge o Brave.\n" +
+                            "2. Con tu sesión de YouTube iniciada, exporta las cookies de youtube.com que sirven para Música y Tube.\n" +
+                            "3. Toca Importar cookies.txt y elige el archivo descargado.",
                         color = Muted,
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = musicCookie,
-                        onValueChange = { musicCookie = it; account.clearMessages() },
-                        placeholder = { Text("Pega la cookie de music.youtube.com (o JSON de Cookie-Editor)") },
-                        minLines = 3,
-                        maxLines = 4,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
-                        Text(
-                            if (showAdvanced) "Ocultar campos opcionales (foto de perfil / accounts.google)"
-                            else "+ Opcional: agregar cookie de accounts.google.com o URL de foto de perfil",
-                            color = Green,
-                            fontSize = 12.sp
-                        )
+                    Button(onClick = ::importCookies, enabled = !account.busy && !importingCookies) { Text("Importar cookies.txt") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = {
+                            openInBrowser("https://music.youtube.com", "No se pudo abrir YouTube Music en el navegador.")
+                        }) { Text("Abrir YouTube Music") }
+                        TextButton(onClick = {
+                            openInBrowser(
+                                "https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc",
+                                "No se pudo abrir la tienda de extensiones en el navegador."
+                            )
+                        }) { Text("Abrir tienda de extensiones") }
                     }
-                    if (showAdvanced) {
+                    TextButton(
+                        onClick = {
+                            showManual = !showManual
+                            if (!showManual) {
+                                musicCookie = ""
+                                accountsCookie = ""
+                                account.clearMessages()
+                            }
+                        },
+                        enabled = !account.busy
+                    ) {
+                        Text(if (showManual) "Ocultar opciones avanzadas" else "Opciones avanzadas (pegar manualmente)")
+                    }
+                    if (showManual) {
+                        Text(
+                            "Acepta cookies crudas, encabezados HTTP o «Copiar como cURL» desde F12 > Red.",
+                            color = Muted,
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(enabled = !account.busy, onClick = {
+                            val raw = runCatching {
+                                Toolkit.getDefaultToolkit().systemClipboard.getData(DataFlavor.stringFlavor) as? String
+                            }.getOrNull()
+                            if (raw.isNullOrBlank()) account.showInputError("El portapapeles no contiene texto para pegar.")
+                            else connect(raw)
+                        }) { Text("Pegar del portapapeles") }
+                        OutlinedTextField(
+                            value = musicCookie,
+                            onValueChange = { musicCookie = it; account.clearMessages() },
+                            placeholder = { Text("Cookies, encabezados HTTP o cURL") },
+                            minLines = 2,
+                            maxLines = 3,
+                            enabled = !account.busy,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
                         OutlinedTextField(
                             value = accountsCookie,
                             onValueChange = { accountsCookie = it; account.clearMessages() },
@@ -1768,9 +2091,14 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        TextButton(
+                            onClick = { connect(musicCookie) },
+                            enabled = !account.busy && musicCookie.isNotBlank()
+                        ) {
+                            Text("Conectar", color = Green, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text("Las cookies quedan guardadas únicamente en esta PC (%APPDATA%\\SpotMusic\\session.json).", color = Muted, fontSize = 11.sp)
+                    Text("Las cookies se guardan únicamente en esta PC.", color = Muted, fontSize = 11.sp)
                 }
                 account.statusNotice?.let {
                     Spacer(Modifier.height(8.dp))
@@ -1788,25 +2116,39 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
         },
         confirmButton = {
             if (account.loggedIn) {
-                TextButton(onClick = { account.logout() }) { Text("Cerrar sesión", color = ErrorRed) }
-            } else {
-                TextButton(
-                    onClick = { account.login(musicCookie, accountsCookie, accountsHost, customPhoto) },
-                    enabled = !account.busy
-                ) {
-                    Text("Conectar", color = Green, fontWeight = FontWeight.Bold)
-                }
+                TextButton(onClick = { account.logout() }, enabled = !account.busy) { Text("Cerrar sesión", color = ErrorRed) }
             }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cerrar") } }
     )
 }
 
+private suspend fun chooseCookiesFile(): File? = suspendCancellableCoroutine { continuation ->
+    // El diálogo modal inicia un loop de eventos AWT. Dejá que Compose termine el clic primero.
+    SwingUtilities.invokeLater {
+        if (!continuation.isActive) return@invokeLater
+        continuation.resumeWith(runCatching {
+            val picker = JFileChooser().apply {
+                fileFilter = FileNameExtensionFilter("Archivos de texto (*.txt)", "txt")
+                isAcceptAllFileFilterUsed = false
+            }
+            val parent = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
+            if (picker.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION) picker.selectedFile else null
+        })
+    }
+}
+
 // ───────────────────────────── Reproductor (libmpv) ─────────────────────────────
 
-private class PlayerController(private val scope: CoroutineScope) {
-    private val engine = runCatching { MpvPlayer() }
+internal class PlayerController(private val scope: CoroutineScope) {
+    private val audioDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val engine = runCatching { MpvPlayer(pollDispatcher = audioDispatcher) }
     private val player = engine.getOrNull()
+
+    private fun audioCommand(command: MpvPlayer.() -> Unit) {
+        val engine = player ?: return
+        scope.launch(audioDispatcher) { engine.command() }
+    }
     private val audioSettings = com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_audio")
     private val lyricsSettings by lazy { com.marco.nuvox.data.KeyValueStores.get(dataDir, "desktop_lyrics_offsets") }
     var syncedLyricsVisible = false
@@ -1824,16 +2166,53 @@ private class PlayerController(private val scope: CoroutineScope) {
         false
     }
 
-    val equalizerPresets = if (player == null) emptyList() else desktopEqualizerFilters.keys.toList()
+    val equalizerPresets = if (player == null) emptyList() else desktopEqualizerPresets.keys.toList()
     var equalizerPreset by mutableStateOf(audioSettings.getString("equalizer")?.takeIf { it in equalizerPresets })
         private set
+    private var customBands by mutableStateOf(audioSettings.getString("equalizerBands")
+        ?.split(',')?.mapNotNull(String::toFloatOrNull)?.takeIf {
+            it.size == desktopEqualizerFrequencies.size && it.all { gain -> gain in -18f..18f }
+        })
+    val equalizerBands: List<Float>
+        get() = customBands ?: desktopEqualizerPresets[equalizerPreset] ?: List(desktopEqualizerFrequencies.size) { 0f }
+
+    fun applyAudioFilters() {
+        val filter = desktopAudioFilters(equalizerBands, DesktopLayoutPreferences.preamp,
+            DesktopLayoutPreferences.normalizeVolume)
+        val engine = player ?: return
+        scope.launch {
+            if (!withContext(audioDispatcher) { engine.setEqualizer(filter) }) {
+                message = "El motor de audio no pudo aplicar los filtros."
+                recordDesktopDiagnostic("libmpv rechazó los filtros de audio")
+            }
+        }
+    }
+
+    fun setEqualizerBand(index: Int, gain: Float) {
+        val bands = equalizerBands.toMutableList().apply { this[index] = gain }
+        try {
+            audioSettings.edit {
+                putString("equalizerBands", bands.joinToString(","))
+                remove("equalizer")
+            }
+            customBands = bands
+            equalizerPreset = null
+            applyAudioFilters()
+        } catch (_: java.io.IOException) {
+            message = "No se pudo guardar el ajuste del ecualizador."
+        }
+    }
 
     fun selectEqualizer(name: String?) {
         val preset = name?.takeIf { it in equalizerPresets }
         try {
-            audioSettings.edit { if (preset == null) remove("equalizer") else putString("equalizer", preset) }
-            player?.setEqualizer(desktopEqualizerFilters[preset].orEmpty())
+            audioSettings.edit {
+                if (preset == null) remove("equalizer") else putString("equalizer", preset)
+                remove("equalizerBands")
+            }
             equalizerPreset = preset
+            customBands = null
+            applyAudioFilters()
         } catch (e: java.io.IOException) {
             val error = "No se pudo guardar el ajuste del ecualizador."
             if (message != error) message = error
@@ -1878,7 +2257,10 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     // Si se pidió arrancar un episodio desde una posición guardada, se aplica al empezar a sonar.
     private var pendingStartSeekMs: Long = 0L
+    private var restoredQueuePaused = false
     private var lastProgressSaveAtMs: Long = 0L
+    var isCurrentLive by mutableStateOf(false)
+        private set
 
     // NUEVO (descargas): dice dónde está el archivo local de una canción descargada (o null).
     var localPathOf: ((String) -> String?)? = null
@@ -1906,7 +2288,7 @@ private class PlayerController(private val scope: CoroutineScope) {
         sleepEndsAt = System.currentTimeMillis() + minutes * 60_000L
         sleepJob = scope.launch {
             delay(minutes * 60_000L)
-            player?.setPaused(true)
+            audioCommand { setPaused(true) }
             sleepEndsAt = null
         }
     }
@@ -1914,10 +2296,7 @@ private class PlayerController(private val scope: CoroutineScope) {
     fun setSpeed(speed: Float) {
         val clean = speed.coerceIn(0.5f, 2.5f)
         playbackSpeed = clean
-        try {
-            player?.setSpeed(clean)
-        } catch (_: Throwable) {
-        }
+        audioCommand { setSpeed(clean) }
     }
 
     fun seekBy(deltaMs: Long) {
@@ -1928,7 +2307,7 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     init {
         message = engine.exceptionOrNull()?.message
-        equalizerPreset?.let { player?.setEqualizer(desktopEqualizerFilters[it].orEmpty()) }
+        engine.exceptionOrNull()?.let { recordDesktopDiagnostic("No se pudo iniciar el motor de audio", it) }
     }
 
     private suspend fun monitorPlayback(p: MpvPlayer) {
@@ -1962,9 +2341,17 @@ private class PlayerController(private val scope: CoroutineScope) {
                 val wasPlaying = isPlaying
                 isPlaying = !status.paused && !status.buffering
                 if (isPlaying != wasPlaying) trackListening(isPlaying)
-                positionMs = status.positionMs
-                if (status.durationMs > 0) lengthMs = status.durationMs
-                saveCurrentEpisodeProgress(force = wasPlaying && !isPlaying)
+                if (!usingLocal && (status.isLive || status.partiallySeekable)) {
+                    isCurrentLive = true
+                }
+                if (isCurrentLive || current?.isLiveStream == true) {
+                    positionMs = 0L
+                    lengthMs = 0L
+                } else {
+                    positionMs = status.positionMs
+                    if (status.durationMs > 0) lengthMs = status.durationMs
+                    saveCurrentEpisodeProgress(force = wasPlaying && !isPlaying)
+                }
             }
             delay(if (syncedLyricsVisible) 100L else MPV_POLL_INTERVAL_MS)
         }
@@ -1972,6 +2359,7 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     private fun saveCurrentEpisodeProgress(force: Boolean) {
         val song = current ?: return
+        if (isCurrentLive || song.isLiveStream) return
         val now = System.currentTimeMillis()
         if (!force && now - lastProgressSaveAtMs < 4_500L) return
         val pos = positionMs
@@ -2097,8 +2485,9 @@ private class PlayerController(private val scope: CoroutineScope) {
     private fun startCurrent() {
         finishListening()
         val song = queue.getOrNull(index) ?: return
+        restoredQueuePaused = false
         playbackJob?.cancel()
-        player?.stop()
+        audioCommand { stop() }
         isPlaying = false
         if (current?.videoId != song.videoId || attempts == 0) {
             sponsorJob?.cancel()
@@ -2125,8 +2514,10 @@ private class PlayerController(private val scope: CoroutineScope) {
         }
         loading = player != null
         message = engine.exceptionOrNull()?.message
+        isCurrentLive = song.isLiveStream
+        if (song.isLiveStream) pendingStartSeekMs = 0L
         positionMs = pendingStartSeekMs
-        lengthMs = song.durationSec * 1000L
+        lengthMs = if (song.isLiveStream) 0L else song.durationSec * 1000L
         job?.cancel()
         if (player == null) return
         job = scope.launch {
@@ -2151,15 +2542,27 @@ private class PlayerController(private val scope: CoroutineScope) {
                 return@launch
             }
             usingLocal = local != null
+            val liveStream = !usingLocal && (song.isLiveStream || YTMusicApi.isLiveStreamUrl(input))
+            if (liveStream) {
+                isCurrentLive = true
+                pendingStartSeekMs = 0L
+                positionMs = 0L
+                lengthMs = 0L
+            }
             playbackJob = scope.launch {
                 try {
-                    p.setVolume(volume)
-                    p.load(input, startMs = pendingStartSeekMs)
+                    val start = if (liveStream) 0L else pendingStartSeekMs
+                    val level = volume
+                    withContext(audioDispatcher) {
+                        p.setVolume(level)
+                        p.load(input, startMs = start, live = liveStream)
+                    }
                     monitorPlayback(p)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     com.marco.nuvox.util.PlatformLog.w("DesktopAudio", "Falló la reproducción", e)
+                    recordDesktopDiagnostic("Falló la reproducción de audio", e)
                     onStreamError()
                 }
             }
@@ -2181,7 +2584,7 @@ private class PlayerController(private val scope: CoroutineScope) {
             YTMusicApi.reportAudioUrlRejected(song.videoId)
             startCurrent()
         } else {
-            player?.stop()
+            audioCommand { stop() }
             finishListening()
             loading = false
             isPlaying = false
@@ -2199,6 +2602,65 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     fun clearSongActionNotice() {
         songActionNotice = null
+    }
+
+    fun startSmartMix(
+        song: Song? = null,
+        recents: List<Song> = emptyList(),
+        favorites: List<Song> = emptyList(),
+        recommendations: List<Song> = emptyList()
+    ) {
+        if (generatingMix || song?.isPodcastEpisode == true) return
+        val oldTrackId = current?.videoId
+        val oldIndex = index
+        generatingMix = true
+        val pending = Notice("Armando Mix Inteligente…", false)
+        songActionNotice = pending
+        scope.launch {
+            try {
+                val recentSeeds = recents.filterNot { it.isPodcastEpisode }.map(Song::asSearchResult)
+                val favoriteSeeds = favorites.filterNot { it.isPodcastEpisode }.map(Song::asSearchResult)
+                val discovery = recommendations.map(Song::asSearchResult).ifEmpty {
+                    if (song == null && recentSeeds.isEmpty() && favoriteSeeds.isEmpty()) {
+                        YTMusicApi.searchSongs("música popular")
+                    } else emptyList()
+                }
+                val seed = song?.asSearchResult() ?: SimilarSongsEngine.smartMixSeed(recentSeeds, favoriteSeeds, discovery)
+                if (seed == null) {
+                    songActionNotice = Notice("Todavía no hay historial ni recomendaciones para armar un mix.", true)
+                    return@launch
+                }
+                val fallback = if (song == null) recentSeeds + favoriteSeeds + discovery else emptyList()
+                val related = try {
+                    SimilarSongsEngine.generate(dataDir, seed, limit = 22)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (fallback.isEmpty()) throw e
+                    emptyList()
+                }
+                val mix = SimilarSongsEngine.smartMixQueue(seed, related, fallback)
+                if (mix.isEmpty()) {
+                    songActionNotice = Notice("No se encontraron canciones suficientes para armar el Mix Inteligente.", true)
+                } else if (current?.videoId == oldTrackId && index == oldIndex) {
+                    val songs = mix.map { result ->
+                        if (song != null && result.videoId == song.videoId) song else
+                            Song(result.videoId, result.title, result.artist, result.thumbnail, result.duration,
+                                toFav = { result.toFavoriteSong() }, durationText = result.durationText,
+                                publishedText = result.publishedTime)
+                    }
+                    playQueue(songs, 0, PlaySource("Mix Inteligente", section = 0))
+                    songActionNotice = Notice("Mix Inteligente · ${songs.size} canciones", false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                songActionNotice = Notice("No se pudo armar el Mix Inteligente. Vuelve a intentar.", true)
+            } finally {
+                generatingMix = false
+                if (songActionNotice === pending) songActionNotice = null
+            }
+        }
     }
 
     fun generateMix(song: Song) {
@@ -2235,48 +2697,73 @@ private class PlayerController(private val scope: CoroutineScope) {
         }
     }
 
-    fun videoResumePosition(videoId: String): Long {
-        if (current?.videoId == videoId) return positionMs
-        return EpisodeProgressStore.get(dataDir, videoId)?.takeUnless { it.isFinished }?.positionMs ?: 0L
+    suspend fun videoResumePosition(videoId: String): Long {
+        if (current?.videoId == videoId) {
+            return if (isCurrentLive || current?.isLiveStream == true) 0L else positionMs
+        }
+        return withContext(Dispatchers.IO) {
+            EpisodeProgressStore.get(dataDir, videoId)?.takeUnless { it.isFinished }?.positionMs ?: 0L
+        }
     }
 
     fun resumeFromVideo(song: Song, position: Long, from: PlaySource) {
+        val safePosition = if (song.isLiveStream) 0L else position
         val currentSong = current
         if (currentSong?.videoId != song.videoId) {
-            if (song.isPodcastEpisode) playQueue(listOf(song), 0, from, position)
-            else playWithRelated(song, startPositionMs = position)
+            if (song.isPodcastEpisode && !song.isLiveStream) playQueue(listOf(song), 0, from, safePosition)
+            else playWithRelated(song, startPositionMs = safePosition)
             return
         }
-        if (song.isPodcastEpisode && !currentSong.isPodcastEpisode) {
+        if (song.isPodcastEpisode && !currentSong.isPodcastEpisode && !song.isLiveStream) {
             current = song
             queue = queue.map { if (it.videoId == song.videoId) song else it }
         }
         val engine = player
-        if (engine != null && playbackJob?.isActive == true && engine.seek(position)) {
-            positionMs = position
-            engine.setPaused(false)
-            saveCurrentEpisodeProgress(force = true)
-        } else {
+        val activePlayback = playbackJob
+        fun restartAtPosition() {
             attempts = 0
-            pendingStartSeekMs = position
+            pendingStartSeekMs = safePosition
             startCurrent()
+        }
+        if (engine == null || activePlayback?.isActive != true || song.isLiveStream || isCurrentLive) {
+            if (song.isLiveStream || isCurrentLive) {
+                if (engine != null && activePlayback?.isActive == true) {
+                    audioCommand { setPaused(false) }
+                    return
+                }
+            }
+            restartAtPosition()
+            return
+        }
+        scope.launch {
+            val resumed = withContext(audioDispatcher) {
+                if (!activePlayback.isActive || !engine.seek(safePosition)) false
+                else {
+                    engine.setPaused(false)
+                    true
+                }
+            }
+            if (playbackJob !== activePlayback || current?.videoId != song.videoId) return@launch
+            if (resumed) {
+                positionMs = safePosition
+                saveCurrentEpisodeProgress(force = true)
+            } else restartAtPosition()
         }
     }
 
     fun pauseForVideo() {
         job?.cancel()
         loading = false
-        player?.setPaused(true)
+        audioCommand { setPaused(true) }
     }
 
     fun togglePlay() {
-        val p = player ?: return
-        if (current == null) return
+        if (player == null || current == null) return
         if (playbackJob?.isActive == true) {
-            p.setPaused(!p.isPaused())
+            audioCommand { setPaused(!isPaused()) }
         } else if (!loading) {
             attempts = 0
-            pendingStartSeekMs = 0
+            pendingStartSeekMs = if (restoredQueuePaused) positionMs else 0
             startCurrent()
         }
     }
@@ -2299,7 +2786,7 @@ private class PlayerController(private val scope: CoroutineScope) {
             job?.cancel()
             playbackJob?.cancel()
             finishListening()
-            player?.stop()
+            audioCommand { stop() }
             isPlaying = false
             loading = false
         } else {
@@ -2388,7 +2875,7 @@ private class PlayerController(private val scope: CoroutineScope) {
             job?.cancel()
             playbackJob?.cancel()
             sponsorJob?.cancel()
-            player?.stop()
+            audioCommand { stop() }
             isPlaying = false
             loading = false
             queue = emptyList()
@@ -2414,7 +2901,8 @@ private class PlayerController(private val scope: CoroutineScope) {
 
     fun toggleMute() {
         muted = !muted
-        player?.setMute(muted)
+        val mute = muted
+        audioCommand { setMute(mute) }
     }
 
     fun enqueue(song: Song) {
@@ -2434,17 +2922,81 @@ private class PlayerController(private val scope: CoroutineScope) {
     }
 
     fun seekTo(ms: Long) {
-        player?.seek(ms)
+        audioCommand { seek(ms) }
         positionMs = ms
         saveCurrentEpisodeProgress(force = true)
     }
 
     fun setVolumeLevel(v: Float) {
         volume = v
-        player?.setVolume(v)
+        audioCommand { setVolume(v) }
+    }
+
+    fun restoreQueue() {
+        val snapshot = audioSettings.getString("queueSnapshot") ?: return
+        runCatching {
+            val data = JSONObject(snapshot)
+            val items = data.getJSONArray("songs")
+            val restored = List(items.length()) { index ->
+                val entry = items.getJSONObject(index)
+                val id = entry.getString("id")
+                val title = entry.getString("title")
+                val artist = entry.optString("artist")
+                val thumb = entry.optString("thumb")
+                require(id.isNotBlank())
+                Song(id, title, artist, thumb, entry.optInt("duration").coerceAtLeast(0),
+                    toFav = { FavoriteSong(id, title, artist, thumb, System.currentTimeMillis()) },
+                    isPodcastEpisode = entry.optBoolean("podcast"),
+                    podcastBrowseId = entry.optString("podcastChannel").takeIf(String::isNotBlank),
+                    description = entry.optString("description").takeIf(String::isNotBlank),
+                    publishedText = entry.optString("published").takeIf(String::isNotBlank),
+                    durationText = entry.optString("durationText").takeIf(String::isNotBlank),
+                    isLive = entry.optBoolean("live"))
+            }
+            val selected = data.optInt("index", -1)
+            val song = restored.getOrNull(selected) ?: return
+            queue = restored
+            index = selected
+            current = song
+            isCurrentLive = song.isLiveStream
+            positionMs = if (song.isLiveStream) 0L else data.optLong("position").coerceAtLeast(0)
+            lengthMs = if (song.isLiveStream) 0L else maxOf(song.durationSec * 1000L, data.optLong("duration"), positionMs)
+            shuffle = data.optBoolean("shuffle")
+            loop = Loop.entries.firstOrNull { it.name == data.optString("loop") } ?: Loop.OFF
+            source = data.optString("source").takeIf(String::isNotBlank)?.let {
+                PlaySource(it, data.optInt("sourceSection", -1).takeIf { section -> section in 0..5 })
+            }
+            restoredQueuePaused = true
+        }
+    }
+
+    private fun saveQueue() {
+        runCatching {
+            audioSettings.edit {
+                if (!DesktopLayoutPreferences.restoreSession || queue.isEmpty()) {
+                    remove("queueSnapshot")
+                } else {
+                    val songs = JSONArray()
+                    queue.forEach { song ->
+                        songs.put(JSONObject().put("id", song.videoId).put("title", song.title)
+                            .put("artist", song.artist).put("thumb", song.thumbnail).put("duration", song.durationSec)
+                            .put("podcast", song.isPodcastEpisode).put("podcastChannel", song.podcastBrowseId)
+                            .put("description", song.description).put("published", song.publishedText)
+                            .put("durationText", song.durationText).put("live", song.isLiveStream))
+                    }
+                    val liveQueue = isCurrentLive || current?.isLiveStream == true
+                    putString("queueSnapshot", JSONObject().put("songs", songs).put("index", index)
+                        .put("position", if (liveQueue) 0L else positionMs)
+                        .put("duration", if (liveQueue) 0L else lengthMs)
+                        .put("shuffle", shuffle).put("loop", loop.name)
+                        .put("source", source?.label).put("sourceSection", source?.section).toString())
+                }
+            }
+        }
     }
 
     fun release() {
+        saveQueue()
         job?.cancel()
         playbackJob?.cancel()
         sponsorJob?.cancel()
@@ -2462,9 +3014,24 @@ private class PlayerController(private val scope: CoroutineScope) {
 
 private val http = OkHttpClient()
 
-private val imageCache = object : LinkedHashMap<String, ImageBitmap>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-        size > 200
+private val imageCache = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
+private var imageCacheLimit = 96L * 1024 * 1024
+private val ImageBitmap.memoryBytes get() = width.toLong() * height * 4
+
+internal fun desktopImageCacheBytes(): Long = synchronized(imageCache) { imageCache.values.sumOf { it.memoryBytes } }
+
+private fun trimImageCache() {
+    var bytes = imageCache.values.sumOf { it.memoryBytes }
+    val entries = imageCache.entries.iterator()
+    while (imageCache.size > 200 || bytes > imageCacheLimit) {
+        bytes -= entries.next().value.memoryBytes
+        entries.remove()
+    }
+}
+
+private fun updateDesktopImageCacheLimit(mebibytes: Int) = synchronized(imageCache) {
+    imageCacheLimit = mebibytes.toLong() * 1024 * 1024
+    trimImageCache()
 }
 
 @Composable
@@ -2479,14 +3046,18 @@ private fun rememberRemoteImage(url: String): ImageBitmap? {
 }
 
 @Composable
-internal fun RemoteImage(url: String, modifier: Modifier = Modifier) {
+internal fun RemoteImage(
+    url: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop
+) {
     val bmp = rememberRemoteImage(url)
     Box(modifier.background(CardBg), contentAlignment = Alignment.Center) {
         if (bmp != null) {
             Image(
                 bitmap = bmp,
                 contentDescription = null,
-                contentScale = ContentScale.Crop,
+                contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -2520,14 +3091,14 @@ private fun PlaybackCover(
 ) {
     val palette = LocalDesktopPalette.current
     val shape = if (featured) palette.panelShape else palette.artworkShape
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
     AnimatedContent(
         targetState = artwork,
         modifier = modifier
             .clip(shape)
-            .background(CardBg)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape),
+            .background(CardBg),
         transitionSpec = {
-            when (palette) {
+            if (reducedMotion) (fadeIn(tween(0)) togetherWith fadeOut(tween(0))) else when (palette) {
                 DesktopPalette.NIGHT ->
                     (slideInHorizontally(tween(260)) { it / 4 } + fadeIn(tween(240))) togetherWith
                         (slideOutHorizontally(tween(260)) { -it / 4 } + fadeOut(tween(210)))
@@ -2564,6 +3135,7 @@ private fun PlaybackCover(
 
 internal suspend fun clearDesktopCache() {
     synchronized(imageCache) { imageCache.clear() }
+    DesktopDiscoveryCache.clear()
     YTMusicApi.clearAudioUrlCache()
     desktopLyricsTranslator.clearCache()
 }
@@ -2576,7 +3148,12 @@ private fun loadImage(url: String): ImageBitmap? {
             if (r.isSuccessful) r.body?.bytes() else null
         }
         bytes?.let { SkiaImage.makeFromEncoded(it).toComposeImageBitmap() }
-            ?.also { synchronized(imageCache) { imageCache[url] = it } }
+            ?.also { bitmap ->
+                synchronized(imageCache) {
+                    if (bitmap.memoryBytes <= imageCacheLimit) imageCache[url] = bitmap
+                    trimImageCache()
+                }
+            }
     } catch (e: Exception) {
         null
     }
@@ -2610,13 +3187,14 @@ private fun dominantColor(bmp: ImageBitmap): Color {
 
 @Composable
 private fun rememberCoverTint(artwork: ImageBitmap?): Color {
+    val base = lerp(CardBg, Green, 0.12f)
+    if (DesktopLayoutPreferences.reduceMotion) return base
     var coverColor by remember(artwork) { mutableStateOf<Color?>(null) }
     LaunchedEffect(artwork) {
         if (artwork != null) {
             coverColor = withContext(Dispatchers.Default) { dominantColor(artwork) }
         }
     }
-    val base = lerp(CardBg, Green, 0.12f)
     val tint by animateColorAsState(coverColor?.let { lerp(base, it, 0.5f) } ?: base, tween(500))
     return tint
 }
@@ -2625,30 +3203,44 @@ private fun clock(ms: Long): String = java.text.SimpleDateFormat("HH:mm").format
 
 @Composable
 private fun NuvoxTheme(palette: DesktopPalette, content: @Composable () -> Unit) {
-    val accentSurface = lerp(palette.card, palette.accent, 0.20f)
+    val light = when (DesktopLayoutPreferences.colorMode) {
+        DesktopColorMode.DARK -> false
+        DesktopColorMode.LIGHT -> true
+        DesktopColorMode.SYSTEM -> !androidx.compose.foundation.isSystemInDarkTheme()
+    }
+    val foreground = if (light) Color(0xFF16211B) else Color.White
+    val background = if (light) Color(0xFFF8FAF8) else palette.bg
+    val rail = if (light) Color(0xFFEDF2EE) else palette.rail
+    val card = if (light) Color(0xFFE6EDE8) else palette.card
+    val accent = if (light) lerp(palette.accent, Color.Black, .58f) else palette.accent
+    val muted = if (light) Color(0xFF46554C) else palette.muted
+    val accentSurface = lerp(card, accent, if (light) .14f else .20f)
+    val base = if (light) androidx.compose.material3.lightColorScheme() else darkColorScheme()
     MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = palette.accent,
-            onPrimary = Color.Black,
+        colorScheme = base.copy(
+            primary = accent,
+            onPrimary = if (light) Color.White else Color.Black,
             primaryContainer = accentSurface,
-            onPrimaryContainer = TextMain,
-            secondary = palette.muted,
-            onSecondary = palette.bg,
+            onPrimaryContainer = foreground,
+            secondary = muted,
+            onSecondary = background,
             secondaryContainer = accentSurface,
-            onSecondaryContainer = TextMain,
-            background = palette.bg,
-            onBackground = TextMain,
-            surface = palette.bg,
-            onSurface = TextMain,
-            surfaceVariant = palette.card,
-            onSurfaceVariant = palette.muted,
-            surfaceTint = palette.accent,
-            surfaceContainerLow = palette.rail,
-            surfaceContainer = palette.card,
-            surfaceContainerHigh = lerp(palette.card, palette.muted, 0.10f),
-            outline = lerp(palette.card, palette.muted, 0.58f),
-            outlineVariant = lerp(palette.card, palette.muted, 0.24f),
-            error = ErrorRed
+            onSecondaryContainer = foreground,
+            background = background,
+            onBackground = foreground,
+            surface = background,
+            onSurface = foreground,
+            surfaceVariant = card,
+            onSurfaceVariant = muted,
+            surfaceTint = accent,
+            surfaceContainerLowest = if (light) Color(0xFFE8EEEA) else lerp(rail, Color.Black, 0.22f),
+            surfaceContainerLow = rail,
+            surfaceContainer = card,
+            surfaceContainerHigh = lerp(card, muted, 0.10f),
+            surfaceContainerHighest = lerp(card, muted, 0.18f),
+            outline = lerp(card, muted, 0.58f),
+            outlineVariant = lerp(card, muted, 0.24f),
+            error = if (light) Color(0xFFAB2424) else ErrorRed
         ),
         shapes = androidx.compose.material3.Shapes(
             extraSmall = RoundedCornerShape(palette.artworkCorner / 2),
@@ -2658,16 +3250,13 @@ private fun NuvoxTheme(palette: DesktopPalette, content: @Composable () -> Unit)
             extraLarge = RoundedCornerShape(palette.corner + 6.dp)
         )
     ) {
-        // Antes los Text sin color propio salían NEGROS (el valor por defecto de Compose) sobre el
-        // fondo casi negro: por eso no se leían los títulos ni los nombres de canciones.
-        // Con esto, todo texto e ícono sin color explícito pasa a ser blanco.
-        CompositionLocalProvider(LocalDesktopPalette provides palette, LocalContentColor provides TextMain, content = content)
+        CompositionLocalProvider(LocalDesktopPalette provides palette, LocalContentColor provides foreground, content = content)
     }
 }
 
 /** Carga algo asíncrono y muestra ruedita / error / contenido. Se recarga si cambia [key]. */
 @Composable
-private fun <T> Loader(key: Any, load: suspend () -> T, content: @Composable (T) -> Unit) {
+internal fun <T> Loader(key: Any, load: suspend () -> T, content: @Composable (T) -> Unit) {
     var state by remember(key) { mutableStateOf<Result<T>?>(null) }
     LaunchedEffect(key) {
         state = try {
@@ -2686,13 +3275,13 @@ private fun <T> Loader(key: Any, load: suspend () -> T, content: @Composable (T)
     }
 }
 
-private fun fmt(ms: Long): String {
+internal fun fmt(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return "%d:%02d".format(s / 60, s % 60)
 }
 
 @Composable
-private fun BackBar(title: String, onBack: () -> Unit) {
+internal fun BackBar(title: String, onBack: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) {
             DesktopIcon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
@@ -2703,7 +3292,7 @@ private fun BackBar(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun MediaCard(
+internal fun MediaCard(
     title: String,
     subtitle: String,
     thumbnail: String,
@@ -2712,6 +3301,8 @@ private fun MediaCard(
     big: Boolean = false,
     songForMenu: Song? = null,
     player: PlayerController? = null,
+    featured: Boolean = false,
+    quickPlay: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val palette = LocalDesktopPalette.current
@@ -2719,33 +3310,48 @@ private fun MediaCard(
     val isWide = wide || panoramic
     val framed = palette == DesktopPalette.VIOLET
     val w = when {
+        featured -> 250.dp
         panoramic -> if (big) 300.dp else 224.dp
         isWide -> if (big) 304.dp else 240.dp
         framed -> if (big) 218.dp else 172.dp
         else -> if (big) 190.dp else 152.dp
     }
-    val h = if (isWide) (w * 0.56f) else w
-    val shape = palette.panelShape
+    val h = if (featured) 188.dp else if (isWide) (w * 0.56f) else w
+    val shape = if (featured) RoundedCornerShape(16.dp) else palette.panelShape
     Column(
         Modifier.width(w).clip(shape)
-            .background(if (framed) CardBg else Color.Transparent)
+            .background(if (framed || featured) CardBg else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(if (framed) 9.dp else 0.dp)
+            .padding(if (framed && !featured) 9.dp else 0.dp)
     ) {
         Box(Modifier.fillMaxWidth().height(if (framed) h - 18.dp else h).clip(shape)) {
             RemoteImage(
                 thumbnail,
-                Modifier.fillMaxSize().clip(if (round) CircleShape else palette.artworkShape)
+                Modifier.fillMaxSize().clip(if (round) CircleShape else if (featured) shape else palette.artworkShape)
             )
-            if (panoramic) {
+            if (panoramic || featured) {
                 Box(
                     Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xE7081720)), startY = 12f)
+                        if (featured) Brush.verticalGradient(
+                            0.20f to Color.Transparent,
+                            0.42f to Color(0x33000000),
+                            0.58f to Color(0xB8000000),
+                            0.79f to Color(0xEB050906),
+                            1f to Color(0xFC050906)
+                        ) else Brush.verticalGradient(listOf(Color.Transparent, Color(0x25000000), Color(0xEC07110B)))
                     )
                 )
-                Column(Modifier.align(Alignment.BottomStart).padding(12.dp)) {
-                    Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(subtitle, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 14.dp,
+                    end = if (quickPlay != null) 56.dp else 14.dp)) {
+                    Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (subtitle.isNotBlank()) Text(subtitle, color = Color(0xFFDBE5DD), fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (quickPlay != null) {
+                IconButton(quickPlay, Modifier.align(Alignment.BottomEnd).padding(8.dp).size(38.dp)
+                    .clip(CircleShape).background(Green)) {
+                    DesktopIcon(Icons.Filled.PlayArrow, "Reproducir $title", tint = MaterialTheme.colorScheme.onPrimary)
                 }
             }
             if (songForMenu != null && player != null) {
@@ -2762,7 +3368,7 @@ private fun MediaCard(
                 }
             }
         }
-        if (!panoramic) {
+        if (!panoramic && !featured) {
             Spacer(Modifier.height(8.dp))
             Text(title, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(subtitle, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
@@ -2771,7 +3377,7 @@ private fun MediaCard(
 }
 
 @Composable
-private fun SongRow(
+internal fun SongRow(
     song: Song,
     number: Int?,
     isCurrent: Boolean,
@@ -2805,7 +3411,7 @@ private fun SongRow(
                 Text(
                     song.title,
                     fontWeight = FontWeight.Bold,
-                    color = if (isCurrent) Green else Color.White,
+                    color = if (isCurrent) Green else TextMain,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2872,7 +3478,7 @@ private fun SongRow(
 }
 
 @Composable
-private fun SongOptionsMenu(
+internal fun SongOptionsMenu(
     song: Song,
     player: PlayerController,
     onRemove: ((Song) -> Unit)? = null,
@@ -2911,7 +3517,10 @@ private fun SongOptionsMenu(
                 }
             }
             if (!isEpisode && hasVideo) {
-                SongMenuItem("Generar Mix", Icons.Rounded.AutoAwesome, dismiss, enabled = !player.generatingMix) {
+                SongMenuItem("Mix Inteligente", Icons.Rounded.AutoAwesome, dismiss, enabled = !player.generatingMix) {
+                    player.startSmartMix(song)
+                }
+                SongMenuItem("Crear playlist Mix", Icons.AutoMirrored.Filled.PlaylistAdd, dismiss, enabled = !player.generatingMix) {
                     player.generateMix(song)
                 }
             }
@@ -2984,7 +3593,7 @@ private fun SongMenuItem(
 }
 
 @Composable
-private fun SongList(
+internal fun SongList(
     songs: List<Song>,
     player: PlayerController,
     favs: FavoritesController,
@@ -3005,28 +3614,129 @@ private fun SongList(
     }
 }
 
+internal fun togglePartyWindowPlacement(current: WindowPlacement): WindowPlacement =
+    if (current == WindowPlacement.Fullscreen) WindowPlacement.Floating else WindowPlacement.Fullscreen
+
+internal fun resolveDesktopWindowPlacement(
+    current: WindowPlacement,
+    partyMode: Boolean,
+    tubeFullscreen: Boolean,
+    restoredPlacement: WindowPlacement = WindowPlacement.Floating
+): WindowPlacement = when {
+    tubeFullscreen -> WindowPlacement.Fullscreen
+    !partyMode && current == WindowPlacement.Fullscreen ->
+        if (restoredPlacement == WindowPlacement.Fullscreen) WindowPlacement.Floating else restoredPlacement
+    else -> current
+}
+
 @Composable
-private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
-    val artwork = rememberPlaybackArtwork(player.current)
-    val tint = rememberCoverTint(artwork.bitmap)
-    val palette = LocalDesktopPalette.current
-    val background = when (palette) {
-        DesktopPalette.NIGHT -> Brush.verticalGradient(listOf(tint, RailBg))
-        DesktopPalette.VIOLET -> Brush.radialGradient(listOf(tint, Bg, RailBg), radius = 1150f)
-        DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(RailBg, Bg, tint))
+private fun Modifier.bottomScrollFade(enabled: Boolean, canScrollForward: Boolean): Modifier {
+    if (!enabled) return this
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val fadeAlpha by animateFloatAsState(
+        targetValue = if (canScrollForward) 1f else 0f,
+        animationSpec = tween(if (reducedMotion) 0 else 220),
+        label = "ScrollBottomFade"
+    )
+    if (fadeAlpha <= 0.01f) return this
+    return this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val fadeHeight = 40.dp.toPx().coerceAtMost(size.height * 0.25f)
+            if (fadeHeight > 0f) {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - 0.90f * fadeAlpha)),
+                        startY = size.height - fadeHeight,
+                        endY = size.height
+                    ),
+                    topLeft = Offset(0f, size.height - fadeHeight),
+                    size = Size(size.width, fadeHeight),
+                    blendMode = BlendMode.DstIn
+                )
+            }
+        }
+}
+
+private data class PartyAmbientColors(val topTint: Color, val midTint: Color, val bottomTint: Color, val glowTint: Color)
+
+@Composable
+private fun rememberPartyAmbientColors(artwork: ImageBitmap?): PartyAmbientColors {
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val baseTop = lerp(CardBg, Green, 0.16f)
+    val baseGlow = lerp(Green, TextMain, 0.15f)
+    var coverColor by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(artwork) {
+        coverColor = if (artwork == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) { dominantColor(artwork) }
+        }
     }
-    BoxWithConstraints(
-        Modifier.fillMaxSize()
-            .background(background)
-            .padding(20.dp)
-    ) {
+    val targetTop = coverColor?.let { lerp(baseTop, it, 0.65f) } ?: baseTop
+    val targetMid = lerp(Bg, targetTop, 0.42f)
+    val targetBottom = lerp(RailBg, targetTop, 0.16f)
+    val targetGlow = coverColor?.let { lerp(it, Green, 0.26f) } ?: baseGlow
+    val duration = if (reducedMotion) 0 else 750
+    val top by animateColorAsState(targetTop, tween(duration), label = "PartyTopTint")
+    val mid by animateColorAsState(targetMid, tween(duration), label = "PartyMidTint")
+    val bottom by animateColorAsState(targetBottom, tween(duration), label = "PartyBottomTint")
+    val glow by animateColorAsState(targetGlow, tween(duration), label = "PartyGlowTint")
+    return PartyAmbientColors(top, mid, bottom, glow)
+}
+
+@Composable
+private fun PartyScreen(
+    player: PlayerController,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onExit: () -> Unit
+) {
+    val artwork = rememberPlaybackArtwork(player.current)
+    val ambient = rememberPartyAmbientColors(artwork.bitmap)
+    val palette = LocalDesktopPalette.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val radialRadius = with(LocalDensity.current) {
+            (maxOf(maxWidth, maxHeight).toPx() * 0.90f).coerceAtLeast(750f)
+        }
+        val background = when (palette) {
+            DesktopPalette.NIGHT -> Brush.verticalGradient(listOf(ambient.topTint, ambient.midTint, ambient.bottomTint))
+            DesktopPalette.VIOLET -> Brush.radialGradient(
+                listOf(ambient.topTint, ambient.midTint, ambient.bottomTint),
+                radius = radialRadius
+            )
+            DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(ambient.bottomTint, ambient.midTint, ambient.topTint))
+        }
         val wide = maxWidth >= 760.dp
+        val showFullscreenLabel = maxWidth >= 620.dp
         val queueWidth = (maxWidth * 0.34f).coerceIn(300.dp, 420.dp)
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val fullscreenLabel = if (isFullscreen) "Salir de pantalla completa" else "Pantalla completa"
+        Column(
+            Modifier.fillMaxSize().background(background).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 DesktopIcon(Icons.Filled.AutoAwesome, contentDescription = null, tint = Green)
-                Spacer(Modifier.width(10.dp))
                 Text("Modo Fiesta", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                OutlinedButton(
+                    onClick = onToggleFullscreen,
+                    modifier = Modifier.semantics { contentDescription = fullscreenLabel }
+                ) {
+                    DesktopIcon(
+                        if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (showFullscreenLabel) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(fullscreenLabel)
+                    }
+                }
                 OutlinedButton(onClick = onExit) {
                     DesktopIcon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -3035,18 +3745,18 @@ private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
             }
             if (wide) {
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                    val queueModifier = Modifier.width(queueWidth).fillMaxHeight().clip(palette.panelShape)
-                    if (palette == DesktopPalette.OCEAN) QueuePanel(player, queueModifier)
-                    PartyNowPlaying(player, artwork, onExit, Modifier.weight(1f).fillMaxHeight())
-                    if (palette != DesktopPalette.OCEAN) QueuePanel(player, queueModifier)
+                    val sideModifier = Modifier.width(queueWidth).fillMaxHeight()
+                    if (palette == DesktopPalette.OCEAN) PartySidePanel(player, sideModifier)
+                    PartyNowPlaying(player, artwork, ambient.glowTint, onExit, Modifier.weight(1f).fillMaxHeight())
+                    if (palette != DesktopPalette.OCEAN) PartySidePanel(player, sideModifier)
                 }
             } else {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    PartyNowPlaying(player, artwork, onExit, Modifier.fillMaxWidth().height(560.dp))
-                    QueuePanel(player, Modifier.fillMaxWidth().height(420.dp).clip(palette.panelShape))
+                    PartyNowPlaying(player, artwork, ambient.glowTint, onExit, Modifier.fillMaxWidth().height(560.dp))
+                    PartySidePanel(player, Modifier.fillMaxWidth().height(420.dp))
                 }
             }
         }
@@ -3054,9 +3764,119 @@ private fun PartyScreen(player: PlayerController, onExit: () -> Unit) {
 }
 
 @Composable
+private fun PartySidePanel(player: PlayerController, modifier: Modifier = Modifier) {
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Cola de reproducción, 1 = Letra sincronizada
+    val palette = LocalDesktopPalette.current
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
+    val outline = MaterialTheme.colorScheme.outlineVariant
+    Column(
+        modifier
+            .clip(palette.panelShape)
+            .background(RailBg.copy(alpha = 0.84f))
+            .border(1.dp, outline.copy(alpha = 0.55f), palette.panelShape)
+    ) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 4.dp)
+        ) {
+            val fullLabels = maxWidth >= 324.dp
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(CardBg.copy(alpha = 0.72f))
+                    .border(1.dp, outline.copy(alpha = 0.45f), CircleShape)
+                    .padding(4.dp)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                PartyPanelTab(
+                    selected = selectedTab == 0,
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    label = if (fullLabels) "Cola de reproducción" else "Cola",
+                    fullDescription = "Cola de reproducción",
+                    modifier = Modifier.weight(1f),
+                    onClick = { selectedTab = 0 }
+                )
+                PartyPanelTab(
+                    selected = selectedTab == 1,
+                    icon = Icons.Filled.Mic,
+                    label = if (fullLabels) "Letra sincronizada" else "Letra",
+                    fullDescription = "Letra sincronizada",
+                    modifier = Modifier.weight(1f),
+                    onClick = { selectedTab = 1 }
+                )
+            }
+        }
+        AnimatedContent(
+            targetState = selectedTab,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                if (reducedMotion) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                else fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            },
+            label = "PartySidePanelTab"
+        ) { tab ->
+            when (tab) {
+                0 -> QueuePanel(
+                    player = player,
+                    modifier = Modifier.fillMaxSize(),
+                    showHeader = false,
+                    transparentBackground = true,
+                    fadeBottom = true
+                )
+                else -> LyricsPanel(
+                    player = player,
+                    modifier = Modifier.fillMaxSize(),
+                    showHeader = false,
+                    transparentBackground = true,
+                    fadeBottom = true
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyPanelTab(
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    fullDescription: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .semantics { contentDescription = fullDescription }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        DesktopIcon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = if (selected) Green else Muted
+        )
+        Text(
+            label,
+            color = if (selected) TextMain else Muted,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun PartyNowPlaying(
     player: PlayerController,
     artwork: PlaybackArtwork,
+    glowTint: Color,
     onExit: () -> Unit,
     modifier: Modifier
 ) {
@@ -3074,15 +3894,47 @@ private fun PartyNowPlaying(
             }
         } else {
             val panoramic = palette == DesktopPalette.OCEAN
-            val coverSize = minOf(maxWidth - 24.dp, (maxHeight - 312.dp).coerceAtLeast(144.dp), 392.dp)
+            val coverSize = minOf(maxWidth - 48.dp, (maxHeight - 332.dp).coerceAtLeast(144.dp), 380.dp)
                 .coerceAtLeast(0.dp)
-            val coverWidth = if (panoramic) (coverSize * 1.65f).coerceAtMost(maxWidth - 24.dp).coerceAtLeast(0.dp) else coverSize
+            val coverWidth = if (panoramic) (coverSize * 1.65f).coerceAtMost(maxWidth - 48.dp).coerceAtLeast(0.dp) else coverSize
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                PlaybackCover(artwork, Modifier.size(coverWidth, coverSize), panoramic = panoramic, featured = true)
+                Box(
+                    modifier = Modifier
+                        .padding(14.dp)
+                        .drawBehind {
+                            val pad = 32.dp.toPx()
+                            val radius = maxOf(size.width, size.height) * 0.64f
+                            if (radius > 0f) {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            glowTint.copy(alpha = 0.44f),
+                                            glowTint.copy(alpha = 0.16f),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = radius
+                                    ),
+                                    topLeft = Offset(-pad, -pad),
+                                    size = Size(size.width + 2f * pad, size.height + 2f * pad)
+                                )
+                            }
+                        }
+                        .shadow(
+                            elevation = 24.dp,
+                            shape = palette.panelShape,
+                            clip = false,
+                            ambientColor = glowTint,
+                            spotColor = glowTint
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PlaybackCover(artwork, Modifier.size(coverWidth, coverSize), panoramic = panoramic, featured = true)
+                }
                 Column(Modifier.widthIn(max = 580.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         song.title,
@@ -3099,7 +3951,10 @@ private fun PartyNowPlaying(
                 }
                 PlaybackProgress(player, Modifier.widthIn(max = 500.dp).fillMaxWidth())
                 PartyControls(player)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     IconButton(onClick = player::toggleMute) {
                         DesktopIcon(
                             if (player.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
@@ -3107,11 +3962,14 @@ private fun PartyNowPlaying(
                             tint = if (player.muted) Green else Muted
                         )
                     }
-                    Slider(
+                    SlimSlider(
                         value = player.volume,
                         onValueChange = player::setVolumeLevel,
                         valueRange = 0f..100f,
-                        modifier = Modifier.width(112.dp).semantics { contentDescription = "Volumen" }
+                        trackHeight = 4.dp,
+                        thumbRadius = 5.dp,
+                        scrollStep = 5f,
+                        modifier = Modifier.width(124.dp).semantics { contentDescription = "Volumen" }
                     )
                 }
             }
@@ -3179,7 +4037,7 @@ private fun PlaybackProgress(player: PlayerController, modifier: Modifier = Modi
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         val elapsed = drag?.let { (it * duration).toLong() } ?: player.positionMs
         Text(fmt(elapsed), fontSize = 12.sp, color = Muted)
-        Slider(
+        SlimSlider(
             value = if (canSeek) drag ?: (player.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f,
             onValueChange = { drag = it },
             onValueChangeFinished = {
@@ -3187,7 +4045,8 @@ private fun PlaybackProgress(player: PlayerController, modifier: Modifier = Modi
                 drag = null
             },
             enabled = canSeek,
-            colors = SliderDefaults.colors(thumbColor = TextMain, activeTrackColor = Green),
+            trackHeight = 4.dp,
+            thumbRadius = 6.dp,
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                 .semantics { contentDescription = "Posición de reproducción" }
         )
@@ -3196,7 +4055,7 @@ private fun PlaybackProgress(player: PlayerController, modifier: Modifier = Modi
 }
 
 @Composable
-private fun PlayButton(text: String, onClick: () -> Unit) {
+internal fun PlayButton(text: String, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
@@ -3223,34 +4082,84 @@ private fun App(
     onLogo: (DesktopLogo) -> Unit,
     partyMode: Boolean,
     onPartyMode: (Boolean) -> Unit,
-    focusSearchTick: Int
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
+    tubeFullscreen: Boolean = false,
+    onTubeFullscreen: (Boolean) -> Unit = {},
+    focusSearchTick: Int,
+    navigationShortcut: DesktopShortcut?,
+    onShortcutHandled: () -> Unit,
+    resetResult: DesktopResetResult?,
+    onFactoryReset: (Boolean, List<DesktopResetDownload>) -> String?,
 ) {
     var showAccount by remember { mutableStateOf(false) }
+    var resetNotice by remember { mutableStateOf(resetResult?.let { Notice(it.message, it.failures > 0) }) }
+    // Aviso de versiones de Nuvox apagado: SpotMusic avisa desde su panel (DesktopAppUpdate).
+    // StartupUpdateNotice(dataDir, UpdatePlatform.DESKTOP, System.getProperty("nuvox.desktop.version"), visible = !showAccount)
     var panel by remember { mutableStateOf(0) } // 0 = nada, 1 = cola, 2 = letra
-    var showPlaylists by remember { mutableStateOf(true) }
-    var section by remember { mutableStateOf(0) }
+    var section by remember { mutableStateOf(DesktopLayoutPreferences.lastSection.takeIf { DesktopLayoutPreferences.restoreSession } ?: 0) }
     var stack by remember { mutableStateOf<List<Route>>(emptyList()) }
-    val open: (Route) -> Unit = { stack = stack + it }
-    val back: () -> Unit = { stack = stack.dropLast(1) }
+    val sidebarMode = DesktopLayoutPreferences.sidebarMode
+    val musicSidebar = remember(sidebarMode) { DesktopSidebarState() }
+    val tubeSidebar = remember(sidebarMode) { DesktopSidebarState() }
+    val history = remember { mutableStateListOf<Pair<Int, List<Route>>>() }
+    val forward = remember { mutableStateListOf<Pair<Int, List<Route>>>() }
+    fun navigate(destination: Int, routes: List<Route> = emptyList()) {
+        if (section == destination && stack == routes) return
+        history.add(section to stack)
+        forward.clear()
+        section = destination
+        stack = routes
+    }
+    fun traverse(from: MutableList<Pair<Int, List<Route>>>, to: MutableList<Pair<Int, List<Route>>>): Boolean {
+        val (destination, routes) = from.lastOrNull() ?: return false
+        from.removeAt(from.lastIndex)
+        to.add(section to stack)
+        section = destination
+        stack = routes
+        return true
+    }
+    LaunchedEffect(navigationShortcut) {
+        val command = navigationShortcut ?: return@LaunchedEffect
+        command.section?.let { navigate(it) }
+        if (command == DesktopShortcut.SIDEBAR) {
+            when {
+                section == 4 && stack.isEmpty() -> tubeSidebar.toggle()
+                section in 0..3 -> { musicSidebar.toggle(); panel = 0 }
+            }
+        }
+        onShortcutHandled()
+    }
+    val open: (Route) -> Unit = { navigate(section, stack + it) }
+    val back: () -> Unit = {
+        val previous = history.lastOrNull()
+        if (previous != null) traverse(history, forward) else stack = stack.dropLast(1)
+    }
+    LaunchedEffect(DesktopLayoutPreferences.restoreSession) {
+        if (DesktopLayoutPreferences.restoreSession) {
+            snapshotFlow { section }.collect { DesktopLayoutPreferences.saveLastSection(it) }
+        }
+    }
 
     // Buscador global (siempre arriba). Al buscar, se va a la sección Buscar y se ejecuta la búsqueda.
     val downloads = LocalDownloads.current
     val focusManager = LocalFocusManager.current
-    val searchState = remember { GlobalSearchState() }
+    val musicSearch = remember { GlobalSearchState() }
+    val tubeSearch = remember { GlobalSearchState() }
+    val searchState = if (section == 4 && stack.isEmpty()) tubeSearch else musicSearch
     val searchHistory by remember { SearchHistoryStore.getRecentSearches(dataDir) }.collectAsState(initial = emptyList())
     var pendingSearch by remember { mutableStateOf<PendingSearch?>(null) }
+    var pendingTubeSearch by remember { mutableStateOf<PendingSearch?>(null) }
     var searchSeq by remember { mutableStateOf(0) }
     var handledSearchFocus by remember { mutableIntStateOf(0) }
-    val tubeScope = rememberCoroutineScope()
-    val tubeState = remember { DesktopTubeState(dataDir, tubeScope) }
+    val tubeState = account.tubeState
     val watchVideo by rememberUpdatedState<(Song) -> Unit>({ song ->
         val originSection = section
         val originStack = stack
-        val position = player.videoResumePosition(song.videoId)
         player.pauseForVideo()
         searchState.listOpen = false
         tubeState.videoRequest = TubeVideoRequest(
-            song.asTubeVideo(), position,
+            song.asTubeVideo(),
             onBack = { section = originSection; stack = originStack },
             onAudio = { videoPosition ->
                 player.resumeFromVideo(song, videoPosition, PlaySource(song.artist, originSection, originStack.lastOrNull()))
@@ -3279,73 +4188,110 @@ private fun App(
         if (text.isNotEmpty()) {
             searchState.text = text
             searchState.listOpen = false
-            if (SpotifyPlaylistImporter.extractPlaylistId(text) != null) {
+            if (section == 4 && stack.isEmpty()) {
+                searchSeq += 1
+                pendingTubeSearch = PendingSearch(text, searchSeq)
+            } else if (SpotifyPlaylistImporter.extractPlaylistId(text) != null) {
                 spotifyImportLink = text
             } else {
                 searchSeq += 1
                 pendingSearch = PendingSearch(text, searchSeq)
-                section = 1
-                stack = emptyList()
+                navigate(1)
             }
         }
     }
 
     if (partyMode) {
-        PartyScreen(player, onExit = { onPartyMode(false) })
+        PartyScreen(
+            player = player,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = onToggleFullscreen,
+            onExit = { onPartyMode(false) }
+        )
         return
     }
 
+    val tubeVisible = section == 4 && stack.isEmpty()
+    val tubeWatchVisible = tubeWatching && tubeVisible
+    val tubeFullVisible = tubeFullscreen && tubeWatchVisible
+    LaunchedEffect(tubeFullscreen, tubeVisible) {
+        if (tubeFullscreen && !tubeVisible) onTubeFullscreen(false)
+    }
     LaunchedEffect(focusSearchTick) {
-        if (focusSearchTick != handledSearchFocus && section == 4 && stack.isEmpty()) section = 1
+        if (focusSearchTick != handledSearchFocus) {
+            if (tubeWatching && section == 4) navigate(1)
+            else if (!tubeVisible && (section != 1 || stack.isNotEmpty())) navigate(1)
+        }
     }
     val artwork = rememberPlaybackArtwork(player.current)
     val tint = rememberCoverTint(artwork.bitmap)
     val palette = LocalDesktopPalette.current
-    val tubeWatchVisible = tubeWatching && section == 4 && stack.isEmpty()
-    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
-        val verticalNav = palette == DesktopPalette.NIGHT && maxWidth >= 925.dp
-        val bottomNav = palette != DesktopPalette.OCEAN && !verticalNav
+    BoxWithConstraints(Modifier.fillMaxSize().background(Bg)
+        .then(if (DesktopLayoutPreferences.thinWindowBorder && !tubeFullVisible) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant) else Modifier)
+        .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when {
+                event.isAltPressed && event.key == Key.DirectionLeft -> traverse(history, forward)
+                event.isAltPressed && event.key == Key.DirectionRight -> traverse(forward, history)
+                event.isCtrlPressed && event.key == Key.Four -> { onPartyMode(true); true }
+                event.isCtrlPressed && event.key == Key.Seven -> { navigate(1); true }
+                else -> false
+            }
+        }
+    ) {
         val libraryWidth = (maxWidth * 0.21f).coerceIn(150.dp, 264.dp)
         val detailWidth = (maxWidth * 0.27f).coerceIn(220.dp, 355.dp)
         val contentInset = if (maxWidth >= 1000.dp) 24.dp else 12.dp
-        val libraryVisible = showPlaylists && section != 4 && (panel == 0 || maxWidth >= 900.dp)
-        val navigation: @Composable () -> Unit = {
-            DesktopNavigation(
-                section,
-                account,
-                onAccount = { showAccount = true },
-                playlistsOpen = libraryVisible,
-                onPlaylists = {
-                    if (showPlaylists && !libraryVisible && section != 4) panel = 0
-                    else showPlaylists = !showPlaylists
-                },
-                onParty = {
-                    searchState.listOpen = false
-                    onPartyMode(true)
-                },
-                onSelect = {
-                    section = it
-                    stack = emptyList()
-                },
-                vertical = verticalNav
-            )
-        }
+        val musicPanelVisible = section in 0..3 && (panel == 0 || maxWidth >= 900.dp)
         Column(Modifier.fillMaxSize()) {
-            if (!tubeWatchVisible && palette == DesktopPalette.OCEAN) navigation()
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (!tubeWatchVisible && verticalNav) navigation()
-                if (libraryVisible) {
-                    PlaylistsPanel(
-                        favs = favs,
-                        account = account,
-                        modifier = Modifier.width(libraryWidth).fillMaxHeight(),
-                        open = { route -> stack = listOf(route) },
-                        onImportSpotify = { spotifyImportLink = "" },
-                        goLiked = {
-                            section = 2
-                            stack = emptyList()
+            if (!tubeWatchVisible) DesktopTopBar(
+                section, account, onAccount = { showAccount = true },
+                onParty = { searchState.listOpen = false; onPartyMode(true) },
+                onSelect = { navigate(it) }, onDownloads = { navigate(2, listOf(Route.Downloads)) }
+            ) {
+                GlobalSearchBar(
+                    state = searchState,
+                    focusTick = focusSearchTick.takeIf { it != handledSearchFocus },
+                    onFocusHandled = { handledSearchFocus = it },
+                    onFocusGained = {
+                        if (!tubeVisible && (section != 1 || stack.isNotEmpty())) {
+                            navigate(1)
                         }
-                    )
+                    },
+                    onBrowseClick = if (tubeVisible) null else {
+                        {
+                            musicSearch.text = ""
+                            musicSearch.listOpen = false
+                            pendingSearch = null
+                            focusManager.clearFocus()
+                            navigate(1)
+                        }
+                    },
+                    onSubmit = submitSearch,
+                    placeholder = if (tubeVisible) "Buscar en Tube" else "Buscar música, podcasts, audiolibros…",
+                    onClear = {
+                        if (tubeVisible) {
+                            searchSeq += 1
+                            pendingTubeSearch = PendingSearch("", searchSeq)
+                        } else {
+                            pendingSearch = null
+                            if (section != 1 || stack.isNotEmpty()) navigate(1)
+                        }
+                    }
+                )
+            }
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                if (musicPanelVisible) {
+                    DesktopContextPanel(libraryWidth, musicSidebar) { modifier ->
+                        PlaylistsPanel(
+                            favs = favs,
+                            account = account,
+                            modifier = modifier,
+                            open = { route -> navigate(section, listOf(route)) },
+                            onImportSpotify = { spotifyImportLink = "" },
+                            goLiked = { navigate(2) }
+                        )
+                    }
                 }
                 Box(
                     Modifier
@@ -3359,19 +4305,19 @@ private fun App(
                             }
                         )
                 ) {
-                    Column(Modifier.fillMaxSize().padding(horizontal = contentInset, vertical = 16.dp)) {
-                        if (section != 4 || stack.isNotEmpty()) {
-                            GlobalSearchBar(
-                                searchState,
-                                focusSearchTick.takeIf { it != handledSearchFocus },
-                                onFocusHandled = { handledSearchFocus = it },
-                                onSubmit = submitSearch
+                    Column(
+                        Modifier.fillMaxSize()
+                            .then(if (tubeVisible) Modifier.background(if (tubeFullVisible) Color.Black else Bg) else Modifier)
+                            .padding(
+                                horizontal = if (tubeFullVisible) 0.dp else contentInset,
+                                vertical = if (tubeFullVisible) 0.dp else 16.dp
                             )
-                        }
+                    ) {
                         if (!tubeWatchVisible) {
+                            resetNotice?.let { NoticeBar(it, autoDismiss = false) { resetNotice = null } }
                             downloads?.notice?.let { n -> NoticeBar(n) { downloads.clearNotice() } }
-                            player.songActionNotice?.let { NoticeBar(it, player::clearSongActionNotice) }
-                            Spacer(Modifier.height(16.dp))
+                            player.songActionNotice?.let { NoticeBar(it, onClose = player::clearSongActionNotice) }
+                            if (!tubeVisible) Spacer(Modifier.height(16.dp))
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             val route = stack.lastOrNull()
@@ -3380,42 +4326,64 @@ private fun App(
                             } else {
                                 when (section) {
                                     0 -> key(account.version) {
-                                        HomeScreen(player, favs, open) {
-                                            section = it
-                                            stack = emptyList()
-                                        }
+                                        HomeScreen(player, favs, open) { navigate(it) }
                                     }
-                                    1 -> SearchScreen(
-                                        player, favs, open, pendingSearch,
-                                        onImportSpotify = { spotifyImportLink = it }
-                                    ) { pendingSearch = null }
-                                    5 -> DesktopSettings(
-                                        dataDir,
-                                        player.equalizerPresets,
-                                        player.equalizerPreset,
-                                        selectedPalette,
-                                        paletteError,
-                                        onPalette,
-                                        selectedLogo,
-                                        logoError,
-                                        onLogo,
-                                        player::selectEqualizer,
-                                        onImportSpotify = { spotifyImportLink = "" }
+                                    1 -> DesktopSearchScreen(
+                                        player = player,
+                                        favs = favs,
+                                        open = open,
+                                        goSection = { navigate(it) },
+                                        searchState = musicSearch,
+                                        pending = pendingSearch,
+                                        onImportSpotify = { spotifyImportLink = it },
+                                        onPendingConsumed = { pendingSearch = null }
                                     )
+                                    5 -> {
+                                        val tubeDownloads = remember(tubeState.revision) { tubeState.library.downloads() }
+                                        val downloadPaths = downloads?.items.orEmpty().map { it.localPath } +
+                                            tubeDownloads.mapNotNull { it.localPath }
+                                        val canDelete = downloads?.pending.isNullOrEmpty() && tubeState.pending.isEmpty() &&
+                                            downloads?.isDownloaded(player.current?.videoId.orEmpty()) != true
+                                        DesktopSettings(
+                                            dataDir, player.equalizerPresets, player.equalizerPreset, player.equalizerBands,
+                                            player::setEqualizerBand, selectedPalette, paletteError, onPalette,
+                                            selectedLogo, logoError, onLogo, player::selectEqualizer,
+                                            onImportSpotify = { spotifyImportLink = "" },
+                                            downloadPaths = downloadPaths, canDeleteDownloads = canDelete,
+                                            onDeleteDownloads = {
+                                                if (canDelete) {
+                                                    downloads?.removeAll()
+                                                    tubeDownloads.forEach(tubeState::delete)
+                                                }
+                                            },
+                                            factoryResetReady = !account.busy && downloads?.pending.isNullOrEmpty() && tubeState.pending.isEmpty(),
+                                            onFactoryReset = { include ->
+                                                val files = downloads?.items.orEmpty().map { DesktopResetDownload(it.videoId, it.localPath) } +
+                                                    tubeDownloads.mapNotNull { video -> video.localPath?.let { DesktopResetDownload(video.id, it) } }
+                                                onFactoryReset(include, files)
+                                            },
+                                            accountContent = {
+                                                AccountSettingsContent(account) { showAccount = true }
+                                            }
+                                        )
+                                    }
                                     4 -> TubeDesktop(tubeState, owner, onWatching = { tubeWatching = it },
                                         onVideo = player::pauseForVideo, resumePosition = player::videoResumePosition,
                                         onAudio = { video, position, podcast ->
                                             val isPodcast = podcast || EpisodeProgressStore.get(dataDir, video.id) != null
                                             player.resumeFromVideo(video.asDesktopSong(isPodcast), position, PlaySource("SpotTube", section = 4))
-                                        }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) })
+                                        }, onDownloadAudio = { downloads?.download(it.asDesktopSong()) },
+                                        sidebar = tubeSidebar, pendingSearch = pendingTubeSearch, onSearchConsumed = { pendingTubeSearch = null },
+                                        onQueryCleared = { tubeSearch.text = "" },
+                                        isFullScreen = tubeFullscreen, onFullScreenChange = onTubeFullscreen)
                                     2 -> LibraryScreen(player, favs, open)
-                                    else -> key(account.version) { ExploreScreen(player, open) }
+                                    else -> key(account.version) { DesktopExploreScreen(player, open) }
                                 }
                             }
                         }
                     }
                     // Desplegable del buscador: va DESPUÉS del contenido para dibujarse encima.
-                    if (!tubeWatchVisible) SearchSuggestions(searchState, searchHistory) { q ->
+                    if (!tubeWatchVisible && !tubeVisible && !(section == 1 && stack.isEmpty())) SearchSuggestions(searchState, searchHistory) { q ->
                         focusManager.clearFocus()
                         submitSearch(q)
                     }
@@ -3426,29 +4394,26 @@ private fun App(
                 }
             }
             if (!tubeWatchVisible && showAccount) AccountDialog(account) { showAccount = false }
-            if (!tubeWatchVisible) PlayerBar(
+            if (!tubeWatchVisible && player.current != null) PlayerBar(
                 player = player,
                 favs = favs,
                 artwork = artwork,
-                tint = tint,
                 panel = panel,
                 onPanel = { panel = if (panel == it) 0 else it },
-                onOpenRoute = { r -> stack = listOf(r) }
+                onOpenRoute = { r -> navigate(section, listOf(r)) }
             ) { src ->
                 when {
-                    src.route != null -> stack = listOf(src.route)
-                    src.section != null -> {
-                        section = src.section
-                        stack = emptyList()
-                    }
+                    src.route != null -> navigate(src.section ?: section, listOf(src.route))
+                    src.section != null -> navigate(src.section)
                 }
             }
-            if (!tubeWatchVisible && bottomNav) navigation()
         }
     }
 }
 
 // ───────────────────────────── Panel izquierdo: Playlists + Álbumes + Más tarde + Liked YT ─────────────────────────────
+
+private fun songCountLabel(count: Int) = "$count ${if (count == 1) "canción" else "canciones"}"
 
 @Composable
 private fun PlaylistsPanel(
@@ -3472,7 +4437,6 @@ private fun PlaylistsPanel(
     var toDelete by remember { mutableStateOf<Playlist?>(null) }
 
     Column(modifier.background(RailBg).padding(12.dp)) {
-        // Pestañas Playlists | Álbumes (como en Zuno)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -3487,7 +4451,7 @@ private fun PlaylistsPanel(
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) Color.White else Color.Transparent)
+                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                         .clickable { leftTab = idx }
                         .padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center
@@ -3496,7 +4460,7 @@ private fun PlaylistsPanel(
                         if (count > 0) "$label ($count)" else label,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp,
-                        color = if (active) Color.Black else Muted
+                        color = if (active) Green else Muted
                     )
                 }
             }
@@ -3544,6 +4508,8 @@ private fun PlaylistsPanel(
                 placeholder = { Text("Filtrar playlists") },
                 singleLine = true,
                 shape = RoundedCornerShape(50),
+                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color.Transparent,
+                    focusedBorderColor = Green, unfocusedContainerColor = Bg, focusedContainerColor = Bg),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
@@ -3555,7 +4521,7 @@ private fun PlaylistsPanel(
                     PanelItem(
                         thumbnail = null,
                         title = "Canciones favoritas",
-                        subtitle = "${favs.songs.size} guardadas",
+                        subtitle = songCountLabel(favs.songs.size),
                         badgeColor = Green,
                         badgeIcon = Icons.Filled.Favorite,
                         onClick = goLiked
@@ -3576,7 +4542,7 @@ private fun PlaylistsPanel(
                     PanelItem(
                         thumbnail = null,
                         title = "Episodios para más tarde",
-                        subtitle = if (laterCount == 0) "Guarda episodios aquí" else "$laterCount episodios",
+                        subtitle = if (laterCount == 0) "Guarda episodios aquí" else "$laterCount ${if (laterCount == 1) "episodio" else "episodios"}",
                         badgeColor = Color(0xFF1E3264),
                         badgeIcon = Icons.Filled.Bookmark,
                         badgeIconTint = Color.White,
@@ -3604,6 +4570,8 @@ private fun PlaylistsPanel(
                 placeholder = { Text("Filtrar álbumes") },
                 singleLine = true,
                 shape = RoundedCornerShape(50),
+                colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Color.Transparent,
+                    focusedBorderColor = Green, unfocusedContainerColor = Bg, focusedContainerColor = Bg),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
@@ -3628,7 +4596,7 @@ private fun PlaylistsPanel(
                         PanelItem(
                             thumbnail = alb.thumbnail,
                             title = alb.title,
-                            subtitle = alb.artist.ifBlank { "${alb.songs.size} canciones" },
+                            subtitle = alb.artist.ifBlank { songCountLabel(alb.songs.size) },
                             badgeColor = CardBg,
                             badgeIcon = Icons.Filled.Album,
                             onDelete = {
@@ -3678,25 +4646,44 @@ private fun PlaylistsPanel(
         )
     }
     toDelete?.let { pl ->
-        AlertDialog(
-            onDismissRequest = { toDelete = null },
-            containerColor = CardBg,
-            title = { Text("¿Eliminar playlist?", fontWeight = FontWeight.ExtraBold) },
-            text = { Text("Se va a eliminar «${pl.name}» con sus ${pl.songs.size} canciones. Las canciones no se borran de tus favoritos.", color = Muted) },
-            confirmButton = {
-                TextButton(onClick = {
-                    toDelete = null
-                    appScope.launch {
-                        try {
-                            PlaylistsStore.deletePlaylist(dataDir, pl.id)
-                        } catch (e: Exception) {
-                        }
-                    }
-                }) { Text("Eliminar", color = ErrorRed) }
-            },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancelar") } }
-        )
+        DeleteLocalPlaylistDialog(pl, onDismiss = { toDelete = null })
     }
+}
+
+@Composable
+private fun DeleteLocalPlaylistDialog(playlist: Playlist, onDismiss: () -> Unit, onDeleted: () -> Unit = {}) {
+    val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = { if (!deleting) onDismiss() },
+        containerColor = CardBg,
+        title = { Text("¿Eliminar playlist?", fontWeight = FontWeight.ExtraBold) },
+        text = {
+            Text(
+                if (failed) "No se pudo eliminar «${playlist.name}»."
+                else "Se va a eliminar «${playlist.name}» con sus ${playlist.songs.size} canciones.",
+                color = Muted
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = !deleting, onClick = {
+                deleting = true
+                scope.launch {
+                    try {
+                        PlaylistsStore.deletePlaylist(dataDir, playlist.id)
+                        onDismiss()
+                        onDeleted()
+                    } catch (e: java.io.IOException) {
+                        failed = true
+                    } finally {
+                        deleting = false
+                    }
+                }
+            }) { Text("Eliminar", color = ErrorRed) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !deleting) { Text("Cancelar") } }
+    )
 }
 
 @Composable
@@ -3765,7 +4752,7 @@ private fun YtLikedSongsScreen(
                             favs.importAll(songs)
                             importedBanner = true
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = CardBg, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(containerColor = CardBg, contentColor = TextMain)
                     ) {
                         DesktopIcon(Icons.Filled.Favorite, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -3820,7 +4807,7 @@ private fun PlaylistPanelRow(
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(playlist.name, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${playlist.songs.size} canciones", color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(songCountLabel(playlist.songs.size), color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box {
             IconButton(onClick = { menu = true }, modifier = Modifier.size(30.dp)) {
@@ -3931,9 +4918,32 @@ private fun NameDialog(
 }
 
 @Composable
-private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
+internal fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
     val playlists by remember { PlaylistsStore.getPlaylists(dataDir) }.collectAsState(initial = emptyList())
     var creatingNew by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val favorite = remember(song) {
+        song.toFav?.invoke()
+            ?: FavoriteSong(song.videoId, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
+    }
+
+    fun save(action: suspend () -> String?) {
+        if (saving) return
+        saving = true
+        status = null
+        scope.launch {
+            try {
+                val message = action()
+                if (message == null) onClose() else status = message
+            } catch (e: java.io.IOException) {
+                status = "No se pudo guardar la playlist."
+            } finally {
+                saving = false
+            }
+        }
+    }
 
     if (creatingNew) {
         NameDialog(
@@ -3941,19 +4951,10 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
             confirm = "Crear y agregar",
             onConfirm = { name ->
                 creatingNew = false
-                val fav = song.toFav?.invoke()
-                    ?: FavoriteSong(song.videoId, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
-                appScope.launch {
-                    try {
-                        PlaylistsStore.createPlaylist(dataDir, name)
-                        val created = PlaylistsStore.getPlaylists(dataDir).first().firstOrNull { it.name == name }
-                        if (created != null) {
-                            PlaylistsStore.addSongToPlaylist(dataDir, created.id, fav)
-                        }
-                    } catch (e: Exception) {
-                    }
+                save {
+                    PlaylistsStore.createLocalPlaylist(dataDir, name, listOf(favorite))
+                    null
                 }
-                onClose()
             },
             onDismiss = { creatingNew = false }
         )
@@ -3961,9 +4962,9 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
     }
 
     AlertDialog(
-        onDismissRequest = onClose,
+        onDismissRequest = { if (!saving) onClose() },
         containerColor = CardBg,
-        title = { Text("Agregar a una playlist", fontWeight = FontWeight.ExtraBold) },
+        title = { Text("Agregar a playlist", fontWeight = FontWeight.ExtraBold) },
         text = {
             Column {
                 Row(
@@ -3971,7 +4972,7 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(Color(0xFF2A2A2A))
-                        .clickable { creatingNew = true }
+                        .clickable(enabled = !saving) { creatingNew = true }
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -3980,31 +4981,35 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
                     Text("Nueva playlist…", fontWeight = FontWeight.Bold, color = Green)
                 }
                 Spacer(Modifier.height(8.dp))
+                status?.let { Text(it, color = Muted) }
                 if (playlists.isEmpty()) {
                     Text("Todavía no tienes playlists creadas.", color = Muted)
                 } else {
                     LazyColumn(Modifier.heightIn(max = 300.dp)) {
-                        items(playlists) { pl ->
+                        items(playlists, key = { it.id }) { pl ->
+                            val alreadyAdded = pl.songs.any { it.videoId == song.videoId }
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        val fav = song.toFav?.invoke()
-                                            ?: FavoriteSong(song.videoId, song.title, song.artist, song.thumbnail, System.currentTimeMillis())
-                                        appScope.launch {
-                                            try {
-                                                PlaylistsStore.addSongToPlaylist(dataDir, pl.id, fav)
-                                            } catch (e: Exception) {
+                                    .clickable(enabled = !saving && !alreadyAdded) {
+                                        save {
+                                            when (PlaylistsStore.addSongsToPlaylist(dataDir, pl.id, listOf(favorite))) {
+                                                null -> "La playlist ya no existe."
+                                                0 -> "La canción ya está en la playlist."
+                                                else -> null
                                             }
                                         }
-                                        onClose()
                                     }
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(pl.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${pl.songs.size}", color = Muted, fontSize = 12.sp)
+                                Text(
+                                    if (alreadyAdded) "Ya agregada" else "${pl.songs.size}",
+                                    color = Muted,
+                                    fontSize = 12.sp
+                                )
                             }
                         }
                     }
@@ -4012,7 +5017,7 @@ private fun AddToPlaylistDialog(song: Song, onClose: () -> Unit) {
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } }
+        dismissButton = { TextButton(onClick = onClose, enabled = !saving) { Text("Cancelar") } }
     )
 }
 
@@ -4024,7 +5029,12 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
     }.collectAsState(initial = emptyList())
     val pl = playlists.firstOrNull { it.id == route.id }
     val songs = remember(pl) { pl?.songs?.map { it.toSong() } ?: emptyList() }
-    var renaming by remember { mutableStateOf(false) }
+    var renaming by remember(route.id) { mutableStateOf(false) }
+    var playlistToDelete by remember(route.id) { mutableStateOf<Playlist?>(null) }
+
+    playlistToDelete?.let { playlist ->
+        DeleteLocalPlaylistDialog(playlist, onDismiss = { playlistToDelete = null }, onDeleted = onBack)
+    }
 
     Column(Modifier.fillMaxSize()) {
         BackBar("Volver", onBack)
@@ -4041,6 +5051,9 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
                     DesktopIcon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Renombrar")
+                }
+                TextButton(onClick = { playlistToDelete = pl }) {
+                    Text("Eliminar playlist", color = ErrorRed)
                 }
                 Spacer(Modifier.width(8.dp))
                 if (songs.isNotEmpty()) PlayButton("Reproducir") { player.playQueue(songs, 0, from) }
@@ -4077,7 +5090,13 @@ private fun MyPlaylistScreen(route: Route.MyPlaylist, player: PlayerController, 
 // ───────────────────────────── Cola de reproducción avanzada (Lote C) ─────────────────────────────
 
 @Composable
-private fun QueuePanel(player: PlayerController, modifier: Modifier) {
+private fun QueuePanel(
+    player: PlayerController,
+    modifier: Modifier,
+    showHeader: Boolean = true,
+    transparentBackground: Boolean = false,
+    fadeBottom: Boolean = true
+) {
     var saveAsPlaylistDialog by remember { mutableStateOf(false) }
     var savedBanner by remember { mutableStateOf(false) }
     val queue = player.queue
@@ -4087,13 +5106,19 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
     val rowShape = palette.panelShape
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = index.coerceAtLeast(0))
 
-    Column(modifier.background(RailBg).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DesktopIcon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Green)
-            Spacer(Modifier.width(8.dp))
-            Text("Cola de reproducción", style = MaterialTheme.typography.titleMedium)
+    Column(
+        modifier
+            .then(if (transparentBackground) Modifier else Modifier.background(RailBg))
+            .padding(16.dp)
+    ) {
+        if (showHeader) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DesktopIcon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = Green)
+                Spacer(Modifier.width(8.dp))
+                Text("Cola de reproducción", style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.height(4.dp))
         }
-        Spacer(Modifier.height(4.dp))
         if (queue.isEmpty()) {
             Text("La cola está vacía.", color = Muted)
         } else {
@@ -4118,7 +5143,12 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
                     listState.scrollToItem(index)
                 }
             }
-            LazyColumn(Modifier.weight(1f), state = listState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            LazyColumn(
+                Modifier.weight(1f).bottomScrollFade(fadeBottom, listState.canScrollForward),
+                state = listState,
+                contentPadding = PaddingValues(bottom = if (fadeBottom) 16.dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 itemsIndexed(queue) { i, song ->
                     val current = i == index
                     Row(
@@ -4197,19 +5227,35 @@ private fun QueuePanel(player: PlayerController, modifier: Modifier) {
 }
 
 @Composable
-private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
+private fun LyricsPanel(
+    player: PlayerController,
+    modifier: Modifier,
+    showHeader: Boolean = true,
+    transparentBackground: Boolean = false,
+    fadeBottom: Boolean = false
+) {
     val song = player.current
-    var target by remember { mutableStateOf("es") }
+    val target = DesktopLayoutPreferences.lyricsLanguage
+    val artwork = if (!transparentBackground && DesktopLayoutPreferences.lyricsArtwork) {
+        rememberRemoteImage(song?.thumbnail.orEmpty())
+    } else null
+    val background = if (artwork != null) lerp(RailBg, rememberCoverTint(artwork), .25f) else RailBg
     val defaultOffset = DesktopPreferences.lyricsOffsetMs
     var offsetMs by remember(player, song?.videoId, defaultOffset) {
         mutableLongStateOf(song?.let { player.lyricsOffsetMs(it.videoId) } ?: 0L)
     }
-    Column(modifier.background(RailBg).padding(16.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Letra", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
-            if (song != null) {
-                DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
-                    if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+    Column(
+        modifier
+            .then(if (transparentBackground) Modifier else Modifier.background(background))
+            .padding(16.dp)
+    ) {
+        if (showHeader) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Letra", Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                if (song != null) {
+                    DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
+                        if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+                    }
                 }
             }
         }
@@ -4217,14 +5263,30 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
             Spacer(Modifier.height(12.dp))
             Text("Pon una canción para ver su letra.", color = Muted)
         } else {
-            Text(
-                "${song.title} · ${song.artist}",
-                color = Muted,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(12.dp))
+            if (showHeader) {
+                Text(
+                    "${song.title} · ${song.artist}",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "${song.title} · ${song.artist}",
+                        Modifier.weight(1f),
+                        color = Muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    DesktopLyricsOffsetControl(offsetMs, defaultOffset) { nextOffset ->
+                        if (player.saveLyricsOffset(song.videoId, nextOffset)) offsetMs = nextOffset
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             val seconds = (player.lengthMs / 1_000).toInt().takeIf { it > 0 }
             var retry by remember(song.videoId) { mutableIntStateOf(0) }
             var mode by remember(song.videoId) { mutableStateOf(LyricsDisplayMode.ORIGINAL) }
@@ -4250,20 +5312,29 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
                 if (hasLyrics) {
                     DesktopLyricsControls(
                         desktopLyricsTranslator.languages, mode, source, target, translated,
-                        onMode = { mode = it }, onSource = { source = it }, onTarget = { target = it },
+                        onMode = { mode = it }, onSource = { source = it },
+                        onTarget = { DesktopLayoutPreferences.lyricsLanguage = it },
                         onRetry = { retryTranslation++ }
                     )
                 }
                 when (res) {
                     is LyricsResult.Synced -> key(song.videoId) {
-                        SyncedLyrics(res.lines, player, offsetMs, mode, translation)
+                        SyncedLyrics(res.lines, player, offsetMs, mode, translation, fadeBottom = fadeBottom)
                     }
-                    is LyricsResult.PlainOnly -> LazyColumn {
-                        item {
-                            val text = remember(res, translation, mode) {
-                                translation?.displayPlain(res.text, mode) ?: res.text
+                    is LyricsResult.PlainOnly -> {
+                        val plainState = rememberLazyListState()
+                        LazyColumn(
+                            modifier = Modifier.bottomScrollFade(fadeBottom, plainState.canScrollForward),
+                            state = plainState,
+                            contentPadding = PaddingValues(bottom = if (fadeBottom) 20.dp else 0.dp)
+                        ) {
+                            item {
+                                val text = remember(res, translation, mode) {
+                                    translation?.displayPlain(res.text, mode) ?: res.text
+                                }
+                                Text(text, fontSize = DesktopLayoutPreferences.lyricsSize.sp,
+                                    lineHeight = (DesktopLayoutPreferences.lyricsSize * 1.4).sp, fontFamily = desktopLyricsFont())
                             }
-                            Text(text, lineHeight = 26.sp)
                         }
                     }
                     is LyricsResult.NotFound -> Text("No se encontró la letra de esta canción.", color = Muted)
@@ -4275,6 +5346,12 @@ private fun LyricsPanel(player: PlayerController, modifier: Modifier) {
             }
         }
     }
+}
+
+private fun desktopLyricsFont(): FontFamily = when (DesktopLayoutPreferences.lyricsFont) {
+    "Serif" -> FontFamily.Serif
+    "Monoespaciada" -> FontFamily.Monospace
+    else -> FontFamily.Default
 }
 
 @Composable
@@ -4302,7 +5379,8 @@ private fun SyncedLyrics(
     player: PlayerController,
     offsetMs: Long,
     mode: LyricsDisplayMode,
-    translation: TranslatedLyrics?
+    translation: TranslatedLyrics?,
+    fadeBottom: Boolean = false
 ) {
     DisposableEffect(player) {
         player.syncedLyricsVisible = true
@@ -4314,141 +5392,139 @@ private fun SyncedLyrics(
         }
     }
     val state = rememberLazyListState()
+    val reducedMotion = DesktopLayoutPreferences.reduceMotion
     LaunchedEffect(lines, active) {
-        state.animateScrollToItem((active - 2).coerceAtLeast(0))
+        val index = (active - 2).coerceAtLeast(0)
+        if (reducedMotion) state.scrollToItem(index) else state.animateScrollToItem(index)
     }
-    LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(
+        modifier = Modifier.bottomScrollFade(fadeBottom, state.canScrollForward),
+        state = state,
+        contentPadding = PaddingValues(bottom = if (fadeBottom) 20.dp else 0.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         itemsIndexed(lines) { i, line ->
             val isActive = i == active
-            val alpha by animateFloatAsState(if (isActive) 1f else 0.35f, tween(300))
+            val reduced = DesktopLayoutPreferences.reduceMotion
+            val alpha by animateFloatAsState(if (isActive) 1f else 0.45f, tween(if (reduced) 0 else 300))
             Text(
                 (translation?.displayLine(line.text, i, mode) ?: line.text).ifBlank { "♪" },
-                fontSize = 18.sp,
+                fontSize = DesktopLayoutPreferences.lyricsSize.sp,
+                fontFamily = desktopLyricsFont(),
                 fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Normal,
-                color = Color.White.copy(alpha = alpha),
+                color = TextMain.copy(alpha = alpha),
                 modifier = Modifier.clickable {
                     val position = (line.timeMs - offsetMs).coerceAtLeast(0L)
                     player.seekTo(if (player.lengthMs > 0L) position.coerceAtMost(player.lengthMs) else position)
-                }.then(if (isActive) Modifier else Modifier.blur(1.5.dp))
+                }.then(if (isActive || reduced) Modifier else Modifier.blur(1.5.dp))
             )
         }
     }
 }
 
 @Composable
-private fun DesktopNavigation(
+private fun DesktopTopBar(
     selected: Int,
     account: AccountController,
     onAccount: () -> Unit,
-    playlistsOpen: Boolean,
-    onPlaylists: () -> Unit,
     onParty: () -> Unit,
     onSelect: (Int) -> Unit,
-    vertical: Boolean,
-    modifier: Modifier = Modifier
+    onDownloads: () -> Unit,
+    search: @Composable () -> Unit
 ) {
-    val palette = LocalDesktopPalette.current
-    val shape = palette.panelShape
-    val border = MaterialTheme.colorScheme.outlineVariant
-    val destinations = listOf(
-        Triple(0, "Inicio", Icons.Filled.Home),
-        Triple(1, "Buscar", Icons.Filled.Search),
-        Triple(2, "Biblioteca", Icons.Filled.LibraryMusic),
-        Triple(3, "Explorar", Icons.Filled.Explore),
-        Triple(4, "Tube", Icons.Filled.PlayArrow),
-        Triple(null, "Fiesta", Icons.Filled.AutoAwesome),
-        Triple(5, "Ajustes", Icons.Filled.Settings)
-    )
-    val entries: @Composable () -> Unit = {
-        destinations.forEach { (section, label, icon) ->
-            DesktopNavigationItem(label, icon, selected == section, vertical) {
-                if (section == null) onParty() else onSelect(section)
+    val destinations = listOf(0 to "Inicio", 3 to "Explorar", 4 to "Tube", -1 to "Fiesta", 5 to "Ajustes")
+    val tabs: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            if (DesktopLayoutPreferences.showBrand) {
+                Text("SpotMusic", Modifier.padding(end = 14.dp), color = Green, fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
+            }
+            destinations.forEach { (id, label) ->
+                val active = id == selected
+                Text(
+                    label,
+                    Modifier.clip(CircleShape)
+                        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                        .semantics { this.selected = active }
+                        .clickable(role = Role.Tab) { if (id == -1) onParty() else onSelect(id) }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    color = if (active) Green else Muted,
+                    style = MaterialTheme.typography.labelLarge, maxLines = 1
+                )
             }
         }
-        DesktopNavigationItem("Playlists", Icons.AutoMirrored.Filled.PlaylistPlay, playlistsOpen, vertical, onClick = onPlaylists)
-        DesktopNavigationItem(
-            "Cuenta",
-            Icons.Filled.AccountCircle,
-            false,
-            vertical,
-            photo = account.photoUrl?.takeIf { account.loggedIn },
-            onClick = onAccount
-        )
     }
-    val scroll = rememberScrollState()
-    if (vertical) {
-        Column(
-            modifier.width(142.dp).fillMaxHeight().background(RailBg)
-                .verticalScroll(scroll).padding(horizontal = 10.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Text("SpotMusic", Modifier.padding(start = 10.dp, bottom = 12.dp), fontSize = 21.sp, fontWeight = FontWeight.ExtraBold)
-            entries()
-        }
-    } else {
-        val dock = palette == DesktopPalette.VIOLET
-        Box(
-            modifier.fillMaxWidth().padding(horizontal = if (dock) 16.dp else 10.dp, vertical = 6.dp),
-            contentAlignment = if (dock) Alignment.Center else Alignment.CenterStart
-        ) {
-            Row(
-                Modifier.clip(shape).background(if (dock) CardBg else RailBg)
-                    .border(1.dp, border, shape)
-                    .horizontalScroll(scroll)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (palette == DesktopPalette.OCEAN) {
-                    Text("SpotMusic", Modifier.padding(horizontal = 12.dp), fontWeight = FontWeight.Bold, color = Green)
+    val quickActions: @Composable () -> Unit = {
+        var quickMenu by remember { mutableStateOf(false) }
+        if (DesktopLayoutPreferences.showQuickActions) {
+            TopBarAction(Icons.Filled.LibraryMusic, "Biblioteca") { onSelect(2) }
+            TopBarAction(Icons.Filled.Download, "Descargas", onDownloads)
+        } else {
+            Box {
+                TopBarAction(Icons.Filled.MoreVert, "Accesos rápidos") { quickMenu = true }
+                DropdownMenu(quickMenu, { quickMenu = false }) {
+                    DropdownMenuItem({ Text("Biblioteca") }, { quickMenu = false; onSelect(2) })
+                    DropdownMenuItem({ Text("Descargas") }, { quickMenu = false; onDownloads() })
                 }
-                entries()
+            }
+        }
+        IconButton(onAccount, Modifier.size(38.dp).semantics {
+            contentDescription = account.displayName?.let { "Cuenta de $it" } ?: "Cuenta de YouTube"
+        }) {
+            if (account.loggedIn) AccountAvatar(account.displayPhoto,
+                account.displayName?.firstOrNull()?.uppercase(), Modifier.size(26.dp))
+            else DesktopIcon(Icons.Filled.AccountCircle, null, Modifier.size(20.dp), tint = Muted)
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().background(RailBg).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (maxWidth >= 1060.dp) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                tabs(Modifier.weight(1f))
+                Box(Modifier.weight(1f).padding(horizontal = 12.dp)) { search() }
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    quickActions()
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    tabs(Modifier.weight(1f))
+                    quickActions()
+                }
+                Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 540.dp)) { search() }
             }
         }
     }
 }
 
 @Composable
-private fun DesktopNavigationItem(
-    label: String,
-    icon: ImageVector,
-    active: Boolean,
-    vertical: Boolean,
-    photo: String? = null,
-    onClick: () -> Unit
-) {
-    val palette = LocalDesktopPalette.current
-    val color = if (active) Green else Muted
-    val iconContent: @Composable () -> Unit = {
-        if (photo.isNullOrBlank()) {
-            DesktopIcon(icon, null, Modifier.size(21.dp), tint = color)
-        } else {
-            RemoteImage(photo, Modifier.size(22.dp).clip(CircleShape))
-        }
+private fun TopBarAction(icon: ImageVector, label: String, action: () -> Unit) {
+    IconButton(action, Modifier.size(34.dp)) {
+        DesktopIcon(icon, label, Modifier.size(18.dp), tint = Muted)
     }
-    val target = Modifier
-        .clip(if (palette == DesktopPalette.VIOLET) CircleShape else palette.artworkShape)
-        .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-        .semantics { selected = active }
-        .clickable(role = Role.Button, onClick = onClick)
-    if (palette == DesktopPalette.VIOLET) {
-        Column(
-            target.widthIn(min = 66.dp).padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            iconContent()
-            Text(label, color = color, fontSize = 11.sp, maxLines = 1)
+}
+
+@Composable
+private fun DesktopContextPanel(width: androidx.compose.ui.unit.Dp, sidebar: DesktopSidebarState, content: @Composable (Modifier) -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    SideEffect { sidebar.hovered = hovered }
+    DisposableEffect(sidebar) { onDispose { sidebar.hovered = false } }
+    val expanded = sidebar.isExpanded(hovered)
+    Column(
+        Modifier.width(if (expanded) width else 44.dp).fillMaxHeight()
+            .background(RailBg).hoverable(interaction)
+    ) {
+        TopBarAction(Icons.Filled.Menu, if (expanded) "Contraer biblioteca" else "Expandir biblioteca") {
+            sidebar.toggle()
         }
-    } else {
-        Row(
-            (if (vertical) Modifier.fillMaxWidth() else Modifier).then(target)
-                .padding(horizontal = 9.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            iconContent()
-            Text(label, color = color, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, fontSize = 12.sp, maxLines = 1)
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            content(Modifier.fillMaxHeight().layout { measurable, constraints ->
+                val panelWidth = width.roundToPx()
+                val placeable = measurable.measure(constraints.copy(minWidth = panelWidth, maxWidth = panelWidth))
+                layout(panelWidth.coerceIn(constraints.minWidth, constraints.maxWidth), placeable.height) {
+                    if (expanded) placeable.placeRelative(0, 0)
+                }
+            })
         }
     }
 }
@@ -4469,22 +5545,27 @@ private fun DetailHost(
         is Route.Album -> AlbumScreen(route, player, favs, back)
         is Route.Artist -> ArtistScreen(route, player, favs, open, back)
         is Route.MoodsHome -> MoodsHomeScreen(open, back)
-        is Route.Mood -> MoodPlaylistsScreen(route, open, back)
+        is Route.Mood -> MoodPlaylistsScreen(route, player, open, back)
         is Route.Chart -> ChartScreen(route, player, open, back)
         is Route.History -> HistoryScreen(player, favs, back)
         is Route.MyPlaylist -> MyPlaylistScreen(route, player, favs, back)
         is Route.Downloads -> DownloadsScreen(player, favs, back)
         is Route.Section -> SectionScreen(route, player, open, back)
         is Route.Podcast -> PodcastChannelScreen(route, player, favs, back)
-        is Route.PodcastsExplore -> PodcastsExploreScreen(open, back)
+        is Route.PodcastsExplore -> DesktopPodcastsExploreScreen(player, favs, open, back)
+        is Route.PodcastRanking -> DesktopPodcastRankingScreen(open, back)
+        is Route.PodcastNew -> DesktopPodcastNewScreen(player, favs, open, back)
         is Route.PodcastCategory -> PodcastCategoryScreen(route, open, back)
+        is Route.AudiobooksExplore -> DesktopAudiobooksExploreScreen(player, favs, open, back)
+        is Route.AudiobookCategory -> DesktopAudiobookCategoryScreen(route, player, favs, back)
+        is Route.LiveSessions -> DesktopLiveSessionsScreen(player, favs, open, back)
         is Route.LaterEpisodes -> LaterEpisodesScreen(player, favs, open, back)
         is Route.YtLikedSongs -> YtLikedSongsScreen(player, favs, account, onOpenLogin, back)
     }
 }
 
 /** Qué pasa al tocar una tarjeta de Inicio / Explorar. */
-private fun openCard(card: CardUi, player: PlayerController, open: (Route) -> Unit) {
+internal fun openCard(card: CardUi, player: PlayerController, open: (Route) -> Unit) {
     when {
         card.moodCategory != null -> open(Route.Mood(card.moodCategory))
         card.id.startsWith("MPSP") || card.type.contains("PODCAST", ignoreCase = true) ->
@@ -4526,7 +5607,11 @@ private fun GlobalSearchBar(
     state: GlobalSearchState,
     focusTick: Int?,
     onFocusHandled: (Int) -> Unit,
-    onSubmit: (String) -> Unit
+    onFocusGained: () -> Unit = {},
+    onBrowseClick: (() -> Unit)? = null,
+    onSubmit: (String) -> Unit,
+    placeholder: String,
+    onClear: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
@@ -4545,19 +5630,29 @@ private fun GlobalSearchBar(
         }
     }
 
-    val searchShape = LocalDesktopPalette.current.panelShape
+    val searchShape = CircleShape
     Row(
         Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(40.dp)
             .clip(searchShape)
             .background(CardBg)
-            .border(1.dp, if (focused) Green else MaterialTheme.colorScheme.outlineVariant, searchShape)
+            .then(if (focused) Modifier.border(1.dp, Green, searchShape) else Modifier)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        DesktopIcon(Icons.Filled.Search, contentDescription = null, tint = Muted, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(10.dp))
+        IconButton({
+            if (state.text.isBlank()) {
+                focusRequester.requestFocus()
+                onFocusGained()
+            } else {
+                focusManager.clearFocus()
+                onSubmit(state.text)
+            }
+        }, Modifier.size(28.dp)) {
+            DesktopIcon(Icons.Filled.Search, contentDescription = "Buscar", tint = Muted, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(4.dp))
         BasicTextField(
             value = state.text,
             onValueChange = {
@@ -4574,6 +5669,7 @@ private fun GlobalSearchBar(
                     focused = st.isFocused
                     if (st.isFocused) {
                         state.listOpen = true
+                        onFocusGained()
                     } else {
                         // Pequeña demora para que un clic en una sugerencia llegue a registrarse.
                         scope.launch {
@@ -4600,18 +5696,26 @@ private fun GlobalSearchBar(
             decorationBox = { inner ->
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (state.text.isEmpty()) {
-                        Text("Buscar canciones, artistas, podcasts…", color = Muted, fontSize = 15.sp)
+                        Text(placeholder, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     inner()
                 }
             }
         )
         if (state.text.isNotEmpty()) {
-            IconButton(onClick = { state.text = "" }, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = { state.text = ""; onClear() }, modifier = Modifier.size(28.dp)) {
                 DesktopIcon(Icons.Filled.Close, contentDescription = "Borrar", tint = Muted, modifier = Modifier.size(18.dp))
             }
         } else {
-            Text("Ctrl+Espacio", color = Muted, fontSize = 11.sp)
+            DesktopLayoutPreferences.shortcuts.chord(DesktopShortcut.SEARCH)?.let { shortcut ->
+                Text(shortcut.label, color = Muted, fontSize = 10.sp, maxLines = 1)
+            }
+        }
+        if (onBrowseClick != null) {
+            Spacer(Modifier.width(4.dp))
+            IconButton(onClick = onBrowseClick, modifier = Modifier.size(28.dp)) {
+                DesktopIcon(Icons.Filled.Explore, contentDescription = "Explorar categorías", tint = Muted, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
@@ -4624,20 +5728,20 @@ private fun SearchSuggestions(state: GlobalSearchState, history: List<String>, o
         else history.filter { it.contains(typed, ignoreCase = true) && !it.equals(typed, ignoreCase = true) }
         ).take(6)
     if (!state.listOpen || (matches.isEmpty() && typed.isEmpty())) return
-    Column(
-        Modifier
-            .padding(start = 28.dp, end = 28.dp, top = 72.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(CardBg)
-            .padding(vertical = 6.dp)
-    ) {
-        if (SpotifyPlaylistImporter.extractPlaylistId(typed) != null) {
-            SuggestionRow(Icons.Filled.Add, "Importar playlist de Spotify") { onPick(typed) }
-        } else if (typed.isNotEmpty()) {
-            SuggestionRow(Icons.Filled.Search, "Buscar «$typed»") { onPick(typed) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 540.dp).fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(CardBg)
+                .padding(vertical = 6.dp)
+        ) {
+            if (SpotifyPlaylistImporter.extractPlaylistId(typed) != null) {
+                SuggestionRow(Icons.Filled.Add, "Importar playlist de Spotify") { onPick(typed) }
+            } else if (typed.isNotEmpty()) {
+                SuggestionRow(Icons.Filled.Search, "Buscar «$typed»") { onPick(typed) }
+            }
+            matches.forEach { q -> SuggestionRow(Icons.Filled.History, q) { onPick(q) } }
         }
-        matches.forEach { q -> SuggestionRow(Icons.Filled.History, q) { onPick(q) } }
     }
 }
 
@@ -4657,10 +5761,12 @@ private fun SuggestionRow(icon: ImageVector, text: String, onClick: () -> Unit) 
 }
 
 @Composable
-private fun NoticeBar(n: Notice, onClose: () -> Unit) {
-    LaunchedEffect(n) {
-        delay(if (n.error) 9000L else 4500L)
-        onClose()
+private fun NoticeBar(n: Notice, autoDismiss: Boolean = true, onClose: () -> Unit) {
+    if (autoDismiss) {
+        LaunchedEffect(n) {
+            delay(if (n.error) 9000L else 4500L)
+            onClose()
+        }
     }
     Row(
         Modifier
@@ -4701,6 +5807,17 @@ private fun HomeScreen(
     val recents by remember { RecentsStore.getRecents(dataDir) }.collectAsState(initial = emptyList())
     val recentSongs = remember(recents) { recents.map { it.toSong() } }
     val fromRecents = PlaySource("Historial", route = Route.History)
+    val feed by produceState<Result<List<SectionUi>>?>(null, reload) {
+        try {
+            value = Result.success(YTMusicApi.getHomeFeedCached(forceRefresh = reload > 0).map { it.toUi() })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            value = Result.failure(e)
+        }
+    }
+    val sections = feed?.getOrNull().orEmpty()
+    val featured = remember(sections) { pickMadeForYou(sections) }
 
     if (tab == 1) {
         Column(Modifier.fillMaxSize()) {
@@ -4719,7 +5836,8 @@ private fun HomeScreen(
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Inicio", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
@@ -4730,7 +5848,40 @@ private fun HomeScreen(
         item { HomeChips(tab) { tab = it } }
         when (tab) {
             0 -> {
-                item {
+                item(key = "smart-mix") {
+                    Button(
+                        onClick = {
+                            val episodes = podcasts?.progressMap.orEmpty()
+                            val recommendations = sections.flatMap { section -> section.cards.mapNotNull(::cardSongOrNull) }
+                            player.startSmartMix(
+                                recents = recentSongs.filterNot { episodes.containsKey(it.videoId) },
+                                favorites = favs.songs.filterNot { episodes.containsKey(it.videoId) },
+                                recommendations = recommendations
+                            )
+                        },
+                        enabled = !player.generatingMix
+                    ) {
+                        if (player.generatingMix) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (player.generatingMix) "Armando Mix Inteligente…" else "Mix Inteligente")
+                    }
+                }
+                item(key = "featured") {
+                    when {
+                        featured != null -> MadeForYou(featured, player, { openCard(it, player, open) },
+                            { open(Route.Section(featured.title, featured.cards)) }, { surprise(sections, player, open) })
+                        feed == null -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Hecho para vos", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        else -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("No hay recomendaciones disponibles.", color = Muted)
+                            TextButton({ reload++ }) { Text("Actualizar") }
+                        }
+                    }
+                }
+                if (DesktopLayoutPreferences.showHomeShortcuts) item {
                     QuickAccessRow(
                         listOf(
                             Access("Biblioteca", "Tus favoritos", Icons.Filled.LibraryMusic) { goSection(2) },
@@ -4740,12 +5891,12 @@ private fun HomeScreen(
                         )
                     )
                 }
-                if (recents.isNotEmpty()) {
+                if (DesktopLayoutPreferences.showHomeRecents && recents.isNotEmpty()) {
                     item { RecentlyPlayed(recents, player) { open(Route.History) } }
                 }
-                item {
-                    Loader(reload, { YTMusicApi.getHomeFeedCached(forceRefresh = reload > 0).map { it.toUi() } }) { sections ->
-                        HomeFeed(sections, player, open)
+                items(sections.filter { it !== featured }) { section ->
+                    SectionRow(section, player = player, onShowAll = { open(Route.Section(section.title, section.cards)) }) {
+                        openCard(it, player, open)
                     }
                 }
             }
@@ -4842,7 +5993,8 @@ private fun HomeChips(selected: Int, onSelect: (Int) -> Unit) {
                     .clickable { onSelect(i) }
                     .padding(horizontal = 18.dp, vertical = 9.dp)
             ) {
-                Text(label, fontWeight = FontWeight.Bold, color = if (on) Color.Black else Color.White)
+                Text(label, fontWeight = FontWeight.Bold,
+                    color = if (on) MaterialTheme.colorScheme.onPrimary else TextMain)
             }
         }
     }
@@ -4909,12 +6061,12 @@ private fun PodcastsHomeTab(
             TextButton(onClick = { open(Route.LaterEpisodes) }) {
                 DesktopIcon(Icons.Filled.Bookmark, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Más tarde (${podcasts.laterEpisodes.size})", color = Color.White)
+                Text("Más tarde (${podcasts.laterEpisodes.size})", color = TextMain)
             }
             TextButton(onClick = { open(Route.PodcastsExplore) }) {
                 DesktopIcon(Icons.Filled.Explore, contentDescription = null, tint = Green, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Categorías", color = Color.White)
+                Text("Categorías", color = TextMain)
             }
         }
         Spacer(Modifier.height(14.dp))
@@ -5070,21 +6222,15 @@ private fun PodcastsHomeTab(
                                 Text("Categorías de podcasts", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
                                 Spacer(Modifier.height(10.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    items(DESKTOP_PODCAST_CATEGORIES) { cat ->
-                                        Box(
-                                            Modifier
-                                                .width(175.dp)
-                                                .height(74.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(Color(cat.colorArgb or 0xFF000000L))
-                                                .clickable {
-                                                    open(Route.PodcastCategory(cat.title, cat.query, cat.colorArgb))
-                                                }
-                                                .padding(14.dp),
-                                            contentAlignment = Alignment.BottomStart
-                                        ) {
-                                            Text(cat.title, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color.White)
-                                        }
+                                    items(SearchDiscoveryCatalog.podcastSpotlightCategories) { cat ->
+                                        SpotifyCategoryTile(
+                                            title = cat.title,
+                                            colorArgb = cat.colorArgb,
+                                            icon = Icons.Filled.Mic,
+                                            height = 84.dp,
+                                            modifier = Modifier.width(185.dp),
+                                            onClick = { open(Route.PodcastCategory(cat.title, cat.query, cat.colorArgb)) }
+                                        )
                                     }
                                 }
                             }
@@ -5135,7 +6281,7 @@ private suspend fun coroutineScopeFallbackIdeas(): List<PodcastIdeaSection> = wi
 }
 
 @Composable
-private fun PodcastResultCard(pod: PodcastResult, onClick: () -> Unit) {
+internal fun PodcastResultCard(pod: PodcastResult, onClick: () -> Unit) {
     val podcasts = LocalPodcasts.current
     val following = podcasts?.isFollowing(pod.browseId) == true
     Column(Modifier.width(175.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)) {
@@ -5169,7 +6315,7 @@ private fun PodcastResultCard(pod: PodcastResult, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PodcastEpisodeCard(
+internal fun PodcastEpisodeCard(
     episode: PodcastEpisode,
     song: Song,
     podcastTitle: String,
@@ -5478,7 +6624,7 @@ private fun PodcastChannelScreen(
                                                 }
                                             }
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = CardBg, contentColor = Color.White)
+                                        colors = ButtonDefaults.buttonColors(containerColor = CardBg, contentColor = TextMain)
                                     ) {
                                         Text("Cargar más episodios", fontWeight = FontWeight.Bold)
                                     }
@@ -5486,33 +6632,6 @@ private fun PodcastChannelScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PodcastsExploreScreen(open: (Route) -> Unit, onBack: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        BackBar("Categorías de podcasts", onBack)
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(200.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            gridItems(DESKTOP_PODCAST_CATEGORIES) { cat ->
-                Box(
-                    Modifier
-                        .height(88.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(cat.colorArgb or 0xFF000000L))
-                        .clickable { open(Route.PodcastCategory(cat.title, cat.query, cat.colorArgb)) }
-                        .padding(16.dp),
-                    contentAlignment = Alignment.BottomStart
-                ) {
-                    Text(cat.title, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Color.White)
                 }
             }
         }
@@ -5662,34 +6781,6 @@ private fun surprise(sections: List<SectionUi>, player: PlayerController, open: 
 }
 
 @Composable
-private fun HomeFeed(sections: List<SectionUi>, player: PlayerController, open: (Route) -> Unit) {
-    if (sections.isEmpty()) {
-        Text("No hay recomendaciones por ahora.", color = Muted)
-        return
-    }
-    val made = remember(sections) { pickMadeForYou(sections) }
-    val rest = remember(sections, made) { sections.filter { it !== made } }
-    val showAll: (SectionUi) -> Unit = { open(Route.Section(it.title, it.cards)) }
-    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        if (made != null) {
-            MadeForYou(
-                made,
-                player = player,
-                onCard = { openCard(it, player, open) },
-                onShowAll = { showAll(made) },
-                onSurprise = { surprise(sections, player, open) }
-            )
-        }
-        if (rest.isNotEmpty()) {
-            Text("Más recomendaciones", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
-            rest.forEach { sec ->
-                SectionRow(sec, player = player, onShowAll = { showAll(sec) }) { openCard(it, player, open) }
-            }
-        }
-    }
-}
-
-@Composable
 private fun MadeForYou(
     section: SectionUi,
     player: PlayerController,
@@ -5699,14 +6790,18 @@ private fun MadeForYou(
 ) {
     val scope = rememberCoroutineScope()
     val state = rememberLazyListState()
+    val reduced = DesktopLayoutPreferences.reduceMotion
+    fun move(distance: Float) {
+        scope.launch { if (reduced) state.scrollBy(distance) else state.animateScrollBy(distance) }
+    }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Hecho para vos", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
             TextButton(onClick = onShowAll) { Text("Mostrar todo", color = Muted) }
-            IconButton(onClick = { scope.launch { state.animateScrollBy(-800f) } }) {
+            IconButton(onClick = { move(-800f) }) {
                 DesktopIcon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
             }
-            IconButton(onClick = { scope.launch { state.animateScrollBy(800f) } }) {
+            IconButton(onClick = { move(800f) }) {
                 DesktopIcon(Icons.Filled.ChevronRight, contentDescription = "Siguiente")
             }
         }
@@ -5714,12 +6809,16 @@ private fun MadeForYou(
         LazyRow(
             state = state,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            item { SurpriseCard(onSurprise) }
             items(section.cards) { card ->
-                FeedCard(card, Modifier.width(190.dp), player, big = true) { onCard(card) }
+                val song = cardSongOrNull(card)
+                MediaCard(card.title, card.subtitle, card.thumbnail, songForMenu = song, player = player,
+                    featured = true, quickPlay = song?.let { { player.playWithRelated(it) } }) {
+                    onCard(card)
+                }
             }
+            item { SurpriseCard(onSurprise) }
         }
     }
 }
@@ -5813,7 +6912,7 @@ private fun RecentlyPlayed(recents: List<RecentSong>, player: PlayerController, 
                         DesktopIcon(
                             Icons.Filled.PlayArrow,
                             contentDescription = "Reproducir",
-                            tint = if (player.current?.videoId == song.videoId) Green else Color.White
+                            tint = if (player.current?.videoId == song.videoId) Green else TextMain
                         )
                     }
                 }
@@ -5858,7 +6957,7 @@ private fun HistoryScreen(player: PlayerController, favs: FavoritesController, o
 }
 
 @Composable
-private fun SectionsView(
+internal fun SectionsView(
     sections: List<SectionUi>,
     player: PlayerController? = null,
     onShowAll: ((SectionUi) -> Unit)? = null,
@@ -5880,6 +6979,10 @@ private fun SectionRow(
 ) {
     val scope = rememberCoroutineScope()
     val state = rememberLazyListState()
+    val reduced = DesktopLayoutPreferences.reduceMotion
+    fun move(distance: Float) {
+        scope.launch { if (reduced) state.scrollBy(distance) else state.animateScrollBy(distance) }
+    }
 
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5894,10 +6997,10 @@ private fun SectionRow(
             if (onShowAll != null) {
                 TextButton(onClick = onShowAll) { Text("Mostrar todo", color = Muted) }
             }
-            IconButton(onClick = { scope.launch { state.animateScrollBy(-700f) } }) {
+            IconButton(onClick = { move(-700f) }) {
                 DesktopIcon(Icons.Filled.ChevronLeft, contentDescription = "Anterior")
             }
-            IconButton(onClick = { scope.launch { state.animateScrollBy(700f) } }) {
+            IconButton(onClick = { move(700f) }) {
                 DesktopIcon(Icons.Filled.ChevronRight, contentDescription = "Siguiente")
             }
         }
@@ -5911,7 +7014,7 @@ private fun SectionRow(
 }
 
 @Composable
-private fun FeedCard(
+internal fun FeedCard(
     card: CardUi,
     moodModifier: Modifier,
     player: PlayerController?,
@@ -5933,204 +7036,6 @@ private fun FeedCard(
             player = player,
             onClick = onClick
         )
-    }
-}
-
-// ───────────────────────────── Buscar (Canciones + Podcasts) ─────────────────────────────
-
-@Composable
-private fun SearchScreen(
-    player: PlayerController,
-    favs: FavoritesController,
-    open: (Route) -> Unit,
-    pending: PendingSearch? = null,
-    onImportSpotify: (String) -> Unit,
-    onPendingConsumed: () -> Unit = {}
-) {
-    val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
-    var searchMode by remember { mutableStateOf(0) } // 0 = Canciones, 1 = Podcasts
-    var results by remember { mutableStateOf<List<Song>>(emptyList()) }
-    var podcastResults by remember { mutableStateOf<List<PodcastResult>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var searchJob by remember { mutableStateOf<Job?>(null) }
-    var revision by remember { mutableIntStateOf(0) }
-    val history by remember { SearchHistoryStore.getRecentSearches(dataDir) }.collectAsState(initial = emptyList())
-
-    fun search() {
-        val q = query.trim()
-        if (q.isEmpty()) return
-        searchJob?.cancel()
-        val request = ++revision
-        val mode = searchMode
-        loading = true
-        error = null
-        results = emptyList()
-        podcastResults = emptyList()
-        searchJob = scope.launch {
-            try {
-                SearchHistoryStore.addSearch(dataDir, q)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-            }
-            try {
-                val spotifyLink = if (SpotifyPlaylistImporter.isShortLink(q)) {
-                    SpotifyPlaylistImporter.resolveShortLink(q)
-                        ?: error("No se pudo abrir ese enlace de Spotify.")
-                } else q
-                if (SpotifyPlaylistImporter.extractPlaylistId(spotifyLink) != null) {
-                    onImportSpotify(spotifyLink)
-                } else if (mode == 0) {
-                    val resolver = com.marco.nuvox.data.SpotifyLinkResolver
-                    if (resolver.looksLikeSpotifyTrack(spotifyLink)) {
-                        results = listOfNotNull(resolver.resolve(spotifyLink)).map { r ->
-                            Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
-                        }
-                    } else {
-                        YTMusicApi.searchUniversal(q, com.marco.nuvox.data.SearchKind.SONG).collect { update ->
-                            results = update.items.mapNotNull { it.song }.map { r ->
-                                Song(r.videoId, r.title, r.artist, r.thumbnail, r.duration, toFav = { r.toFavoriteSong() })
-                            }
-                            if (update.complete && update.failedSources > 0) {
-                                error = if (results.isEmpty()) "La búsqueda no pudo completarse."
-                                else "Algunas fuentes no respondieron."
-                            }
-                        }
-                    }
-                } else {
-                    podcastResults = PodcastDiscovery.searchPodcasts(q)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = "No se pudo buscar: ${e.message}"
-            } finally {
-                if (request == revision) loading = false
-            }
-        }
-    }
-
-    LaunchedEffect(pending) {
-        val p = pending ?: return@LaunchedEffect
-        query = p.query
-        onPendingConsumed()
-        search()
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Buscar", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
-            Spacer(Modifier.width(20.dp))
-            listOf("Canciones", "Podcasts").forEachIndexed { idx, label ->
-                val active = searchMode == idx
-                Box(
-                    Modifier
-                        .padding(end = 8.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (active) Color.White else CardBg)
-                        .clickable {
-                            searchMode = idx
-                            if (query.isNotBlank()) search()
-                        }
-                        .padding(horizontal = 16.dp, vertical = 7.dp)
-                ) {
-                    Text(label, fontWeight = FontWeight.Bold, color = if (active) Color.Black else Color.White, fontSize = 13.sp)
-                }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text(if (searchMode == 0) "Canciones, artistas…" else "Podcasts, programas…") },
-                singleLine = true,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .weight(1f)
-                    .onKeyEvent {
-                        if (it.key == Key.Enter && it.type == KeyEventType.KeyUp) {
-                            search(); true
-                        } else false
-                    }
-            )
-            Spacer(Modifier.width(12.dp))
-            Button(
-                onClick = { search() },
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                modifier = Modifier.height(56.dp)
-            ) { Text("Buscar", fontWeight = FontWeight.Bold) }
-        }
-        Spacer(Modifier.height(16.dp))
-
-        val isEmptyResult = if (searchMode == 0) results.isEmpty() else podcastResults.isEmpty()
-        error?.let {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(it, color = ErrorRed)
-                TextButton(onClick = { search() }) { Text("Reintentar") }
-            }
-        }
-        when {
-            loading && isEmptyResult -> CircularProgressIndicator(color = Green)
-            error != null && isEmptyResult -> Unit
-            isEmptyResult && history.isNotEmpty() -> SearchHistoryList(
-                history,
-                onPick = { query = it; search() },
-                onRemove = { q -> scope.launch { try { SearchHistoryStore.removeSearch(dataDir, q) } catch (e: Exception) { } } },
-                onClear = { scope.launch { try { SearchHistoryStore.clearSearches(dataDir) } catch (e: Exception) { } } }
-            )
-            searchMode == 1 -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(185.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    gridItems(podcastResults) { pod ->
-                        PodcastResultCard(pod) {
-                            open(Route.Podcast(pod.browseId, pod.title, pod.subtitle, pod.thumbnail))
-                        }
-                    }
-                }
-            }
-            else -> SongList(results, player, favs, PlaySource("Búsqueda: ${query.trim()}", section = 1))
-        }
-    }
-}
-
-@Composable
-private fun SearchHistoryList(
-    history: List<String>,
-    onPick: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    onClear: () -> Unit
-) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Búsquedas recientes", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onClear) { Text("Borrar todo", color = Muted) }
-        }
-        LazyColumn {
-            items(history) { q ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onPick(q) }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DesktopIcon(Icons.Filled.History, contentDescription = null, tint = Muted)
-                    Spacer(Modifier.width(12.dp))
-                    Text(q, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = { onRemove(q) }) {
-                        DesktopIcon(Icons.Filled.Close, contentDescription = "Quitar", tint = Muted)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -6529,49 +7434,6 @@ private fun SectionScreen(r: Route.Section, player: PlayerController, open: (Rou
 // ───────────────────────────── Explorar ─────────────────────────────
 
 @Composable
-private fun ExploreScreen(player: PlayerController, open: (Route) -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        Text("Explorar", fontSize = 34.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(12.dp))
-        Loader(Unit, { YTMusicApi.getExploreFeedCached() }) { feed ->
-            Column {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    item {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Green)
-                                .clickable { open(Route.PodcastsExplore) }
-                                .padding(horizontal = 18.dp, vertical = 12.dp)
-                        ) {
-                            Text("Podcasts", fontWeight = FontWeight.Bold, color = Color.Black)
-                        }
-                    }
-                    items(feed.shortcuts) { s ->
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF2A2A2A))
-                                .clickable {
-                                    if (s.browseId.lowercase().contains("mood")) open(Route.MoodsHome)
-                                    else open(Route.Chart(s.title, s.browseId, s.params))
-                                }
-                                .padding(horizontal = 18.dp, vertical = 12.dp)
-                        ) { Text(s.title, fontWeight = FontWeight.Bold) }
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                SectionsView(
-                    feed.sections.map { it.toUi() },
-                    player = player,
-                    onShowAll = { open(Route.Section(it.title, it.cards)) }
-                ) { openCard(it, player, open) }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ChartScreen(r: Route.Chart, player: PlayerController, open: (Route) -> Unit, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         BackBar(r.title, onBack)
@@ -6593,11 +7455,11 @@ private fun ChartScreen(r: Route.Chart, player: PlayerController, open: (Route) 
 private fun MoodsHomeScreen(open: (Route) -> Unit, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         BackBar("Estados de ánimo y géneros", onBack)
-        Loader(Unit, { YTMusicApi.getMoodsAndGenres() }) { sections ->
+        Loader(Unit, { DesktopDiscoveryCache.getMoodSections() }) { sections ->
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(190.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                columns = GridCells.Adaptive(210.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 sections.forEach { sec ->
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -6614,41 +7476,70 @@ private fun MoodsHomeScreen(open: (Route) -> Unit, onBack: () -> Unit) {
 
 @Composable
 private fun MoodCategoryCard(category: MoodGenreCategory, modifier: Modifier, onClick: () -> Unit) {
-    Row(
-        modifier.height(52.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(CardBg)
-            .clickable(role = Role.Button, onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(Modifier.width(6.dp).fillMaxHeight().background(Color(category.colorArgb or 0xFF000000L)))
-        Text(
-            category.title,
-            modifier = Modifier.padding(horizontal = 12.dp),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+    DesktopMoodCategoryTile(category, modifier, onClick)
 }
 
 @Composable
-private fun MoodPlaylistsScreen(r: Route.Mood, open: (Route) -> Unit, onBack: () -> Unit) {
+private fun MoodPlaylistsScreen(
+    r: Route.Mood,
+    player: PlayerController,
+    open: (Route) -> Unit,
+    onBack: () -> Unit
+) {
     val category = r.category
-    Column(Modifier.fillMaxSize()) {
-        BackBar(category.title, onBack)
-        Loader(category, {
-            YTMusicApi.getMoodCategoryPlaylists(params = category.params, browseId = category.browseId)
-        }) { list ->
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(170.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                gridItems(list) { p ->
-                    MediaCard(p.title, p.subtitle, p.thumbnail) {
-                        open(Route.Album(p.browseId, p.title, p.subtitle, p.thumbnail, ""))
+    val scope = rememberCoroutineScope()
+    var playingAll by remember { mutableStateOf(false) }
+    val heroColor = Color(SearchDiscoveryCatalog.resolveMoodAccentColor(category.title, category.colorArgb) or 0xFF000000L)
+
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .background(Brush.verticalGradient(listOf(heroColor.copy(alpha = 0.45f), Color.Transparent)))
+        )
+        Column(Modifier.fillMaxSize()) {
+            BackBar(category.title, onBack)
+            Loader(category, {
+                YTMusicApi.getMoodCategoryPlaylists(params = category.params, browseId = category.browseId)
+            }) { list ->
+                if (list.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Selección de ${category.title}", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        PlayButton(if (playingAll) "Cargando…" else "Reproducir todo") {
+                            if (!playingAll) {
+                                playingAll = true
+                                scope.launch {
+                                    val tracks = withContext(Dispatchers.IO) {
+                                        list.take(4).flatMap { pl ->
+                                            runCatching { YTMusicApi.getAlbumTracks(pl.browseId, "Varios artistas") }.getOrDefault(emptyList())
+                                        }.distinctBy { it.videoId }.map { it.toDesktopSong() }
+                                    }
+                                    playingAll = false
+                                    if (tracks.isNotEmpty()) {
+                                        player.playQueue(tracks, 0, PlaySource(category.title, route = r))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (list.isEmpty()) {
+                    Text("No se encontraron playlists para esta categoría.", color = Muted)
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(175.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        gridItems(list) { p ->
+                            MediaCard(p.title, p.subtitle, p.thumbnail) {
+                                open(Route.Album(p.browseId, p.title, p.subtitle, p.thumbnail, ""))
+                            }
+                        }
                     }
                 }
             }
@@ -6666,343 +7557,223 @@ private fun PlayerBar(
     player: PlayerController,
     favs: FavoritesController,
     artwork: PlaybackArtwork,
-    tint: Color,
     panel: Int,
     onPanel: (Int) -> Unit,
     onOpenRoute: (Route) -> Unit,
     onSourceClick: (PlaySource) -> Unit
 ) {
-    val song = player.current
-    val toggleFav = song?.let { favs.toggleOf(it) }
-    val isFav = song != null && favs.isFav(song.videoId)
-    var sleepMenu by remember { mutableStateOf(false) }
+    val song = player.current ?: return
+    val compact = DesktopLayoutPreferences.compactPlayer
+    val isFav = favs.isFav(song.videoId)
+    val toggleFavorite = favs.toggleOf(song)
+    val downloads = LocalDownloads.current
+    val podcasts = LocalPodcasts.current
+    val podcast = song.isPodcastEpisode || podcasts?.progressOf(song.videoId) != null
+    var menu by remember { mutableStateOf(false) }
     var speedMenu by remember { mutableStateOf(false) }
-    val palette = LocalDesktopPalette.current
-    val nowPlaying: @Composable (Modifier) -> Unit = { modifier ->
-        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-            PlaybackCover(
-                artwork,
-                Modifier
-                    .size(if (palette == DesktopPalette.VIOLET) 58.dp else 48.dp)
-                    .clickable(enabled = song != null) {
-                        val s = song ?: return@clickable
-                        if (s.podcastBrowseId != null) {
-                            onOpenRoute(Route.Podcast(s.podcastBrowseId, s.artist, "", s.thumbnail))
-                        } else if (s.artist.isNotBlank()) {
-                            onOpenRoute(Route.Artist(s.artist))
-                        }
-                    }
-            )
-            Spacer(Modifier.width(12.dp))
+    var sleepMenu by remember { mutableStateOf(false) }
+    var songForPlaylist by remember { mutableStateOf<Song?>(null) }
+    songForPlaylist?.let { selected -> AddToPlaylistDialog(selected) { songForPlaylist = null } }
+
+    val info: @Composable (Modifier) -> Unit = { modifier ->
+        val route = song.podcastBrowseId?.let { Route.Podcast(it, song.artist, "", song.thumbnail) }
+            ?: song.artist.takeIf(String::isNotBlank)?.let { Route.Artist(it) }
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PlaybackCover(artwork, Modifier.size(if (compact) 36.dp else 46.dp)
+                .clickable(enabled = route != null) { route?.let(onOpenRoute) })
             Column(Modifier.weight(1f)) {
-                Text(
-                    song?.title ?: "Nada sonando",
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val msg = player.message
-                Text(
-                    msg ?: song?.artist ?: "Elige una canción",
-                    color = if (msg != null) Color(0xFFFF8A80) else Muted,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = if (msg == null && song != null && song.artist.isNotBlank()) {
-                        Modifier.clickable {
-                            if (song.podcastBrowseId != null) {
-                                onOpenRoute(Route.Podcast(song.podcastBrowseId, song.artist, "", song.thumbnail))
-                            } else {
-                                onOpenRoute(Route.Artist(song.artist))
-                            }
-                        }
-                    } else Modifier
-                )
-                val src = player.source
-                if (song != null && src != null) {
-                    val canOpen = src.route != null || src.section != null
-                    Text(
-                        "Reproduciendo desde: ${src.label}",
-                        color = if (canOpen) Green else Muted,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (canOpen) {
-                            Modifier.clip(RoundedCornerShape(4.dp)).clickable { onSourceClick(src) }
-                        } else Modifier
-                    )
-                }
-            }
-            if (song != null && (song.isPodcastEpisode || LocalPodcasts.current?.progressOf(song.videoId) != null)) {
-                TextButton({ player.onWatchPodcast?.invoke(song) }) { Text("Ver video") }
-            }
-            IconButton(onClick = { toggleFav?.invoke() }, enabled = toggleFav != null) {
-                DesktopIcon(
-                    if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = "Favorito",
-                    tint = if (isFav) Green else Muted
-                )
+                Text(song.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(player.message ?: song.artist,
+                    Modifier.clickable(enabled = route != null && player.message == null) { route?.let(onOpenRoute) },
+                    color = if (player.message != null) MaterialTheme.colorScheme.error else Muted,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
-    val jump: @Composable (String, Long) -> Unit = { label, offset ->
-        Box(
-            Modifier.clip(palette.artworkShape).background(CardBg)
-                .clickable(enabled = song != null, role = Role.Button) { player.seekBy(offset) }
-                .padding(horizontal = 7.dp, vertical = 4.dp)
-        ) {
-            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Muted)
+
+    val transport: @Composable (Modifier) -> Unit = { modifier ->
+        Row(modifier, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            PlayerIcon(Icons.Filled.Shuffle, "Aleatorio", player.shuffle, player::toggleShuffle)
+            PlayerIcon(Icons.Filled.SkipPrevious, "Anterior", action = player::previous)
+            IconButton(player::togglePlay, Modifier.padding(horizontal = 3.dp).size(if (compact) 36.dp else 42.dp)
+                .clip(CircleShape).background(Green), enabled = !player.loading) {
+                if (player.loading) CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                else DesktopIcon(if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    if (player.isPlaying) "Pausar" else "Reproducir", tint = MaterialTheme.colorScheme.onPrimary)
+            }
+            PlayerIcon(Icons.Filled.SkipNext, "Siguiente") { player.next() }
+            PlayerIcon(if (player.loop == Loop.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                "Repetir", player.loop != Loop.OFF, player::cycleLoop)
         }
     }
-    val transport: @Composable (Modifier, Boolean) -> Unit = { modifier, compact ->
-        Row(
-            modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (!compact) jump("−10 s", -10_000L)
-            IconButton(onClick = player::previous, modifier = Modifier.size(36.dp)) {
-                DesktopIcon(Icons.Filled.SkipPrevious, contentDescription = "Anterior")
-            }
-            Box(
-                Modifier.size(42.dp).clip(palette.artworkShape).background(Green)
-                    .clickable(enabled = song != null && !player.loading, role = Role.Button) { player.togglePlay() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (player.loading) {
-                    CircularProgressIndicator(Modifier.size(22.dp), color = Color.Black, strokeWidth = 2.dp)
+    val secondary: @Composable (Modifier, Boolean) -> Unit = { modifier, wide ->
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+            PlayerIcon(Icons.Filled.Mic, "Letra", panel == 2) { onPanel(2) }
+            PlayerIcon(Icons.AutoMirrored.Filled.QueueMusic, "Cola", panel == 1) { onPanel(1) }
+            if (downloads != null) {
+                val downloaded = downloads.isDownloaded(song.videoId)
+                if (downloads.isDownloading(song.videoId)) {
+                    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                    }
                 } else {
-                    DesktopIcon(
-                        if (player.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (player.isPlaying) "Pausar" else "Reproducir",
-                        tint = Color.Black
+                    PlayerIcon(if (downloaded) Icons.Filled.DownloadDone else Icons.Filled.Download,
+                        if (downloaded) "Quitar descarga" else "Descargar", downloaded) {
+                        if (downloaded) downloads.remove(song.videoId) else downloads.download(song)
+                    }
+                }
+            }
+            Box {
+                var volumeMenu by remember { mutableStateOf(false) }
+                PlayerIcon(if (player.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    if (wide) "Silenciar o activar sonido" else "Volumen", player.muted) {
+                    if (wide) player.toggleMute() else volumeMenu = true
+                }
+                DropdownMenu(volumeMenu, { volumeMenu = false }) {
+                    SlimSlider(
+                        value = player.volume,
+                        onValueChange = player::setVolumeLevel,
+                        valueRange = 0f..100f,
+                        trackHeight = 3.dp,
+                        thumbRadius = 5.dp,
+                        scrollStep = 5f,
+                        modifier = Modifier.width(136.dp).padding(horizontal = 10.dp)
+                            .semantics { contentDescription = "Volumen" }
                     )
+                    DropdownMenuItem({ Text(if (player.muted) "Activar sonido" else "Silenciar") }, { player.toggleMute() })
                 }
             }
-            IconButton(onClick = { player.next() }, modifier = Modifier.size(36.dp)) {
-                DesktopIcon(Icons.Filled.SkipNext, contentDescription = "Siguiente")
-            }
-            if (!compact) jump("+30 s", 30_000L)
-            IconButton(onClick = player::toggleShuffle, modifier = Modifier.size(36.dp)) {
-                DesktopIcon(Icons.Filled.Shuffle, contentDescription = "Aleatorio", tint = if (player.shuffle) Green else Muted)
-            }
-            IconButton(onClick = player::cycleLoop, modifier = Modifier.size(36.dp)) {
-                DesktopIcon(
-                    if (player.loop == Loop.ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                    contentDescription = "Repetir",
-                    tint = if (player.loop == Loop.OFF) Muted else Green
-                )
-            }
-            if (compact) {
-                jump("−10 s", -10_000L)
-                jump("+30 s", 30_000L)
-            }
-        }
-    }
-    val actions: @Composable (Modifier) -> Unit = { modifier ->
-        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Velocidad de reproducción
-                Box {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (player.playbackSpeed != 1f) Green else Color(0x33FFFFFF))
-                            .clickable { speedMenu = true }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            formatSpeedPill(player.playbackSpeed),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (player.playbackSpeed != 1f) Color.Black else Color.White
-                        )
+            if (wide) SlimSlider(
+                value = player.volume,
+                onValueChange = player::setVolumeLevel,
+                valueRange = 0f..100f,
+                trackHeight = 3.dp,
+                thumbRadius = 5.dp,
+                scrollStep = 5f,
+                modifier = Modifier.width(74.dp).semantics { contentDescription = "Volumen" }
+            )
+            Box {
+                PlayerIcon(Icons.Filled.MoreVert, "Más controles") { menu = true }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(if (isFav) "Quitar de favoritos" else "Agregar a favoritos") }, {
+                        menu = false
+                        toggleFavorite?.invoke()
+                    }, enabled = toggleFavorite != null)
+                    DropdownMenuItem({ Text("Agregar a playlist") }, { menu = false; songForPlaylist = song })
+                    if (podcast) DropdownMenuItem({ Text("Ver video") }, { menu = false; player.onWatchPodcast?.invoke(song) })
+                    player.source?.takeIf { it.route != null || it.section != null }?.let { source ->
+                        DropdownMenuItem({ Text("Ir a ${source.label}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            { menu = false; onSourceClick(source) })
                     }
-                    DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
-                        listOf(0.75f, 1f, 1.25f, 1.5f, 2f).forEach { sp ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        "Velocidad ${formatSpeedPill(sp)}",
-                                        color = if (player.playbackSpeed == sp) Green else Color.White,
-                                        fontWeight = if (player.playbackSpeed == sp) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                },
-                                leadingIcon = {
-                                    DesktopIcon(
-                                        Icons.Filled.Speed,
-                                        contentDescription = null,
-                                        tint = if (player.playbackSpeed == sp) Green else Muted
-                                    )
-                                },
-                                onClick = {
-                                    speedMenu = false
-                                    player.setSpeed(sp)
-                                }
-                            )
-                        }
+                    DropdownMenuItem({ Text("Retroceder 10 segundos") }, { menu = false; player.seekBy(-10_000L) })
+                    DropdownMenuItem({ Text("Avanzar 30 segundos") }, { menu = false; player.seekBy(30_000L) })
+                    DropdownMenuItem({ Text("Velocidad ${formatSpeedPill(player.playbackSpeed)}") }, { menu = false; speedMenu = true })
+                    DropdownMenuItem({ Text("Temporizador de sueño") }, { menu = false; sleepMenu = true })
+                    if (!podcast && song.videoId.isNotBlank()) DropdownMenuItem(
+                        { Text(if (player.generatingMix) "Armando Mix Inteligente…" else "Mix Inteligente") },
+                        { menu = false; player.startSmartMix(song) }, enabled = !player.generatingMix,
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) })
+                    DropdownMenuItem({ Text("Crear playlist Mix") },
+                        { menu = false; player.generateMix(song) }, enabled = !podcast && !player.generatingMix && song.videoId.isNotBlank())
+                }
+                DropdownMenu(speedMenu, { speedMenu = false }) {
+                    listOf(.75f, 1f, 1.25f, 1.5f, 2f).forEach { speed ->
+                        DropdownMenuItem({ Text(formatSpeedPill(speed), color = if (player.playbackSpeed == speed) Green else TextMain) },
+                            { speedMenu = false; player.setSpeed(speed) })
                     }
                 }
-
-                // Temporizador de sueño
-                val sleepActive = player.sleepEndsAt != null || player.sleepStopAfterCurrent
-                Box {
-                    IconButton(onClick = { sleepMenu = true }) {
-                        DesktopIcon(
-                            Icons.Filled.Bedtime,
-                            contentDescription = "Temporizador de sueño",
-                            tint = if (sleepActive) Green else Muted
-                        )
+                DropdownMenu(sleepMenu, { sleepMenu = false }) {
+                    val end = player.sleepEndsAt
+                    if (end != null || player.sleepStopAfterCurrent) {
+                        Text(if (end != null) "Se pausa a las ${clock(end)}" else "Se pausa al terminar esta pista",
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp), color = Green)
+                        DropdownMenuItem({ Text("Desactivar temporizador") }, {
+                            sleepMenu = false
+                            player.setSleepTimer(null)
+                        })
                     }
-                    DropdownMenu(expanded = sleepMenu, onDismissRequest = { sleepMenu = false }) {
-                        if (sleepActive) {
-                            val statusText = when {
-                                player.sleepStopAfterCurrent -> "Activo: al terminar este tema"
-                                player.sleepEndsAt != null -> "Activo: se pausa a las ${clock(player.sleepEndsAt!!)}"
-                                else -> "Activo"
-                            }
-                            DropdownMenuItem(
-                                text = { Text(statusText, color = Green, fontWeight = FontWeight.Bold) },
-                                enabled = false,
-                                onClick = {}
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Desactivar temporizador", color = ErrorRed) },
-                                onClick = {
-                                    sleepMenu = false
-                                    player.setSleepTimer(null, stopAfterCurrentTrack = false)
-                                }
-                            )
-                        }
-                        listOf(15, 30, 45, 60).forEach { mins ->
-                            DropdownMenuItem(
-                                text = { Text("Pausar en $mins minutos") },
-                                onClick = {
-                                    sleepMenu = false
-                                    player.setSleepTimer(mins)
-                                }
-                            )
-                        }
-                        DropdownMenuItem(
-                            text = { Text("Al terminar este tema/episodio") },
-                            onClick = {
-                                sleepMenu = false
-                                player.setSleepTimer(null, stopAfterCurrentTrack = true)
-                            }
-                        )
+                    listOf(15, 30, 45, 60).forEach { minutes ->
+                        DropdownMenuItem({ Text("Pausar en $minutes minutos") }, { sleepMenu = false; player.setSleepTimer(minutes) })
                     }
+                    DropdownMenuItem({ Text("Al terminar esta pista") }, { sleepMenu = false; player.setSleepTimer(null, true) })
                 }
-
-                IconButton(onClick = { player.toggleMute() }) {
-                    DesktopIcon(
-                        if (player.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "Silenciar",
-                        tint = if (player.muted) Green else Muted
-                    )
-                }
-                Slider(
-                    value = player.volume,
-                    onValueChange = { player.setVolumeLevel(it) },
-                    valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = Color.White,
-                        inactiveTrackColor = Color(0x44FFFFFF)
-                    ),
-                    modifier = Modifier.width(86.dp)
-                )
-                val dl = LocalDownloads.current
-                if (dl != null && song != null) {
-                    val done = dl.isDownloaded(song.videoId)
-                    val busy = dl.isDownloading(song.videoId)
-                    IconButton(onClick = {
-                        if (!busy) {
-                            if (done) dl.remove(song.videoId) else dl.download(song)
-                        }
-                    }) {
-                        if (busy) {
-                            CircularProgressIndicator(Modifier.size(20.dp), color = Green, strokeWidth = 2.dp)
-                        } else {
-                            DesktopIcon(
-                                if (done) Icons.Filled.DownloadDone else Icons.Filled.Download,
-                                contentDescription = if (done) "Quitar descarga" else "Descargar",
-                                tint = if (done) Green else Muted
-                            )
-                        }
-                    }
-                }
-            }
-            val canMix = song != null && song.videoId.isNotBlank() &&
-                !song.isPodcastEpisode && LocalPodcasts.current?.progressOf(song.videoId) == null
-            IconButton(
-                onClick = { song?.let(player::generateMix) },
-                enabled = canMix && !player.generatingMix
-            ) {
-                if (player.generatingMix) {
-                    CircularProgressIndicator(Modifier.size(20.dp), color = Green, strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        Icons.Rounded.AutoAwesome,
-                        contentDescription = "Generar Mix",
-                        tint = if (canMix) Green else Muted
-                    )
-                }
-            }
-            IconButton(onClick = { onPanel(2) }) {
-                DesktopIcon(
-                    Icons.Filled.Mic,
-                    contentDescription = "Letra",
-                    tint = if (panel == 2) Green else Muted
-                )
-            }
-            IconButton(onClick = { onPanel(1) }) {
-                DesktopIcon(
-                    Icons.AutoMirrored.Filled.QueueMusic,
-                    contentDescription = "Cola",
-                    tint = if (panel == 1) Green else Muted
-                )
             }
         }
     }
 
-    val shape = palette.panelShape
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
-        val compact = maxWidth < 950.dp
-        val backdrop = when (palette) {
-            DesktopPalette.NIGHT -> Brush.horizontalGradient(listOf(RailBg, CardBg))
-            DesktopPalette.VIOLET -> Brush.horizontalGradient(listOf(CardBg, tint, CardBg))
-            DesktopPalette.OCEAN -> Brush.horizontalGradient(listOf(tint, RailBg))
-        }
-        Column(
-            Modifier.fillMaxWidth().clip(shape).background(backdrop)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            if (palette == DesktopPalette.OCEAN) PlaybackProgress(player, Modifier.fillMaxWidth())
-            if (compact) {
-                nowPlaying(Modifier.fillMaxWidth())
+    BoxWithConstraints(Modifier.fillMaxWidth().background(RailBg)) {
+        val wide = maxWidth >= 760.dp
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 6.dp)) {
+            PlayerProgressLine(player)
+            if (wide) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    transport(Modifier.weight(1.2f), true)
-                    actions(Modifier.weight(1f))
+                    info(Modifier.weight(1f))
+                    transport(Modifier.weight(1f))
+                    secondary(Modifier.weight(1f), true)
                 }
             } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    nowPlaying(Modifier.weight(1.05f))
-                    Column(Modifier.weight(1.2f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        val controlShape = if (palette == DesktopPalette.VIOLET) CircleShape else shape
-                        transport(Modifier.clip(controlShape).background(Bg.copy(alpha = 0.58f)).padding(horizontal = 4.dp), false)
-                        if (palette == DesktopPalette.NIGHT) PlaybackProgress(player, Modifier.fillMaxWidth())
-                    }
-                    actions(Modifier.weight(1.25f))
+                info(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    transport(Modifier)
+                    Spacer(Modifier.width(10.dp))
+                    secondary(Modifier, false)
                 }
             }
-            if (palette == DesktopPalette.VIOLET || (compact && palette == DesktopPalette.NIGHT)) {
-                PlaybackProgress(player, Modifier.fillMaxWidth())
+            if (DesktopLayoutPreferences.extraPlayerControls) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (toggleFavorite != null) {
+                        PlayerIcon(if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorito", isFav, toggleFavorite)
+                    }
+                    PlayerIcon(Icons.AutoMirrored.Filled.PlaylistAdd, "Agregar a playlist") { songForPlaylist = song }
+                    TextButton({ player.seekBy(-10_000L) }) { Text("−10 s") }
+                    TextButton({ player.seekBy(30_000L) }) { Text("+30 s") }
+                    TextButton({ speedMenu = true }) { Text(formatSpeedPill(player.playbackSpeed)) }
+                    TextButton({ sleepMenu = true }) { Text("Temporizador") }
+                    if (podcast) TextButton({ player.onWatchPodcast?.invoke(song) }) { Text("Ver video") }
+                    if (!podcast && song.videoId.isNotBlank()) {
+                        TextButton({ player.startSmartMix(song) }, enabled = !player.generatingMix) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (player.generatingMix) "Armando mix…" else "Mix Inteligente")
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerIcon(icon: ImageVector, label: String, active: Boolean = false, action: () -> Unit) {
+    IconButton(action, Modifier.size(30.dp)) { DesktopIcon(icon, label, Modifier.size(18.dp), tint = if (active) Green else Muted) }
+}
+
+@Composable
+private fun PlayerProgressLine(player: PlayerController) {
+    val duration = player.lengthMs
+    val canSeek = duration > 0 && !player.loading
+    var drag by remember(player.current, player.index) { mutableStateOf<Float?>(null) }
+    val fraction = if (canSeek) drag ?: (player.positionMs.toFloat() / duration).coerceIn(0f, 1f) else 0f
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(fmt(drag?.let { (it * duration).toLong() } ?: player.positionMs), fontSize = 10.sp, color = Muted)
+        SlimSlider(
+            value = fraction,
+            onValueChange = { drag = it },
+            onValueChangeFinished = {
+                if (canSeek) drag?.let { player.seekTo((it * duration).toLong()) }
+                drag = null
+            },
+            enabled = canSeek,
+            trackHeight = 3.dp,
+            thumbRadius = 5.dp,
+            inactiveColor = CardBg,
+            showThumbAlways = false,
+            modifier = Modifier.weight(1f)
+                .semantics { contentDescription = "Posición de reproducción" }
+        )
+        Text(if (duration > 0) fmt(duration) else "–:––", fontSize = 10.sp, color = Muted)
     }
 }

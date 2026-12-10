@@ -25,6 +25,7 @@ import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeTrending
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 import java.io.IOException
 import java.util.Locale
 
@@ -37,7 +38,8 @@ data class TubeVideoDetails(
     val channelAvatar: String = "",
     val subscriberCount: String = "",
     val likeCount: String = "",
-    val related: List<TubeVideo> = emptyList()
+    val related: List<TubeVideo> = emptyList(),
+    val isLive: Boolean = false
 )
 
 /**
@@ -303,6 +305,8 @@ object YouTubeSearchApi {
             .let(::formatSubscriberCount)
         val likeCount = runCatching { extractor.likeCount }.getOrDefault(-1L)
             .let(::formatCompactCount)
+        val streamType = runCatching { extractor.streamType }.getOrNull()
+        val isLive = streamType == StreamType.LIVE_STREAM || streamType == StreamType.AUDIO_LIVE_STREAM
         val related = runCatching { extractor.relatedItems?.items }.getOrNull().orEmpty().asSequence()
             .filterIsInstance<StreamInfoItem>()
             .mapNotNull { it.toTubeVideo() }
@@ -319,7 +323,8 @@ object YouTubeSearchApi {
             channelAvatar = channelAvatar,
             subscriberCount = subscriberCount,
             likeCount = likeCount,
-            related = related
+            related = related,
+            isLive = isLive
         )
     }
 
@@ -337,6 +342,7 @@ object YouTubeSearchApi {
         val thumb = bestThumb?.takeIf { it.isNotBlank() }
             ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
         val date = runCatching { uploadDate }.getOrNull()
+        val live = streamType == StreamType.LIVE_STREAM || streamType == StreamType.AUDIO_LIVE_STREAM
 
         return TubeVideo(
             id = videoId,
@@ -347,12 +353,13 @@ object YouTubeSearchApi {
             views = formatViewCount(viewCount),
             published = relativeSpanishDate(date)
                 ?: textualUploadDate?.trim().orEmpty(),
-            durationText = formatDurationSeconds(duration.toInt()),
-            durationSeconds = duration.toInt().coerceAtLeast(0),
+            durationText = if (live) "EN VIVO" else formatDurationSeconds(duration.toInt()),
+            durationSeconds = if (live) 0 else duration.toInt().coerceAtLeast(0),
             channelUrl = uploaderUrl.orEmpty().trim(),
             channelAvatar = uploaderAvatars?.maxByOrNull { it.height }?.url.orEmpty(),
             publishedAtMs = runCatching { date?.instant?.toEpochMilli() }.getOrNull(),
-            isShortForm = isShortFormContent || url.orEmpty().contains("/shorts/")
+            isShortForm = !live && (isShortFormContent || url.orEmpty().contains("/shorts/")),
+            isLive = live
         )
     }
 

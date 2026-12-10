@@ -1,129 +1,124 @@
 <div align="center">
-  <img src="docs/logo.png" alt="Icono de Nuvox" width="96" />
-  <h1>Nuvox</h1>
-  <p><strong>YouTube Music y YouTube en aplicaciones nativas, gratuitas y sin anuncios para Android y Windows.</strong></p>
-  <p>Construido en Kotlin. Sin navegador oculto, sin servidores propios y con soporte para playlists de Spotify, YouTube y YT Music.</p>
 
-  <p>
-    <a href="https://github.com/nuvox-project/Nuvox/releases/latest"><img src="https://img.shields.io/github/v/release/nuvox-project/Nuvox?style=flat-square" alt="Última versión" /></a>
-    <a href="https://github.com/nuvox-project/Nuvox/releases"><img src="https://img.shields.io/github/downloads/nuvox-project/Nuvox/total?style=flat-square" alt="Descargas" /></a>
-    <img src="https://img.shields.io/badge/plataformas-Android%20%7C%20Windows-blue?style=flat-square" alt="Plataformas" />
-    <a href="https://cafecito.app/nuvoxproject"><img src="https://img.shields.io/badge/Apoyar-Cafecito-00A8E8?style=flat-square" alt="Cafecito" /></a>
-    <a href="https://ko-fi.com/nuvoxproject"><img src="https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=flat-square" alt="Ko-fi" /></a>
-  </p>
+<img src="docs/logo.png" alt="Logo de Nuvox" width="110" />
 
-  <p>
-    <a href="#por-qué-nuvox">Por qué Nuvox</a> ·
-    <a href="#características">Características</a> ·
-    <a href="#capturas-de-pantalla">Capturas</a> ·
-    <a href="#instalación">Instalación</a> ·
-    <a href="#uso">Uso</a> ·
-    <a href="#compilar-desde-el-código-fuente">Compilar</a>
-  </p>
+# Nuvox
 
-  <img src="docs/prensa/nuvox-facebook.png" alt="Nuvox en Android y Windows" width="850" />
+**Cliente open-source y sin anuncios de YouTube, YouTube Music, Podcasts y Audiolibros para Android y Windows.**
+
+[![Sitio Web](https://img.shields.io/badge/Sitio%20Web-GitHub%20Pages-1db954?style=for-the-badge&logo=githubpages&logoColor=white)](https://nuvox-project.github.io/Nuvox/)
+[![Licencia GPL-3.0](https://img.shields.io/github/license/nuvox-project/Nuvox?style=for-the-badge&color=2ecc71)](LICENSE)
+[![Último Release](https://img.shields.io/github/v/release/nuvox-project/Nuvox?style=for-the-badge&color=1db954&label=Release)](https://github.com/nuvox-project/Nuvox/releases/latest)
+[![Descargas](https://img.shields.io/github/downloads/nuvox-project/Nuvox/total?style=for-the-badge&color=3498db&label=Descargas)](https://github.com/nuvox-project/Nuvox/releases)
+[![Cafecito](https://img.shields.io/badge/Apoyar-Cafecito-00A8E8?style=for-the-badge)](https://cafecito.app/nuvoxproject)
+[![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/nuvoxproject)
+
+<br />
+
+<img src="docs/banner-hero.png" alt="Nuvox en Windows y Android" width="900" />
+
 </div>
 
 ---
 
-## Por qué Nuvox
+## Ecosistema Nuvox
 
-La mayoría de las alternativas te obligan a usar un navegador modificado o apps separadas de distintos desarrolladores. **Nuvox** reúne música, video y escritorio en un solo ecosistema nativo en Kotlin, extrayendo el audio y video directo en tu dispositivo.
+Nuvox reúne **tres aplicaciones** que comparten un núcleo común en Kotlin (`:core`), diseñadas para ofrecer reproducción fluida, sin publicidad y con control total sobre tu experiencia:
 
-| | Nuvox | YouTube / YTM Oficial (Gratis) | Web en Navegador |
-| :--- | :---: | :---: | :---: |
-| **Sin anuncios** | Sí | No | Con extensiones |
-| **Reproducción en segundo plano / solo audio** | Sí | Solo Premium | Limitado |
-| **Importar playlists de Spotify y YouTube** | Sí | No | No |
-| **App nativa en Android y Windows** | Sí | Solo móvil | No |
-| **Sin servidores intermedios ni telemetría** | Sí | No | No |
+| Aplicación | Módulo | Versión actual | Plataforma | Enfoque | Descarga |
+| :--- | :---: | :---: | :---: | :--- | :---: |
+| **Nuvox Android** | `:app` | `v3.0.8` | Android | Música, podcasts, audiolibros, letras sincronizadas y modo karaoke | [APK](https://github.com/nuvox-project/Nuvox/releases/latest) |
+| **Nuvox Tube** | `:app-tube` | `v1.1.0` | Android | Cliente de video con Media3, SponsorBlock, Shorts y multi-cuenta | [APK](https://github.com/nuvox-project/Nuvox/releases/tag/tube-v1.1.0) |
+| **Nuvox Desktop** | `:desktop` | `v2.1.0` | Windows x64 | Cliente de escritorio nativo (Compose Multiplatform + libmpv) | [MSI](https://github.com/nuvox-project/Nuvox/releases/download/desktop-v2.1.0/Nuvox-2.1.0.msi) |
 
 ---
 
-## Ecosistema
+## Novedades y por qué actualizar
 
-El proyecto cuenta con tres aplicaciones que comparten un núcleo común (`:core`):
+Mantener Nuvox actualizado garantiza compatibilidad con los cambios de YouTube, mejor rendimiento y las últimas funciones:
 
-- **Nuvox Android (`:app`):** reproductor enfocado en música (YouTube Music), videos musicales en segundo plano, biblioteca personal, playlists locales y sincronización de cuenta.
-- **Nuvox Tube (`:app-tube`):** cliente de YouTube con modo solo audio, Shorts, canales con pestañas y apertura de enlaces externos.
-- **Nuvox Desktop (`:desktop`):** versión nativa para Windows con mini reproductor flotante al minimizar, biblioteca y gestión de playlists.
+### Nuvox Desktop `v2.1.0`
+- **Barra superior oscura personalizada:** ventana nativa integrada con estética oscura uniforme.
+- **Transmisiones en vivo (HLS/DASH) y pantalla completa:** corrección en vivos con reconexión automática y pantalla completa sin bordes.
+- **Inicio y Shorts:** feed de Inicio actualizado y botón de recarga MD3 en Shorts.
+
+### Nuvox Tube `v1.1.0`
+- **Soporte multi-cuenta:** agregá, alterná y eliminá múltiples cuentas de YouTube con sesiones cifradas en tu dispositivo.
+- **Feed de Shorts rediseñado:** mezcla inteligente entre tus suscripciones y descubrimiento, filtrando videos ya vistos y evitando creadores repetidos seguidos.
+- **Por qué actualizar:** mejora la estabilidad de reproducción y resuelve bloqueos al cambiar de cuenta o cargar Shorts en cadena.
+
+### Nuvox Desktop `v2.0.0`
+- **Rediseño de Tube en 2 columnas:** incluye Modo Teatro, pantalla completa real, mini-reproductor y visor vertical de Shorts.
+- **Mix Inteligente y Audiolibros:** mejor carga de listas y corrección en el empaquetado del instalador `.msi`.
+- **Por qué actualizar:** reemplaza la arquitectura anterior por una interfaz mucho más rápida y estable en Windows.
+
+### Nuvox Android `v3.0.8`
+- **Corrección visual y de reproductor:** soluciona superposiciones del reproductor, mejora la carga de portadas en música local y limpia la vista de *Tu biblioteca*.
 
 ---
 
-## Características
+## Características principales
 
-### Música (Nuvox Android y Desktop)
-- **Tu cuenta y biblioteca:** al conectar tu cuenta accedés a tus álbumes guardados y a tu historial de reproducción.
-- **Importador de playlists:** pegá un enlace público de **Spotify**, **YouTube** o **YouTube Music** (`/playlist?list=...` o `/watch?v=...&list=...`) y Nuvox detecta automáticamente la plataforma y guarda los temas en una playlist local.
-- **Reproducción en segundo plano:** audio continuo al minimizar o apagar la pantalla, incluyendo videos musicales desde Explorar.
-- **Mini reproductor flotante (Windows):** controlá la reproducción desde un reproductor compacto al minimizar la ventana.
-
-### Video y Solo Audio (Nuvox Tube)
-- **Modo solo audio real:** cambiá de video a solo audio ocultando el visualizador para ahorrar datos y batería.
-- **Shorts y canales:** soporte integrado para Shorts y navegación por pestañas de canal.
-- **Enlaces externos:** apertura directa de links compartidos de YouTube y YouTube Music.
+- **Sin anuncios y en segundo plano:** reproducción continua con pantalla apagada y controles nativos.
+- **SponsorBlock integrado:** salta automáticamente patrocinios, intros y segmentos innecesarios.
+- **Letras sincronizadas y karaoke:** ajuste manual de sincronización y traducción integrada.
+- **Podcasts y Audiolibros:** rankings de Spotify Podcast Charts y seguimiento de progreso.
+- **Descargas offline:** guardá contenido para escuchar sin conexión.
 
 ---
 
 ## Capturas de pantalla
 
-| Nuvox Android | Nuvox Tube | Nuvox Desktop |
-| :---: | :---: | :---: |
-| ![Android](docs/screenshots/android-player.jpg) | ![Tube](docs/screenshots/tube-player.jpg) | ![Desktop](docs/screenshots/desktop-mix-queue.jpg) |
+### Nuvox Android & Nuvox Tube
+![Nuvox Android y Nuvox Tube](docs/screenshots/android-showcase.png)
+
+### Nuvox Desktop (Windows)
+![Nuvox Desktop](docs/screenshots/desktop-tube.png)
 
 ---
 
-## Instalación
+## Privacidad y seguridad
 
-Todas las descargas están en la página de [**Última versión (Releases)**](https://github.com/nuvox-project/Nuvox/releases/latest), dentro de la sección **Assets**.
-
-### Android (Nuvox Android y Nuvox Tube)
-1. Descargá el archivo `.apk` correspondiente desde **Assets**.
-2. Abrilo para instalarlo (habilitá *"Instalar apps desconocidas"* si tu navegador te lo pide).
-3. Si aparece **Google Play Protect**, tocá **"Más detalles"** → **"Instalar de todas formas"** (normal al distribuirse fuera de Play Store).
-
-### Windows (Nuvox Desktop)
-1. Descargá el instalador `.msi` desde **Assets**.
-2. Si aparece **Windows SmartScreen** (*"Windows protegió su PC"*), tocá **"Más información"** → **"Ejecutar de todas formas"**.
-
-> **¿Entraste desde Facebook o Instagram y no te deja descargar?**  
-> El navegador interno de esas apps suele bloquear archivos `.apk` y `.msi`. Tocá los **3 puntos** arriba a la derecha y elegí **"Abrir en el navegador"** (Chrome o Edge).
+- **Sin telemetría ni rastreo:** Nuvox no recopila estadísticas de uso ni envía datos a servidores propios.
+- **Sesiones cifradas localmente:** las cookies de inicio de sesión se almacenan cifradas en el dispositivo y nunca salen de él.
+- **Código abierto verificable:** podés auditar o compilar cada módulo directamente desde este repositorio.
 
 ---
 
-## Uso
+## Descarga e instalación
 
-| Para... | Hacé esto |
-| :--- | :--- |
-| **Conectar tu cuenta** | Entrá a *Ajustes › Cuenta* para sincronizar tus álbumes guardados e historial. |
-| **Importar una playlist** | Abrí *Importar playlist* y pegá cualquier enlace público de Spotify, YouTube o YouTube Music. |
-| **Escuchar solo audio en Tube** | Desde el reproductor de Nuvox Tube, activá **Solo audio** para ocultar el video. |
-| **Reportar un error** | Abrí un ticket en [**Issues**](https://github.com/nuvox-project/Nuvox/issues) indicando dispositivo, versión y captura si es posible. |
+Todas las versiones oficiales se publican en [**GitHub Releases**](https://github.com/nuvox-project/Nuvox/releases) y en nuestra [**página oficial**](https://nuvox-project.github.io/Nuvox/):
+
+- **Nuvox Android (`.apk`):** disponible en [**Última versión**](https://github.com/nuvox-project/Nuvox/releases/latest) dentro de **Assets**.
+- **Nuvox Tube (`.apk`):** disponible en los releases con etiqueta `tube-v*` ([`tube-v1.1.0`](https://github.com/nuvox-project/Nuvox/releases/tag/tube-v1.1.0)).
+- **Nuvox Desktop (`.msi`):** instalador para Windows x64 disponible en los releases `desktop-v*` ([`Nuvox-2.1.0.msi`](https://github.com/nuvox-project/Nuvox/releases/download/desktop-v2.1.0/Nuvox-2.1.0.msi)).
+
+> En Android, habilitá *"Instalar aplicaciones desconocidas"* si tu navegador o gestor de archivos lo solicita.
+
+---
+
+## Preguntas frecuentes (FAQ)
+
+- **¿Pierdo mis playlists o cuentas al actualizar?** No. Instalá el nuevo `.apk` o `.msi` encima de la versión anterior para conservar tus datos.
+- **¿Por qué Windows o Android muestran una advertencia al instalar?** Porque son compilaciones independientes fuera de Play Store / Microsoft Store. Podés verificar los archivos directamente en Releases.
+- **¿Necesito iniciar sesión para usar Nuvox?** No es obligatorio; podés usar la app sin cuenta o iniciar sesión para sincronizar tus suscripciones y biblioteca.
 
 ---
 
 ## Compilar desde el código fuente
 
-Proyecto multimódulo en **Kotlin** (`:core`, `:app`, `:app-tube`, `:desktop`) usando `InnerTube` (`YTMusicApi`) y `NewPipeExtractor`.
+**Requisitos:** JDK 17 y Android SDK (para los módulos Android).
 
-```bash
-# Clonar el repositorio
-git clone [https://github.com/nuvox-project/Nuvox.git](https://github.com/nuvox-project/Nuvox.git)
-cd Nuvox
+    git clone https://github.com/nuvox-project/Nuvox.git
+    cd Nuvox
 
-# Compilar módulos
-./gradlew :core:compileKotlin :app:compileDebugKotlin :app-tube:compileDebugKotlin :desktop:compileKotlin
+    .\gradlew :app:assembleDebug
+    .\gradlew :app-tube:assembleDebug
 
-# Ejecutar tests unitarios
-./gradlew test
-```
+    .\desktop\prepare-windows-runtime.ps1
+    .\gradlew :desktop:packageMsi --no-configuration-cache
 
----
-
-## Notas y limitaciones conocidas
-
-- **macOS:** por el momento Nuvox Desktop solo está disponible para Windows.
-- **Sin servidores propios:** el audio y video se resuelven directamente en tu dispositivo; ante cambios de YouTube puede requerir actualizar a la última versión.
+Para reglas de arquitectura y flujo de trabajo, consultá [`AGENTS.md`](AGENTS.md). Si encontrás un error o querés proponer una mejora, abrí un [**Issue en GitHub**](https://github.com/nuvox-project/Nuvox/issues).
 
 ---
 
@@ -131,9 +126,16 @@ cd Nuvox
 
 Nuvox es 100% gratuito y sin funciones pagas. Si te sirve y querés dar una mano voluntaria para mantener el desarrollo:
 
+[![Apoyar en Cafecito](https://img.shields.io/badge/Apoyar-Cafecito-00A8E8?style=for-the-badge)](https://cafecito.app/nuvoxproject)
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/nuvoxproject)
+
 - **Argentina:** [Cafecito](https://cafecito.app/nuvoxproject)
 - **Internacional:** [Ko-fi](https://ko-fi.com/nuvoxproject)
 
-Dejar una ⭐ en el repositorio también ayuda muchísimo a que más gente encuentre el proyecto.
+Dejar una ⭐ en el [repositorio](https://github.com/nuvox-project/Nuvox) también ayuda muchísimo a que más gente encuentre el proyecto.
 
-*Proyecto independiente sin afiliación con Google, YouTube ni Spotify.*
+---
+
+## Aviso legal y licencia
+
+Nuvox es un proyecto independiente de código abierto y **no está afiliado, patrocinado ni respaldado por Google, YouTube ni Spotify**. Distribuido bajo licencia [**GNU General Public License v3.0 (GPL-3.0)**](LICENSE).
