@@ -946,7 +946,7 @@ fun SettingsScreen(
                                     highlightIcon = true,
                                     accent = accent,
                                     onClick = {
-                                        exportBackupLauncher.launch("nuvox_backup_${System.currentTimeMillis() / 1000}.json")
+                                        exportBackupLauncher.launch("spotmusic_backup_${System.currentTimeMillis() / 1000}.json")
                                     }
                                 )
                                 SettingsDivider()
