@@ -95,6 +95,16 @@ Fuentes   https://packages.debian.org/source/stable/apertium-eng-spa
 Licencia  apertium/COPYRIGHT-eng-spa.txt
 "@ | Set-Content -LiteralPath (Join-Path $resources 'native-sources.txt') -Encoding UTF8
 
+# Ventanita de inicio de sesión de Google (WebView2).
+$helperProject = Join-Path $PSScriptRoot 'login-helper'
+& dotnet build $helperProject -c Release
+if ($LASTEXITCODE -ne 0) { throw 'No se pudo compilar la ventanita de inicio de sesión.' }
+$helperResources = Join-Path $resources 'login-helper'
+New-Item -ItemType Directory -Force -Path $helperResources | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $helperProject 'bin') -File |
+    Where-Object { $_.Extension -in '.exe', '.dll', '.config' } |
+    Copy-Item -Destination $helperResources
+
 $destination = Join-Path $resourcesRoot 'windows-x64'
 if (Test-Path -LiteralPath $destination) {
     # Conserva el staging previo dentro de build mientras se publica el nuevo.
