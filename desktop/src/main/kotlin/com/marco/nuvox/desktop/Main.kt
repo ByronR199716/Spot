@@ -1848,6 +1848,30 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
         account.login(raw, accountsCookie, accountsHost, customPhoto.takeUnless { account.loggedIn }.orEmpty())
     }
 
+    var signingIn by remember { mutableStateOf(false) }
+    var showCookieImport by remember { mutableStateOf(false) }
+    val googleLogin = remember { DesktopGoogleLogin.available }
+
+    fun signInWithGoogle() {
+        if (signingIn || account.busy) return
+        signingIn = true
+        account.clearMessages()
+        scope.launch {
+            try {
+                when (val result = DesktopGoogleLogin.signIn()) {
+                    is GoogleLoginResult.Cookies -> account.login(result.json)
+                    GoogleLoginResult.Cancelled -> Unit
+                    GoogleLoginResult.Failed -> {
+                        showCookieImport = true
+                        account.showInputError("No se pudo abrir el inicio de sesión de Google. Usa cookies.txt.")
+                    }
+                }
+            } finally {
+                signingIn = false
+            }
+        }
+    }
+
     fun openInBrowser(url: String, errorMessage: String) {
         try {
             Desktop.getDesktop().browse(java.net.URI.create(url))
@@ -1964,6 +1988,11 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    if (googleLogin) {
+                        TextButton(onClick = ::signInWithGoogle, enabled = !account.busy && !signingIn) {
+                            Text("Volver a iniciar sesión con Google")
+                        }
+                    }
                     TextButton(onClick = ::importCookies, enabled = !account.busy && !importingCookies) {
                         Text("Actualizar cookies.txt")
                     }
@@ -2010,6 +2039,17 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                         }
                     }
                 } else {
+                    if (googleLogin) {
+                        Button(
+                            onClick = ::signInWithGoogle,
+                            enabled = !account.busy && !signingIn,
+                            colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.Black)
+                        ) { Text("Iniciar sesión con Google", fontWeight = FontWeight.Bold) }
+                        TextButton(onClick = { showCookieImport = !showCookieImport }) {
+                            Text(if (showCookieImport) "Ocultar cookies.txt" else "Otra forma: usar cookies.txt")
+                        }
+                    }
+                    if (!googleLogin || showCookieImport) {
                     Text(
                         "1. Instala la extensión Get cookies.txt LOCALLY en Chrome, Edge o Brave.\n" +
                             "2. Con tu sesión de YouTube iniciada, exporta las cookies de youtube.com que sirven para Música y Tube.\n" +
@@ -2097,6 +2137,7 @@ private fun AccountDialog(account: AccountController, onClose: () -> Unit) {
                         ) {
                             Text("Conectar", color = Green, fontWeight = FontWeight.Bold)
                         }
+                    }
                     }
                     Text("Las cookies se guardan únicamente en esta PC.", color = Muted, fontSize = 11.sp)
                 }
