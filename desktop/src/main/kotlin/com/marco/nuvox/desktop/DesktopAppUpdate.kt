@@ -231,6 +231,7 @@ private fun launchInstallerAndExit(msi: File) {
         timeout /t 3 /nobreak >nul
         msiexec /i "${msi.absolutePath}" /passive /norestart /l*v "${log.absolutePath}"
         start "" "$exe"
+        exit
         """.trimIndent().replace("\n", "\r\n"),
         Charsets.UTF_8
     )
