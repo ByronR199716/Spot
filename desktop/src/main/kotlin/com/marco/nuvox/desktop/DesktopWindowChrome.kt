@@ -65,10 +65,13 @@ import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.Window
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.awt.event.WindowStateListener
 import javax.swing.JComponent
 import javax.swing.RootPaneContainer
 
@@ -197,12 +200,62 @@ private object WindowsBorderlessDwm {
         }
     }
 
+    /** La ventana maximizada ocupa el área útil del monitor (sin tapar la barra de tareas). */
+    fun fitToWorkArea(window: Window) {
+        val user32 = user32Api ?: return
+        val hwnd = resolveHwnd(window) ?: return
+        runCatching {
+            val monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) ?: return
+            val info = WinNativeMonitorInfo()
+            info.write()
+            if (!user32.GetMonitorInfoW(monitor, info)) return
+            info.read()
+            val work = info.rcWork
+            val screen = info.rcMonitor
+            val width = work.right - work.left
+            var height = work.bottom - work.top
+            if (width <= 0 || height <= 0) return
+            // Barra de tareas oculta automáticamente: dejar 1 px para que pueda aparecer.
+            if (width == screen.right - screen.left && height == screen.bottom - screen.top) height -= 1
+            user32.SetWindowPos(hwnd, null, work.left, work.top, width, height, SWP_NOZORDER or SWP_NOACTIVATE)
+        }
+    }
+
     fun invalidateHwnd(windowId: Long) {
         if (windowId == 0L) return
         val user32 = user32Api ?: return
         runCatching {
             user32.InvalidateRect(Pointer(windowId), null, false)
         }
+    }
+}
+
+/**
+ * Sin el marco de Windows, al maximizar Java cubre también la barra de tareas. Cada vez que la
+ * ventana queda maximizada se ajusta al área útil de su monitor. La pantalla completa de los
+ * videos no usa el estado maximizado, así que sigue cubriendo todo.
+ */
+internal fun keepMaximizedInWorkArea(window: Window): () -> Unit {
+    val frame = window as? Frame ?: return {}
+    val fit = {
+        EventQueue.invokeLater {
+            if (frame.isDisplayable && (frame.extendedState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH) {
+                WindowsBorderlessDwm.fitToWorkArea(frame)
+            }
+        }
+    }
+    val state = WindowStateListener { fit() }
+    val component = object : ComponentAdapter() {
+        override fun componentShown(e: ComponentEvent?) = fit()
+        override fun componentResized(e: ComponentEvent?) = fit()
+        override fun componentMoved(e: ComponentEvent?) = fit()
+    }
+    frame.addWindowStateListener(state)
+    frame.addComponentListener(component)
+    fit()
+    return {
+        frame.removeWindowStateListener(state)
+        frame.removeComponentListener(component)
     }
 }
 
@@ -412,11 +465,13 @@ private fun SyncUndecoratedWindowChromeEffect(window: Window) {
         }
         window.addHierarchyListener(hierarchyListener)
         window.addWindowListener(windowListener)
+        val stopKeepingWorkArea = keepMaximizedInWorkArea(window)
         syncChrome()
         onDispose {
             disposed = true
             window.removeHierarchyListener(hierarchyListener)
             window.removeWindowListener(windowListener)
+            stopKeepingWorkArea()
         }
     }
 }
