@@ -48,6 +48,18 @@ jobs:
           if (-not (Test-Path desktop\native\win-x64\libmpv-2.dll)) { throw "libmpv-2.dll no está en el paquete" }
           "LIBMPV_NAME=$($asset.name)" >> $env:GITHUB_ENV
 
+      - name: Copia de respaldo del traductor (del instalador 1.0.8)
+        run: |
+          $msi = "$env:RUNNER_TEMP\anterior.msi"
+          Invoke-WebRequest -Uri "https://github.com/$env:GITHUB_REPOSITORY/releases/download/pc-build-8/SpotMusic-1.0.8-Setup.msi" -OutFile $msi
+          if ((Get-FileHash $msi).Hash -ne 'A958F47F97A937DF9B8219EB9EBD980A5F591C27B8BCD3D0CE924A75ED9E5BF2') { throw "El instalador 1.0.8 no coincide" }
+          $out = "$env:RUNNER_TEMP\anterior"
+          Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$out`"" -Wait
+          $src = Get-ChildItem $out -Recurse -Directory -Filter apertium | Where-Object { Test-Path (Join-Path $_.FullName 'bin\lt-proc.exe') } | Select-Object -First 1
+          if (-not $src) { throw "No se encontró el traductor en el instalador 1.0.8" }
+          New-Item -ItemType Directory -Force -Path desktop\build | Out-Null
+          Copy-Item $src.FullName desktop\build\apertium-respaldo -Recurse
+
       - name: Preparar recursos nativos
         run: powershell -ExecutionPolicy Bypass -File desktop\prepare-windows-runtime.ps1
 

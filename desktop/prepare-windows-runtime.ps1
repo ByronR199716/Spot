@@ -71,6 +71,13 @@ try {
     $apertiumOk = $false
     Write-Warning "Apertium no se incluyó: $($_.Exception.Message)"
     Remove-Item -LiteralPath (Join-Path $resources 'apertium') -Recurse -Force -ErrorAction SilentlyContinue
+    # Respaldo: la copia sacada de un instalador anterior de SpotMusic (lo prepara windows-pc.yml).
+    $respaldo = Join-Path $PSScriptRoot 'build/apertium-respaldo'
+    if (Test-Path -LiteralPath (Join-Path $respaldo 'bin/lt-proc.exe')) {
+        Copy-Item -LiteralPath $respaldo -Destination (Join-Path $resources 'apertium') -Recurse
+        $apertiumOk = $true
+        Write-Host 'Apertium incluido desde la copia de respaldo (1.0.8).'
+    }
 }
 
 @"
